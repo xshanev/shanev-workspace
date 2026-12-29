@@ -22,6 +22,16 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      # Persist the debug signing keystore so every build is signed with
+      # the same key and updates install over previous versions.
+      - name: Restore debug signing keystore
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/debug.keystore
+            ~/.android/shanev-release.keystore
+          key: shanev-keystores-v1
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -48,11 +58,32 @@ jobs:
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x gradlew
 
+      # Generate the release signing keystore once; the cache above keeps
+      # it identical across runs so updates install cleanly.
+      - name: Prepare release signing keystore
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/shanev-release.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/shanev-release.keystore \
+              -alias shanev -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass shanev-space -keypass shanev-space \
+              -dname "CN=Shanev Space, O=xshanev, C=ID"
+          fi
+
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
+
+      - name: Build signed release APK (cached keystore)
+        env:
+          SHANEV_KEYSTORE_PATH: /home/runner/.android/shanev-release.keystore
+          SHANEV_KEYSTORE_PASSWORD: shanev-space
+          SHANEV_KEY_ALIAS: shanev
+          SHANEV_KEY_PASSWORD: shanev-space
+        run: ./gradlew assembleRelease --stacktrace
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
