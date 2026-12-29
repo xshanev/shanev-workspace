@@ -89,6 +89,9 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import id.web.shanev.space.R
 import id.web.shanev.space.browser.ConsoleEntry
+import id.web.shanev.space.browser.DevToolsBridge
+import id.web.shanev.space.browser.DevToolsStore
+import id.web.shanev.space.browser.ErudaInjector
 import id.web.shanev.space.browser.WebViewSetup
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.browser.session.WebViewPool
@@ -184,7 +187,9 @@ fun WebsiteViewerScreen(
     var showOpenUrl by remember { mutableStateOf(false) }
     var showDevTools by remember { mutableStateOf(false) }
     var previewUrl by remember { mutableStateOf<String?>(null) }
-    val consoleEntries = remember { mutableStateListOf<ConsoleEntry>() }
+    val devToolsKey = "account:${account.id}"
+    val consoleEntries = DevToolsStore.console(devToolsKey)
+    val networkEntries = DevToolsStore.network(devToolsKey)
     var showSaveAccount by remember { mutableStateOf(false) }
     var showExitNewAccount by remember { mutableStateOf(false) }
     var saveName by remember { mutableStateOf("") }
@@ -366,7 +371,45 @@ fun WebsiteViewerScreen(
                 }
             }
 
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): android.webkit.WebResourceResponse? {
+                DevToolsStore.addRequest(
+                    devToolsKey,
+                    request.method ?: "GET",
+                    request.url.toString(),
+                    request.isForMainFrame,
+                    requestHeaders = buildMap {
+                        putAll(request.requestHeaders ?: emptyMap())
+                        val cookie = runCatching {
+                            ProfileManager.cookieManagerFor(account.profileId)
+                                .getCookie(request.url.toString())
+                        }.getOrNull()
+                        if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+                    }
+                )
+                return null
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: android.webkit.WebResourceResponse
+            ) {
+                DevToolsStore.completeRequest(
+                    devToolsKey,
+                    request.url.toString(),
+                    errorResponse.statusCode,
+                    null, null, null
+                )
+            }
+
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                if (!latestSettings.devtoolsPreserveLog) {
+                    DevToolsStore.clearConsole(devToolsKey)
+                    DevToolsStore.clearNetwork(devToolsKey)
+                }
                 pageError = null
                 if (url != null) currentUrl = url
                 refreshNavState(view)
@@ -378,6 +421,10 @@ fun WebsiteViewerScreen(
                 if (url != null) {
                     viewModel.touchAccount(account.id, url)
                 }
+                ErudaInjector.injectIfEnabled(view, latestSettings.erudaEnabled)
+                view.evaluateJavascript(
+                    DevToolsStore.RESOURCE_TIMING_SCRIPT, null
+                )
                 val s = latestSettings
                 if (s.notificationsEnabled &&
                     latestWebsite.notificationEnabled &&
@@ -386,6 +433,22 @@ fun WebsiteViewerScreen(
                 ) {
                     view.evaluateJavascript(WebNotificationBridge.SHIM_SCRIPT, null)
                 }
+            }
+
+            override fun doUpdateVisitedHistory(
+                view: WebView,
+                url: String?,
+                isReload: Boolean
+            ) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (url != null) currentUrl = url
+                refreshNavState(view)
+                // SPA navigations keep the document, but some frameworks
+                // replace the DOM; re-inject Eruda if it disappeared.
+                ErudaInjector.injectIfEnabled(view, latestSettings.erudaEnabled)
+                view.evaluateJavascript(
+                    DevToolsStore.RESOURCE_TIMING_SCRIPT, null
+                )
             }
 
             override fun onReceivedError(
@@ -451,8 +514,8 @@ fun WebsiteViewerScreen(
             }
 
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
-                if (consoleEntries.size > 200) consoleEntries.removeAt(0)
-                consoleEntries.add(
+                DevToolsStore.addConsole(
+                    devToolsKey,
                     ConsoleEntry(
                         level = message.messageLevel().name,
                         message = message.message(),
@@ -595,6 +658,11 @@ fun WebsiteViewerScreen(
                 startDownload(download)
             }
         }
+
+        view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
+        view.addJavascriptInterface(
+            DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
+        )
 
         // In-page notification bridge for this account only.
         view.removeJavascriptInterface(WebNotificationBridge.BRIDGE_NAME)
@@ -1019,6 +1087,21 @@ fun WebsiteViewerScreen(
                     showDevTools = true
                 }
                 MenuRow(
+                    R.drawable.ic_bug,
+                    "Eruda overlay",
+                    trailing = if (settings.erudaEnabled) "On" else "Off"
+                ) {
+                    val next = !settings.erudaEnabled
+                    viewModel.updateSettings { it.copy(erudaEnabled = next) }
+                    webView?.let { view ->
+                        if (next) {
+                            ErudaInjector.injectIfEnabled(view, true)
+                        } else {
+                            ErudaInjector.remove(view)
+                        }
+                    }
+                }
+                MenuRow(
                     R.drawable.ic_panel_bottom_open,
                     "Link preview panel",
                     trailing = if (settings.linkPreviewEnabled) "On" else "Off"
@@ -1307,6 +1390,7 @@ fun WebsiteViewerScreen(
         LinkPreviewSheet(
             url = url,
             profileId = account.profileId,
+            devToolsKey = devToolsKey,
             settings = settings,
             desktopMode = desktopMode,
             onExpand = { fullUrl ->
@@ -1321,6 +1405,13 @@ fun WebsiteViewerScreen(
         DevToolsSheet(
             webView = { webView },
             consoleEntries = consoleEntries,
+            networkEntries = networkEntries,
+            preserveLog = settings.devtoolsPreserveLog,
+            onPreserveLogChange = { enabled ->
+                viewModel.updateSettings { it.copy(devtoolsPreserveLog = enabled) }
+            },
+            onClearConsole = { DevToolsStore.clearConsole(devToolsKey) },
+            onClearNetwork = { DevToolsStore.clearNetwork(devToolsKey) },
             extraInfo = listOf(
                 "Account" to account.accountName,
                 "Website" to website.name,
@@ -1331,6 +1422,17 @@ fun WebsiteViewerScreen(
                 },
                 "Desktop site" to if (desktopMode) "On" else "Off"
             ),
+            erudaEnabled = settings.erudaEnabled,
+            onErudaChange = { enabled ->
+                viewModel.updateSettings { it.copy(erudaEnabled = enabled) }
+                webView?.let { view ->
+                    if (enabled) {
+                        ErudaInjector.injectIfEnabled(view, true)
+                    } else {
+                        ErudaInjector.remove(view)
+                    }
+                }
+            },
             onDismiss = { showDevTools = false }
         )
     }

@@ -26,6 +26,10 @@ data class AppSettings(
     val askBeforeDownload: Boolean = false,
     /** Open cross-site links in a preview panel instead of replacing the page. */
     val linkPreviewEnabled: Boolean = true,
+    /** Eruda devtools overlay, re-injected on every page change. */
+    val erudaEnabled: Boolean = false,
+    /** Keep console/network logs across page changes (Preserve log). */
+    val devtoolsPreserveLog: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val notificationSound: Boolean = true,
     val notificationVibration: Boolean = true,
@@ -54,6 +58,8 @@ class SettingsStore(private val context: Context) {
         val homepage = stringPreferencesKey("default_homepage")
         val askDownload = booleanPreferencesKey("ask_before_download")
         val linkPreview = booleanPreferencesKey("link_preview_enabled")
+        val eruda = booleanPreferencesKey("eruda_enabled")
+        val preserveLog = booleanPreferencesKey("devtools_preserve_log")
         val notifications = booleanPreferencesKey("notifications_enabled")
         val notifSound = booleanPreferencesKey("notification_sound")
         val notifVibration = booleanPreferencesKey("notification_vibration")
@@ -79,6 +85,8 @@ class SettingsStore(private val context: Context) {
             defaultHomepage = prefs[Keys.homepage] ?: "",
             askBeforeDownload = prefs[Keys.askDownload] ?: false,
             linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
+            erudaEnabled = prefs[Keys.eruda] ?: false,
+            devtoolsPreserveLog = prefs[Keys.preserveLog] ?: true,
             notificationsEnabled = prefs[Keys.notifications] ?: true,
             notificationSound = prefs[Keys.notifSound] ?: true,
             notificationVibration = prefs[Keys.notifVibration] ?: true,
@@ -108,6 +116,8 @@ class SettingsStore(private val context: Context) {
                 defaultHomepage = prefs[Keys.homepage] ?: "",
                 askBeforeDownload = prefs[Keys.askDownload] ?: false,
             linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
+            erudaEnabled = prefs[Keys.eruda] ?: false,
+            devtoolsPreserveLog = prefs[Keys.preserveLog] ?: true,
                 notificationsEnabled = prefs[Keys.notifications] ?: true,
                 notificationSound = prefs[Keys.notifSound] ?: true,
                 notificationVibration = prefs[Keys.notifVibration] ?: true,
@@ -127,6 +137,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.homepage] = next.defaultHomepage
             prefs[Keys.askDownload] = next.askBeforeDownload
             prefs[Keys.linkPreview] = next.linkPreviewEnabled
+            prefs[Keys.eruda] = next.erudaEnabled
+            prefs[Keys.preserveLog] = next.devtoolsPreserveLog
             prefs[Keys.notifications] = next.notificationsEnabled
             prefs[Keys.notifSound] = next.notificationSound
             prefs[Keys.notifVibration] = next.notificationVibration

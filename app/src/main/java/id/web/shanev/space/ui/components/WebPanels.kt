@@ -55,6 +55,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import id.web.shanev.space.R
 import id.web.shanev.space.browser.ConsoleEntry
+import id.web.shanev.space.browser.DevToolsBridge
+import id.web.shanev.space.browser.DevToolsStore
+import id.web.shanev.space.browser.NetworkEntry
+import id.web.shanev.space.browser.NetworkExport
 import id.web.shanev.space.browser.WebViewSetup
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.data.preferences.AppSettings
@@ -72,6 +76,7 @@ import id.web.shanev.space.ui.theme.LocalShanevPalette
 fun LinkPreviewSheet(
     url: String,
     profileId: String?,
+    devToolsKey: String = "preview",
     settings: AppSettings,
     desktopMode: Boolean,
     onExpand: (String) -> Unit,
@@ -179,7 +184,36 @@ fun LinkPreviewSheet(
                             ProfileManager.attach(view, profileId)
                         }
                         WebViewSetup.configure(view, settings, desktopMode, profileId)
+                        view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
+                        view.addJavascriptInterface(
+                            DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
+                        )
                         view.webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): android.webkit.WebResourceResponse? {
+                                DevToolsStore.addRequest(
+                                    devToolsKey,
+                                    request.method ?: "GET",
+                                    request.url.toString(),
+                                    request.isForMainFrame,
+                                    requestHeaders = buildMap {
+                                        putAll(request.requestHeaders ?: emptyMap())
+                                        val cookie = runCatching {
+                                            profileId?.let {
+                                                ProfileManager.cookieManagerFor(it)
+                                                    .getCookie(request.url.toString())
+                                            }
+                                        }.getOrNull()
+                                        if (!cookie.isNullOrBlank()) {
+                                            put("Cookie", cookie)
+                                        }
+                                    }
+                                )
+                                return null
+                            }
+
                             override fun shouldOverrideUrlLoading(
                                 view: WebView,
                                 request: WebResourceRequest
@@ -211,6 +245,13 @@ fun LinkPreviewSheet(
                                 newProgress: Int
                             ) {
                                 progress = newProgress
+                                if (newProgress == 100) {
+                                    id.web.shanev.space.browser.ErudaInjector
+                                        .injectIfEnabled(view, settings.erudaEnabled)
+                                    view.evaluateJavascript(
+                                        DevToolsStore.RESOURCE_TIMING_SCRIPT, null
+                                    )
+                                }
                             }
 
                             override fun onReceivedTitle(
@@ -280,6 +321,13 @@ fun DevToolsSheet(
     webView: () -> WebView?,
     consoleEntries: List<ConsoleEntry>,
     extraInfo: List<Pair<String, String>>,
+    networkEntries: List<NetworkEntry> = emptyList(),
+    preserveLog: Boolean = true,
+    onPreserveLogChange: (Boolean) -> Unit = {},
+    onClearConsole: () -> Unit = {},
+    onClearNetwork: () -> Unit = {},
+    erudaEnabled: Boolean = false,
+    onErudaChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val palette = LocalShanevPalette.current
@@ -287,6 +335,8 @@ fun DevToolsSheet(
     var jsInput by remember { mutableStateOf("") }
     val evalResults = remember { mutableStateListOf<String>() }
     var source by remember { mutableStateOf<String?>(null) }
+    var selectedEntry by remember { mutableStateOf<NetworkEntry?>(null) }
+    val context = LocalContext.current
     var loadingSource by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -319,9 +369,36 @@ fun DevToolsSheet(
                     onClick = onDismiss
                 )
             }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.surfaceRaised)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Eruda overlay",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        "Floating devtools button that stays across " +
+                            "page changes",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = erudaEnabled,
+                    onCheckedChange = onErudaChange
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Row {
-                listOf("Console", "Source", "Info").forEachIndexed { index, label ->
+                listOf("Console", "Network", "Source", "Info").forEachIndexed { index, label ->
                     val selected = tab == index
                     Box(
                         modifier = Modifier
@@ -346,7 +423,27 @@ fun DevToolsSheet(
                     Spacer(Modifier.width(8.dp))
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Checkbox(
+                    checked = preserveLog,
+                    onCheckedChange = onPreserveLogChange
+                )
+                Text(
+                    "Preserve log",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = {
+                        if (tab == 1) onClearNetwork() else onClearConsole()
+                    }
+                ) {
+                    Text("Clear", color = palette.textSecondary)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
 
             when (tab) {
                 0 -> {
@@ -423,6 +520,145 @@ fun DevToolsSheet(
                     }
                 }
                 1 -> {
+                    var filter by remember { mutableStateOf("") }
+                    OutlinedTextField(
+                        value = filter,
+                        onValueChange = { filter = it },
+                        placeholder = { Text("Filter requests") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.border,
+                            focusedTextColor = palette.textPrimary,
+                            unfocusedTextColor = palette.textPrimary
+                        )
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = networkEntries.isNotEmpty(),
+                            onClick = {
+                                val clipboard = context.getSystemService(
+                                    ClipboardManager::class.java
+                                )
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText(
+                                        "cURL",
+                                        NetworkExport.allAsCurl(networkEntries)
+                                    )
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "All requests copied as cURL",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        ) {
+                            Text("Copy all as cURL", color = palette.accent)
+                        }
+                        TextButton(
+                            enabled = networkEntries.isNotEmpty(),
+                            onClick = {
+                                runCatching {
+                                    NetworkExport.saveHarToDownloads(
+                                        context, networkEntries
+                                    )
+                                }.onSuccess { path ->
+                                    Toast.makeText(
+                                        context,
+                                        "HAR saved to $path",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        "Could not save HAR file",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        ) {
+                            Text("Export HAR", color = palette.accent)
+                        }
+                    }
+                    val shown = networkEntries.filter {
+                        filter.isBlank() ||
+                            it.url.contains(filter, ignoreCase = true) ||
+                            it.method.contains(filter, ignoreCase = true)
+                    }.asReversed()
+                    if (shown.isEmpty()) {
+                        Text(
+                            "No requests captured yet. Requests are kept " +
+                                "across page changes while Preserve log is on.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                    }
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(shown, key = { it.id }) { entry ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { selectedEntry = entry }
+                                    .padding(vertical = 5.dp, horizontal = 6.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        entry.method,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = palette.accent
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        entry.statusCode?.toString() ?: "…",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = when {
+                                            (entry.statusCode ?: 0) >= 400 ->
+                                                palette.danger
+                                            (entry.statusCode ?: 0) >= 300 ->
+                                                palette.textSecondary
+                                            entry.statusCode != null ->
+                                                palette.success
+                                            else -> palette.textSecondary
+                                        }
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        listOfNotNull(
+                                            entry.initiatorType,
+                                            entry.durationMs?.let { "${it}ms" },
+                                            entry.transferSize?.let {
+                                                if (it >= 1024) {
+                                                    "${it / 1024} KB"
+                                                } else {
+                                                    "$it B"
+                                                }
+                                            },
+                                            if (entry.isMainFrame) "document" else null
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    entry.url,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = palette.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                2 -> {
                     if (source == null && !loadingSource) {
                         loadingSource = true
                         webView()?.evaluateJavascript(
@@ -503,5 +739,88 @@ fun DevToolsSheet(
                 }
             }
         }
+    }
+    selectedEntry?.let { entry ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { selectedEntry = null },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "${entry.method} ${entry.statusCode ?: ""}".trim(),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .height(420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        entry.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Request headers",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (entry.requestHeaders.isEmpty()) {
+                        Text(
+                            "(none captured)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    entry.requestHeaders.forEach { (name, value) ->
+                        Text(
+                            "$name: $value",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.textPrimary,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    listOf(
+                        "Copy as cURL" to NetworkExport.asCurl(entry),
+                        "Copy as fetch" to NetworkExport.asFetch(entry),
+                        "Copy URL" to entry.url
+                    ).forEach { (label, text) ->
+                        TextButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(
+                                    ClipboardManager::class.java
+                                )
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText(label, text)
+                                )
+                                Toast.makeText(
+                                    context, "$label copied", Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                label,
+                                color = palette.accent,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedEntry = null }) {
+                    Text("Close", color = palette.accent)
+                }
+            }
+        )
     }
 }

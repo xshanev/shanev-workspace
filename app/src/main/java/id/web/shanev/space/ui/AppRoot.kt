@@ -361,7 +361,7 @@ private fun MainContent(
                 onSave = { name, url, description, customIcon ->
                     showAddWebsite = false
                     prefillName = ""
-                    prefillUrl = 
+                    prefillUrl = ""
                     viewModel.addWebsite(name, url, description, customIcon) { websiteId ->
                         route = Route.WebsiteDetail(websiteId)
                     }
