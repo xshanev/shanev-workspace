@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.webkit.WebViewCompat
 import id.web.shanev.space.BuildConfig
+import kotlinx.coroutines.launch
 import id.web.shanev.space.R
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.browser.session.WebViewPool
@@ -89,6 +90,11 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
     var showManageData by remember { mutableStateOf(false) }
     var showClearCache by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var availableUpdate by remember {
+        mutableStateOf<id.web.shanev.space.util.AppUpdate?>(null)
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var showLicenses by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
 
@@ -374,6 +380,38 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
             item {
                 GroupCard {
                     SettingsNavRow(
+                        iconRes = R.drawable.ic_refresh_ccw,
+                        title = "Check for updates",
+                        value = if (checkingUpdate) {
+                            "Checking..."
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            if (!checkingUpdate) {
+                                checkingUpdate = true
+                                scope.launch {
+                                    val update = runCatching {
+                                        id.web.shanev.space.util.UpdateChecker
+                                            .check(BuildConfig.VERSION_NAME)
+                                    }.getOrNull()
+                                    checkingUpdate = false
+                                    if (update != null) {
+                                        availableUpdate = update
+                                    } else {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "You are on the latest version, " +
+                                                "or updates are unavailable",
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
                         iconRes = R.drawable.ic_info,
                         title = "About Shanev Space",
                         value = BuildConfig.VERSION_NAME,
@@ -396,6 +434,42 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                 }
             }
         }
+    }
+
+    availableUpdate?.let { update ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            title = {
+                androidx.compose.material3.Text(
+                    "Update available: ${update.versionName}"
+                )
+            },
+            text = {
+                androidx.compose.material3.Text(
+                    update.releaseNotes.ifBlank {
+                        "A new version of Shanev Space is ready."
+                    }.take(600)
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        id.web.shanev.space.util.UpdateChecker
+                            .downloadAndInstall(context, update)
+                        availableUpdate = null
+                    }
+                ) {
+                    androidx.compose.material3.Text("Download & install")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { availableUpdate = null }
+                ) {
+                    androidx.compose.material3.Text("Later")
+                }
+            }
+        )
     }
 
     if (showThemePicker) {
