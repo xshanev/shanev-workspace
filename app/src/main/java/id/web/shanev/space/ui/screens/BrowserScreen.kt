@@ -740,6 +740,7 @@ fun BrowserScreen(
 
     if (showDevTools) {
         DevToolsSheet(
+            devToolsKey = devToolsKey,
             webView = { webView },
             consoleEntries = consoleEntries,
             networkEntries = networkEntries,

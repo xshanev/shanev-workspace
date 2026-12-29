@@ -319,6 +319,7 @@ fun LinkPreviewSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevToolsSheet(
+    devToolsKey: String,
     webView: () -> WebView?,
     consoleEntries: List<ConsoleEntry>,
     extraInfo: List<Pair<String, String>>,

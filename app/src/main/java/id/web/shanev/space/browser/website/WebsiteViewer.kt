@@ -1463,6 +1463,7 @@ fun WebsiteViewerScreen(
 
     if (showDevTools) {
         DevToolsSheet(
+            devToolsKey = devToolsKey,
             webView = { webView },
             consoleEntries = consoleEntries,
             networkEntries = networkEntries,
