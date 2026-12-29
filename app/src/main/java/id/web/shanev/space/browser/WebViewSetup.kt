@@ -64,7 +64,6 @@ object WebViewSetup {
             userAgentString =
                 if (desktopMode) DESKTOP_UA else chromeLikeUserAgent(view.context)
         }
-        WebView.setOffscreenPreRaster(true)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)
         }
