@@ -43,6 +43,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
@@ -810,8 +813,15 @@ fun WebsiteViewerScreen(
         viewModel.touchAccount(account.id, initialUrl ?: account.lastVisitedUrl)
     }
 
+    val inPip by id.web.shanev.space.browser.PipState.inPip
+    LaunchedEffect(settings.pipEnabled) {
+        id.web.shanev.space.browser.PipState.autoPipEnabled =
+            settings.pipEnabled
+    }
     DisposableEffect(account.id) {
+        id.web.shanev.space.browser.PipState.viewerOpen = true
         onDispose {
+            id.web.shanev.space.browser.PipState.viewerOpen = false
             // Keep the WebView pooled for instant switching; just detach it.
             webView?.let { WebViewPool.detach(it) }
             fileCallback?.onReceiveValue(null)
@@ -841,7 +851,7 @@ fun WebsiteViewerScreen(
             .imePadding()
     ) {
         // -- Header ---------------------------------------------------------
-        if (!fullscreen || showChrome) Row(
+        if ((!fullscreen || showChrome) && !inPip) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1060,7 +1070,7 @@ fun WebsiteViewerScreen(
         }
 
         // -- Toolbar ------------------------------------------------------------
-        if (!fullscreen || showChrome) Row(
+        if ((!fullscreen || showChrome) && !inPip) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
@@ -1112,7 +1122,7 @@ fun WebsiteViewerScreen(
                     androidx.compose.foundation.shape.CircleShape
                 )
                 .pointerInput(Unit) {
-                    androidx.compose.foundation.gestures.detectDragGestures {
+                    detectDragGestures {
                         change, dragAmount ->
                         change.consume()
                         assistiveOffset = androidx.compose.ui.unit.IntOffset(
@@ -1124,7 +1134,7 @@ fun WebsiteViewerScreen(
                     }
                 }
                 .pointerInput(Unit) {
-                    androidx.compose.foundation.gestures.detectTapGestures(
+                    detectTapGestures(
                         onTap = { showChrome = !showChrome },
                         onLongPress = { fullscreen = false }
                     )
@@ -1243,6 +1253,10 @@ fun WebsiteViewerScreen(
                 MenuRow(R.drawable.ic_refresh_ccw, "Reload") {
                     webView?.reload()
                     showMore = false
+                }
+                MenuRow(R.drawable.ic_picture_in_picture_2, "Picture in picture") {
+                    showMore = false
+                    id.web.shanev.space.browser.PipState.enter(activity)
                 }
                 MenuRow(R.drawable.ic_maximize_2, "Fullscreen") {
                     fullscreen = true

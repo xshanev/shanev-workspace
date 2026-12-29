@@ -176,6 +176,19 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                     )
                     CardDivider()
                     SettingsSwitchRow(
+                        iconRes = R.drawable.ic_picture_in_picture_2,
+                        title = "Picture in picture",
+                        subtitle = "Shrink the open space to a floating " +
+                            "window when you leave the app",
+                        checked = settings.pipEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(pipEnabled = enabled)
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
                         iconRes = R.drawable.ic_panel_bottom_open,
                         title = "Link preview panel",
                         subtitle = "Cross-site links open as a preview window " +

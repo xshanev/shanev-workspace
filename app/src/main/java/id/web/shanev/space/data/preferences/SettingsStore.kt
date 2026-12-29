@@ -30,6 +30,8 @@ data class AppSettings(
     val erudaEnabled: Boolean = false,
     /** Keep console/network logs across page changes (Preserve log). */
     val devtoolsPreserveLog: Boolean = true,
+    /** Enter picture-in-picture automatically when leaving the app. */
+    val pipEnabled: Boolean = false,
     val notificationsEnabled: Boolean = true,
     val notificationSound: Boolean = true,
     val notificationVibration: Boolean = true,
@@ -60,6 +62,7 @@ class SettingsStore(private val context: Context) {
         val linkPreview = booleanPreferencesKey("link_preview_enabled")
         val eruda = booleanPreferencesKey("eruda_enabled")
         val preserveLog = booleanPreferencesKey("devtools_preserve_log")
+        val pip = booleanPreferencesKey("pip_enabled")
         val notifications = booleanPreferencesKey("notifications_enabled")
         val notifSound = booleanPreferencesKey("notification_sound")
         val notifVibration = booleanPreferencesKey("notification_vibration")
@@ -87,6 +90,7 @@ class SettingsStore(private val context: Context) {
             linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
             erudaEnabled = prefs[Keys.eruda] ?: false,
             devtoolsPreserveLog = prefs[Keys.preserveLog] ?: true,
+            pipEnabled = prefs[Keys.pip] ?: false,
             notificationsEnabled = prefs[Keys.notifications] ?: true,
             notificationSound = prefs[Keys.notifSound] ?: true,
             notificationVibration = prefs[Keys.notifVibration] ?: true,
@@ -118,6 +122,7 @@ class SettingsStore(private val context: Context) {
             linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
             erudaEnabled = prefs[Keys.eruda] ?: false,
             devtoolsPreserveLog = prefs[Keys.preserveLog] ?: true,
+            pipEnabled = prefs[Keys.pip] ?: false,
                 notificationsEnabled = prefs[Keys.notifications] ?: true,
                 notificationSound = prefs[Keys.notifSound] ?: true,
                 notificationVibration = prefs[Keys.notifVibration] ?: true,
@@ -139,6 +144,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.linkPreview] = next.linkPreviewEnabled
             prefs[Keys.eruda] = next.erudaEnabled
             prefs[Keys.preserveLog] = next.devtoolsPreserveLog
+            prefs[Keys.pip] = next.pipEnabled
             prefs[Keys.notifications] = next.notificationsEnabled
             prefs[Keys.notifSound] = next.notificationSound
             prefs[Keys.notifVibration] = next.notificationVibration
