@@ -43,6 +43,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -180,6 +183,41 @@ fun WebsiteViewerScreen(
     var crashed by remember { mutableStateOf(false) }
 
     var showMore by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var showChrome by remember { mutableStateOf(false) }
+    var assistiveOffset by remember {
+        mutableStateOf(androidx.compose.ui.unit.IntOffset(24, 420))
+    }
+    val activity = context as? android.app.Activity
+    LaunchedEffect(fullscreen) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = androidx.core.view.WindowCompat
+            .getInsetsController(window, window.decorView)
+        if (fullscreen) {
+            controller.hide(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars()
+            )
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat
+                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            controller.show(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars()
+            )
+            showChrome = false
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.window?.let { window ->
+                androidx.core.view.WindowCompat
+                    .getInsetsController(window, window.decorView)
+                    .show(
+                        androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                    )
+            }
+        }
+    }
     var showSwitcher by remember { mutableStateOf(false) }
     var showSiteInfo by remember { mutableStateOf(false) }
     var showAccountInfo by remember { mutableStateOf(false) }
@@ -784,6 +822,7 @@ fun WebsiteViewerScreen(
     fun handleBack() {
         val view = webView
         when {
+            fullscreen -> fullscreen = false
             view != null && view.canGoBack() -> view.goBack()
             isNewAccount -> showExitNewAccount = true
             else -> onClose()
@@ -802,7 +841,7 @@ fun WebsiteViewerScreen(
             .imePadding()
     ) {
         // -- Header ---------------------------------------------------------
-        Row(
+        if (!fullscreen || showChrome) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -977,7 +1016,7 @@ fun WebsiteViewerScreen(
         }
 
         // -- New-account save bar ---------------------------------------------
-        if (isNewAccount) {
+        if (isNewAccount && (!fullscreen || showChrome)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1021,7 +1060,7 @@ fun WebsiteViewerScreen(
         }
 
         // -- Toolbar ------------------------------------------------------------
-        Row(
+        if (!fullscreen || showChrome) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
@@ -1055,6 +1094,48 @@ fun WebsiteViewerScreen(
                 R.drawable.ic_ellipsis, "More",
                 enabled = true,
                 onClick = { showMore = true }
+            )
+        }
+    }
+
+    // -- AssistiveTouch-style floating button (fullscreen only) ----------------
+    if (fullscreen) {
+        Box(
+            modifier = Modifier
+                .offset { assistiveOffset }
+                .size(52.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(palette.surface.copy(alpha = 0.72f))
+                .border(
+                    1.dp,
+                    palette.accent.copy(alpha = 0.65f),
+                    androidx.compose.foundation.shape.CircleShape
+                )
+                .pointerInput(Unit) {
+                    androidx.compose.foundation.gestures.detectDragGestures {
+                        change, dragAmount ->
+                        change.consume()
+                        assistiveOffset = androidx.compose.ui.unit.IntOffset(
+                            (assistiveOffset.x + dragAmount.x.toInt())
+                                .coerceAtLeast(0),
+                            (assistiveOffset.y + dragAmount.y.toInt())
+                                .coerceAtLeast(0)
+                        )
+                    }
+                }
+                .pointerInput(Unit) {
+                    androidx.compose.foundation.gestures.detectTapGestures(
+                        onTap = { showChrome = !showChrome },
+                        onLongPress = { fullscreen = false }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            ShanevIcon(
+                R.drawable.ic_layers,
+                "Shanev Space controls",
+                tint = palette.accent,
+                size = 24.dp
             )
         }
     }
@@ -1161,6 +1242,10 @@ fun WebsiteViewerScreen(
                 }
                 MenuRow(R.drawable.ic_refresh_ccw, "Reload") {
                     webView?.reload()
+                    showMore = false
+                }
+                MenuRow(R.drawable.ic_maximize_2, "Fullscreen") {
+                    fullscreen = true
                     showMore = false
                 }
                 MenuRow(R.drawable.ic_history, "Hard reload (clear cache)") {
