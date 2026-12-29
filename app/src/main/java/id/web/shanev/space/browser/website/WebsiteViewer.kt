@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -211,9 +212,21 @@ fun WebsiteViewerScreen(
     // -- File upload --------------------------------------------------------
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val fileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        fileCallback?.onReceiveValue(uris.toTypedArray())
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uris = mutableListOf<Uri>()
+        val data = result.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
+            data.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i).uri?.let { uris.add(it) }
+                }
+            }
+            if (uris.isEmpty()) data.data?.let { uris.add(it) }
+        }
+        fileCallback?.onReceiveValue(
+            if (uris.isEmpty()) null else uris.toTypedArray()
+        )
         fileCallback = null
     }
 
@@ -584,10 +597,23 @@ fun WebsiteViewerScreen(
                     }
                     .distinct()
                     .ifEmpty { listOf("*/*") }
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = if (types.size == 1) types.first() else "*/*"
+                    if (types.size > 1) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+                    }
+                    putExtra(
+                        Intent.EXTRA_ALLOW_MULTIPLE,
+                        fileChooserParams.mode ==
+                            FileChooserParams.MODE_OPEN_MULTIPLE
+                    )
+                }
                 return runCatching {
-                    fileLauncher.launch(types.toTypedArray())
+                    fileLauncher.launch(intent)
                     true
                 }.getOrElse {
+                    fileCallback?.onReceiveValue(null)
                     fileCallback = null
                     false
                 }
@@ -770,6 +796,10 @@ fun WebsiteViewerScreen(
             .fillMaxSize()
             .background(palette.background)
             .statusBarsPadding()
+            // Edge-to-edge windows do not resize for the keyboard, so pad
+            // by the IME inset: the page shrinks and the focused input
+            // scrolls into view above the keyboard.
+            .imePadding()
     ) {
         // -- Header ---------------------------------------------------------
         Row(
@@ -1202,10 +1232,10 @@ fun WebsiteViewerScreen(
                     color = palette.textPrimary
                 )
                 Spacer(Modifier.height(12.dp))
-                val ordered = allAccounts.sortedWith(
-                    compareByDescending<AccountEntity> { it.websiteId == website.id }
-                        .thenByDescending { it.lastAccessedAt ?: 0L }
-                )
+                // Only accounts belonging to this workspace/website.
+                val ordered = allAccounts
+                    .filter { it.websiteId == website.id }
+                    .sortedByDescending { it.lastAccessedAt ?: 0L }
                 AccountSwitcher(
                     accounts = ordered,
                     websitesById = allWebsites.associateBy { it.id },

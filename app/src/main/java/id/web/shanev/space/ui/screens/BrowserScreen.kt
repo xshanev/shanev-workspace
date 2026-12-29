@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -113,6 +114,31 @@ fun BrowserScreen(
     var showDevTools by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var previewUrl by remember { mutableStateOf<String?>(null) }
+    var browserFileCallback by remember {
+        mutableStateOf<android.webkit.ValueCallback<Array<android.net.Uri>>?>(null)
+    }
+    val browserFileLauncher = androidx.activity.compose
+        .rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts
+                .StartActivityForResult()
+        ) { result ->
+            val uris = mutableListOf<android.net.Uri>()
+            val data = result.data
+            if (result.resultCode == android.app.Activity.RESULT_OK &&
+                data != null
+            ) {
+                data.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i).uri?.let { uris.add(it) }
+                    }
+                }
+                if (uris.isEmpty()) data.data?.let { uris.add(it) }
+            }
+            browserFileCallback?.onReceiveValue(
+                if (uris.isEmpty()) null else uris.toTypedArray()
+            )
+            browserFileCallback = null
+        }
     val devToolsKey = "browser"
     val consoleEntries = DevToolsStore.console(devToolsKey)
     val networkEntries = DevToolsStore.network(devToolsKey)
@@ -159,6 +185,7 @@ fun BrowserScreen(
             .fillMaxSize()
             .background(palette.background)
             .statusBarsPadding()
+            .imePadding()
     ) {
         // Address bar
         Row(
@@ -382,6 +409,34 @@ fun BrowserScreen(
                             title: String?
                         ) {
                             pageTitle = title ?: ""
+                        }
+
+                        override fun onShowFileChooser(
+                            webView: WebView,
+                            filePathCallback:
+                                android.webkit.ValueCallback<Array<android.net.Uri>>,
+                            fileChooserParams: FileChooserParams
+                        ): Boolean {
+                            browserFileCallback?.onReceiveValue(null)
+                            browserFileCallback = filePathCallback
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    type = "*/*"
+                                    putExtra(
+                                        Intent.EXTRA_ALLOW_MULTIPLE,
+                                        fileChooserParams.mode ==
+                                            FileChooserParams.MODE_OPEN_MULTIPLE
+                                    )
+                                }
+                            return runCatching {
+                                browserFileLauncher.launch(intent)
+                                true
+                            }.getOrElse {
+                                browserFileCallback?.onReceiveValue(null)
+                                browserFileCallback = null
+                                false
+                            }
                         }
 
                         override fun onConsoleMessage(
