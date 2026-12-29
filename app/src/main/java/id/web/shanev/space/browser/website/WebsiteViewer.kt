@@ -1,0 +1,1768 @@
+package id.web.shanev.space.browser.website
+
+import android.Manifest
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Environment
+import android.os.Message
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SafeBrowsingResponse
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import id.web.shanev.space.R
+import id.web.shanev.space.browser.profile.ProfileManager
+import id.web.shanev.space.browser.session.WebViewPool
+import id.web.shanev.space.data.database.AccountEntity
+import id.web.shanev.space.data.database.WebsiteEntity
+import id.web.shanev.space.domain.UrlResult
+import id.web.shanev.space.domain.UrlValidator
+import id.web.shanev.space.domain.UsernameDetector
+import id.web.shanev.space.notification.WebNotificationBridge
+import id.web.shanev.space.ui.SpaceViewModel
+import id.web.shanev.space.ui.components.AccountSwitcher
+import id.web.shanev.space.ui.components.ConfirmationDialog
+import id.web.shanev.space.ui.components.IconCircleButton
+import id.web.shanev.space.ui.components.PrimaryButton
+import id.web.shanev.space.ui.components.ShanevIcon
+import id.web.shanev.space.ui.components.WebsiteAvatar
+import id.web.shanev.space.ui.theme.LocalShanevPalette
+import id.web.shanev.space.util.Format
+
+private const val DESKTOP_UA =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+        "Chrome/126.0.0.0 Safari/537.36"
+
+private data class PendingDownload(
+    val url: String,
+    val userAgent: String?,
+    val contentDisposition: String?,
+    val mimeType: String?
+)
+
+private data class JsDialogRequest(
+    val kind: Kind,
+    val message: String,
+    val defaultValue: String?,
+    val result: JsResult
+) {
+    enum class Kind { ALERT, CONFIRM, PROMPT }
+}
+
+private data class GeoRequest(
+    val origin: String,
+    val callback: GeolocationPermissions.Callback
+)
+
+private data class HttpAuthRequest(
+    val host: String,
+    val realm: String?,
+    val handler: HttpAuthHandler
+)
+
+/**
+ * The Shanev Space website viewer. Not a browser: no permanent address bar,
+ * the website fills the screen, and navigation is a compact custom toolbar.
+ * The WebView underneath is bound to exactly one account profile.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WebsiteViewerScreen(
+    viewModel: SpaceViewModel,
+    website: WebsiteEntity,
+    account: AccountEntity,
+    initialUrl: String?,
+    isNewAccount: Boolean,
+    onClose: () -> Unit,
+    onSwitchAccount: (AccountEntity) -> Unit,
+    onAddAccount: () -> Unit,
+    onAccountSaved: () -> Unit,
+    onDiscardNewAccount: () -> Unit
+) {
+    val context = LocalContext.current
+    val palette = LocalShanevPalette.current
+    val settings by viewModel.settings.collectAsState()
+    val allAccounts by viewModel.accounts.collectAsState()
+    val allWebsites by viewModel.websites.collectAsState()
+    val bookmarks by viewModel.bookmarksFor(account.id).collectAsState(initial = emptyList())
+
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var recreateCounter by remember { mutableIntStateOf(0) }
+    var currentUrl by remember { mutableStateOf(initialUrl ?: account.lastVisitedUrl ?: website.url) }
+    var pageTitle by remember { mutableStateOf("") }
+    var progress by remember { mutableIntStateOf(0) }
+    var canGoBack by remember { mutableStateOf(false) }
+    var canGoForward by remember { mutableStateOf(false) }
+    var desktopMode by remember { mutableStateOf(settings.desktopSiteByDefault) }
+    var pageError by remember { mutableStateOf<String?>(null) }
+    var crashed by remember { mutableStateOf(false) }
+
+    var showMore by remember { mutableStateOf(false) }
+    var showSwitcher by remember { mutableStateOf(false) }
+    var showSiteInfo by remember { mutableStateOf(false) }
+    var showAccountInfo by remember { mutableStateOf(false) }
+    var showBookmarks by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var showOpenUrl by remember { mutableStateOf(false) }
+    var showSaveAccount by remember { mutableStateOf(false) }
+    var showExitNewAccount by remember { mutableStateOf(false) }
+    var saveName by remember { mutableStateOf("") }
+    var detectingName by remember { mutableStateOf(false) }
+    var sslErrorHost by remember { mutableStateOf<String?>(null) }
+    var safeBrowsingHost by remember { mutableStateOf<String?>(null) }
+
+    var pendingDownload by remember { mutableStateOf<PendingDownload?>(null) }
+    var jsDialog by remember { mutableStateOf<JsDialogRequest?>(null) }
+    var jsPromptValue by remember { mutableStateOf("") }
+    var permissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+    var geoRequest by remember { mutableStateOf<GeoRequest?>(null) }
+    var httpAuthRequest by remember { mutableStateOf<HttpAuthRequest?>(null) }
+
+    val latestAccount by rememberUpdatedState(account)
+    val latestWebsite by rememberUpdatedState(website)
+    val latestSettings by rememberUpdatedState(settings)
+
+    // -- File upload --------------------------------------------------------
+    var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val fileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        fileCallback?.onReceiveValue(uris.toTypedArray())
+        fileCallback = null
+    }
+
+    // -- Runtime permissions for camera/mic/location ------------------------
+    var afterPermissionGranted by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var afterPermissionDenied by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.values.all { it }) {
+            afterPermissionGranted?.invoke()
+        } else {
+            afterPermissionDenied?.invoke()
+            Toast.makeText(
+                context,
+                "Permission denied, the website cannot use it.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        afterPermissionGranted = null
+        afterPermissionDenied = null
+    }
+
+    fun requestRuntimePermissions(
+        permissions: List<String>,
+        onGranted: () -> Unit,
+        onDenied: () -> Unit
+    ) {
+        val missing = permissions.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            onGranted()
+        } else {
+            afterPermissionGranted = onGranted
+            afterPermissionDenied = onDenied
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    fun refreshNavState(view: WebView) {
+        canGoBack = view.canGoBack()
+        canGoForward = view.canGoForward()
+        view.url?.let { currentUrl = it }
+        pageTitle = view.title ?: ""
+    }
+
+    fun startDownload(download: PendingDownload) {
+        val url = download.url
+        when {
+            url.startsWith("blob:") || url.startsWith("data:") -> {
+                Toast.makeText(
+                    context,
+                    "This download is generated inside the page and cannot be saved by Shanev Space.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            !url.startsWith("http://") && !url.startsWith("https://") -> {
+                Toast.makeText(context, "Unsupported download link.", Toast.LENGTH_SHORT).show()
+            }
+            else -> {
+                runCatching {
+                    val fileName = URLUtil.guessFileName(
+                        url, download.contentDisposition, download.mimeType
+                    )
+                    val request = DownloadManager.Request(Uri.parse(url)).apply {
+                        setTitle(fileName)
+                        setDescription("Downloading from ${website.name}")
+                        setNotificationVisibility(
+                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                        )
+                        setDestinationInExternalPublicDir(
+                            Environment.DIRECTORY_DOWNLOADS, fileName
+                        )
+                        download.userAgent?.let { addRequestHeader("User-Agent", it) }
+                        // Cookies come from this account's profile only.
+                        ProfileManager.cookieManagerFor(account.profileId)
+                            .getCookie(url)
+                            ?.let { addRequestHeader("Cookie", it) }
+                        download.mimeType?.let { setMimeType(it) }
+                        setAllowedOverMetered(true)
+                        setAllowedOverRoaming(true)
+                    }
+                    val manager = context.getSystemService(DownloadManager::class.java)
+                    manager.enqueue(request)
+                    Toast.makeText(context, "Downloading $fileName", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "Download could not start.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun applySettings(view: WebView) {
+        val s = latestSettings
+        view.settings.apply {
+            javaScriptEnabled = s.javaScriptEnabled
+            domStorageEnabled = true
+            databaseEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            loadsImagesAutomatically = true
+            mediaPlaybackRequiresUserGesture = true
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            safeBrowsingEnabled = true
+            userAgentString = if (desktopMode) DESKTOP_UA else null
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, palette.isDark)
+        }
+        val cookieManager = ProfileManager.cookieManagerFor(account.profileId)
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(view, s.thirdPartyCookies)
+    }
+
+    fun installClients(view: WebView) {
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest
+            ): Boolean {
+                val url = request.url.toString()
+                val scheme = request.url.scheme?.lowercase()
+                return when (scheme) {
+                    "http", "https" -> false
+                    "intent" -> {
+                        runCatching {
+                            val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+                            val fallback = intent.getStringExtra("browser_fallback_url")
+                            if (intent.resolveActivity(context.packageManager) != null) {
+                                context.startActivity(intent)
+                            } else if (fallback != null) {
+                                view.loadUrl(fallback)
+                            }
+                        }
+                        true
+                    }
+                    "tel", "mailto", "sms", "smsto", "geo", "market" -> {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                        }.onFailure {
+                            Toast.makeText(
+                                context, "No app can open this link.", Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        true
+                    }
+                    else -> {
+                        Toast.makeText(
+                            context, "Blocked an unsupported link type.", Toast.LENGTH_SHORT
+                        ).show()
+                        true
+                    }
+                }
+            }
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                pageError = null
+                if (url != null) currentUrl = url
+                refreshNavState(view)
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                progress = 100
+                refreshNavState(view)
+                if (url != null) {
+                    viewModel.touchAccount(account.id, url)
+                }
+                val s = latestSettings
+                if (s.notificationsEnabled &&
+                    latestWebsite.notificationEnabled &&
+                    latestAccount.notificationEnabled &&
+                    s.javaScriptEnabled
+                ) {
+                    view.evaluateJavascript(WebNotificationBridge.SHIM_SCRIPT, null)
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError
+            ) {
+                if (request.isForMainFrame) {
+                    pageError = error.description?.toString()
+                        ?: "The page could not be loaded."
+                    progress = 100
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView,
+                handler: SslErrorHandler,
+                error: SslError
+            ) {
+                // Never bypass certificate validation.
+                handler.cancel()
+                sslErrorHost = UrlValidator.hostOf(error.url) ?: error.url
+                progress = 100
+            }
+
+            override fun onReceivedHttpAuthRequest(
+                view: WebView,
+                handler: HttpAuthHandler,
+                host: String?,
+                realm: String?
+            ) {
+                httpAuthRequest = HttpAuthRequest(host ?: "", realm, handler)
+            }
+
+            override fun onSafeBrowsingHit(
+                view: WebView,
+                request: WebResourceRequest,
+                threatType: Int,
+                callback: SafeBrowsingResponse
+            ) {
+                callback.backToSafety(true)
+                safeBrowsingHost = request.url.host
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail
+            ): Boolean {
+                WebViewPool.destroy(account.id)
+                crashed = true
+                return true
+            }
+        }
+
+        view.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                progress = newProgress
+                refreshNavState(view)
+            }
+
+            override fun onReceivedTitle(view: WebView, title: String?) {
+                pageTitle = title ?: ""
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = filePathCallback
+                val types = fileChooserParams.acceptTypes
+                    .flatMap { it.split(",") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .map { type ->
+                        when {
+                            type.contains("/") -> type
+                            type.startsWith(".") -> android.webkit.MimeTypeMap
+                                .getSingleton()
+                                .getMimeTypeFromExtension(type.removePrefix("."))
+                                ?: "*/*"
+                            else -> "*/*"
+                        }
+                    }
+                    .distinct()
+                    .ifEmpty { listOf("*/*") }
+                return runCatching {
+                    fileLauncher.launch(types.toTypedArray())
+                    true
+                }.getOrElse {
+                    fileCallback = null
+                    false
+                }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                // Ask the user first; never grant camera/mic silently.
+                permissionRequest = request
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (permissionRequest == request) permissionRequest = null
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String,
+                callback: GeolocationPermissions.Callback
+            ) {
+                geoRequest = GeoRequest(origin, callback)
+            }
+
+            override fun onJsAlert(
+                view: WebView,
+                url: String?,
+                message: String?,
+                result: JsResult
+            ): Boolean {
+                jsDialog = JsDialogRequest(
+                    JsDialogRequest.Kind.ALERT, message ?: "", null, result
+                )
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView,
+                url: String?,
+                message: String?,
+                result: JsResult
+            ): Boolean {
+                jsDialog = JsDialogRequest(
+                    JsDialogRequest.Kind.CONFIRM, message ?: "", null, result
+                )
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult
+            ): Boolean {
+                jsPromptValue = defaultValue ?: ""
+                jsDialog = JsDialogRequest(
+                    JsDialogRequest.Kind.PROMPT, message ?: "", defaultValue, result
+                )
+                return true
+            }
+
+            override fun onCreateWindow(
+                view: WebView,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message
+            ): Boolean {
+                // target=_blank opens in the same account session.
+                val transport = resultMsg.obj as WebView.WebViewTransport
+                transport.webView = view
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+
+        view.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            val download = PendingDownload(url, userAgent, contentDisposition, mimeType)
+            if (latestSettings.askBeforeDownload) {
+                pendingDownload = download
+            } else {
+                startDownload(download)
+            }
+        }
+
+        // In-page notification bridge for this account only.
+        view.removeJavascriptInterface(WebNotificationBridge.BRIDGE_NAME)
+        view.addJavascriptInterface(
+            WebNotificationBridge(
+                websiteId = account.websiteId,
+                accountId = account.id,
+                currentUrl = { webView?.url },
+                isEnabled = {
+                    latestSettings.notificationsEnabled &&
+                        latestWebsite.notificationEnabled &&
+                        latestAccount.notificationEnabled
+                },
+                onNotification = { notification ->
+                    viewModel.recordNotification(
+                        notification,
+                        latestWebsite.name,
+                        latestAccount.accountName
+                    )
+                }
+            ),
+            WebNotificationBridge.BRIDGE_NAME
+        )
+    }
+
+    LaunchedEffect(account.id) {
+        viewModel.touchAccount(account.id, initialUrl ?: account.lastVisitedUrl)
+    }
+
+    DisposableEffect(account.id) {
+        onDispose {
+            // Keep the WebView pooled for instant switching; just detach it.
+            webView?.let { WebViewPool.detach(it) }
+            fileCallback?.onReceiveValue(null)
+            fileCallback = null
+        }
+    }
+
+    fun handleBack() {
+        val view = webView
+        when {
+            view != null && view.canGoBack() -> view.goBack()
+            isNewAccount -> showExitNewAccount = true
+            else -> onClose()
+        }
+    }
+    BackHandler { handleBack() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .statusBarsPadding()
+    ) {
+        // -- Header ---------------------------------------------------------
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            WebsiteAvatar(website, size = 40.dp, cornerRadius = 12.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        website.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (currentUrl.startsWith("https://")) {
+                        Spacer(Modifier.width(6.dp))
+                        ShanevIcon(
+                            R.drawable.ic_lock, "Secure connection",
+                            tint = palette.success, size = 13.dp
+                        )
+                    }
+                }
+                Text(
+                    text = account.accountName +
+                        (UrlValidator.hostOf(currentUrl)?.let { "  ·  $it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { showSiteInfo = true }
+                )
+            }
+            IconCircleButton(
+                resId = R.drawable.ic_users,
+                contentDescription = "Switch account",
+                onClick = { showSwitcher = true }
+            )
+            Spacer(Modifier.width(8.dp))
+            IconCircleButton(
+                resId = R.drawable.ic_ellipsis,
+                contentDescription = "More options",
+                onClick = { showMore = true }
+            )
+        }
+
+        if (!ProfileManager.isSupported) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.danger.copy(alpha = 0.14f))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    "This device's WebView does not support isolated profiles, " +
+                        "so accounts share one browser session. Update Android " +
+                        "System WebView for true isolation.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (progress in 1..99) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp),
+                color = palette.accent,
+                trackColor = palette.surfaceRaised
+            )
+        }
+
+        // -- Web content ------------------------------------------------------
+        Box(modifier = Modifier.weight(1f)) {
+            key(recreateCounter) {
+                AndroidView(
+                    factory = { ctx ->
+                        val view = WebViewPool.obtain(ctx, account.id, account.profileId) { }
+                        webView = view
+                        applySettings(view)
+                        installClients(view)
+                        val target = initialUrl
+                            ?: account.lastVisitedUrl
+                            ?: website.url
+                        if (view.url == null || initialUrl != null) {
+                            view.loadUrl(target)
+                        }
+                        refreshNavState(view)
+                        view
+                    },
+                    update = { view ->
+                        if (webView !== view) webView = view
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (pageError != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.background)
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                ) {
+                    ShanevIcon(
+                        R.drawable.ic_wifi_off, null,
+                        tint = palette.accent, size = 44.dp
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "Page unavailable",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        pageError ?: "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    PrimaryButton(
+                        text = "Reload",
+                        iconRes = R.drawable.ic_rotate_cw,
+                        onClick = {
+                            pageError = null
+                            webView?.reload()
+                        }
+                    )
+                }
+            }
+
+            if (crashed) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.background)
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                ) {
+                    Text(
+                        "The page process stopped",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Your account session is saved. Reopen the account to continue.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    PrimaryButton(
+                        text = "Reopen account",
+                        onClick = {
+                            crashed = false
+                            recreateCounter++
+                        }
+                    )
+                }
+            }
+        }
+
+        // -- New-account save bar ---------------------------------------------
+        if (isNewAccount) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "New account session",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        "Log in, then save. The session stays in this account only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                }
+                PrimaryButton(
+                    text = "Save account",
+                    iconRes = R.drawable.ic_check,
+                    onClick = {
+                        detectingName = true
+                        saveName = ""
+                        showSaveAccount = true
+                        val view = webView
+                        if (view == null) {
+                            detectingName = false
+                        } else {
+                            view.evaluateJavascript(UsernameDetector.script) { raw ->
+                                detectingName = false
+                                UsernameDetector.parseResult(raw)?.let { saveName = it }
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
+        // -- Toolbar ------------------------------------------------------------
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ToolbarButton(
+                R.drawable.ic_arrow_left, "Back",
+                enabled = true,
+                onClick = { handleBack() }
+            )
+            ToolbarButton(
+                R.drawable.ic_arrow_right, "Forward",
+                enabled = canGoForward,
+                onClick = { webView?.goForward() }
+            )
+            ToolbarButton(
+                R.drawable.ic_rotate_cw, "Refresh",
+                enabled = progress !in 1..99,
+                onClick = { webView?.reload() }
+            )
+            ToolbarButton(
+                R.drawable.ic_house, "Shanev Space home",
+                enabled = true,
+                onClick = {
+                    if (isNewAccount) showExitNewAccount = true else onClose()
+                }
+            )
+            ToolbarButton(
+                R.drawable.ic_ellipsis, "More",
+                enabled = true,
+                onClick = { showMore = true }
+            )
+        }
+    }
+
+    // -- More menu --------------------------------------------------------------
+    if (showMore) {
+        ModalBottomSheet(
+            onDismissRequest = { showMore = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    pageTitle.ifBlank { website.name },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    currentUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(14.dp))
+
+                MenuRow(R.drawable.ic_copy, "Copy URL") {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard.setPrimaryClip(ClipData.newPlainText("URL", currentUrl))
+                    Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
+                    showMore = false
+                }
+                MenuRow(R.drawable.ic_link, "Open URL") {
+                    showMore = false
+                    showOpenUrl = true
+                }
+                MenuRow(R.drawable.ic_share_2, "Share URL") {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, currentUrl)
+                        putExtra(Intent.EXTRA_SUBJECT, pageTitle)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Share URL"))
+                    showMore = false
+                }
+                MenuRow(R.drawable.ic_external_link, "Open in external browser") {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl))
+                        )
+                    }
+                    showMore = false
+                }
+                MenuRow(
+                    if (desktopMode) R.drawable.ic_smartphone else R.drawable.ic_monitor,
+                    if (desktopMode) "Mobile site" else "Desktop site",
+                    trailing = if (desktopMode) "On" else null
+                ) {
+                    desktopMode = !desktopMode
+                    webView?.let { view ->
+                        view.settings.userAgentString = if (desktopMode) DESKTOP_UA else null
+                        view.reload()
+                    }
+                    showMore = false
+                }
+                MenuRow(R.drawable.ic_bookmark, "Add bookmark") {
+                    viewModel.addBookmark(website.id, account.id, pageTitle, currentUrl)
+                    Toast.makeText(context, "Bookmark saved", Toast.LENGTH_SHORT).show()
+                    showMore = false
+                }
+                MenuRow(R.drawable.ic_star, "Bookmarks") {
+                    showMore = false
+                    showBookmarks = true
+                }
+                if (settings.defaultHomepage.isNotBlank()) {
+                    MenuRow(R.drawable.ic_house, "Go to homepage") {
+                        webView?.loadUrl(settings.defaultHomepage)
+                        showMore = false
+                    }
+                }
+                MenuRow(R.drawable.ic_info, "Website information") {
+                    showMore = false
+                    showSiteInfo = true
+                }
+                MenuRow(R.drawable.ic_circle_user_round, "Account information") {
+                    showMore = false
+                    showAccountInfo = true
+                }
+                MenuRow(R.drawable.ic_users, "Switch account") {
+                    showMore = false
+                    showSwitcher = true
+                }
+                MenuRow(R.drawable.ic_refresh_ccw, "Reload") {
+                    webView?.reload()
+                    showMore = false
+                }
+                MenuRow(
+                    R.drawable.ic_trash_2, "Clear account data",
+                    destructive = true
+                ) {
+                    showMore = false
+                    showClearConfirm = true
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    // -- Account switcher ---------------------------------------------------------
+    if (showSwitcher) {
+        ModalBottomSheet(
+            onDismissRequest = { showSwitcher = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    "Switch account",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+                Spacer(Modifier.height(12.dp))
+                val ordered = allAccounts.sortedWith(
+                    compareByDescending<AccountEntity> { it.websiteId == website.id }
+                        .thenByDescending { it.lastAccessedAt ?: 0L }
+                )
+                AccountSwitcher(
+                    accounts = ordered,
+                    websitesById = allWebsites.associateBy { it.id },
+                    activeAccountId = account.id,
+                    onSelect = { selected ->
+                        showSwitcher = false
+                        if (selected.id != account.id) onSwitchAccount(selected)
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton(
+                    text = "Add account to ${website.name}",
+                    iconRes = R.drawable.ic_plus,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        showSwitcher = false
+                        onAddAccount()
+                    }
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // -- Bookmarks ------------------------------------------------------------------
+    if (showBookmarks) {
+        ModalBottomSheet(
+            onDismissRequest = { showBookmarks = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    "Bookmarks · ${account.accountName}",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+                Spacer(Modifier.height(10.dp))
+                if (bookmarks.isEmpty()) {
+                    Text(
+                        "No bookmarks yet. Use More → Add bookmark while browsing.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                }
+                bookmarks.forEach { bookmark ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                webView?.loadUrl(bookmark.url)
+                                showBookmarks = false
+                            }
+                            .padding(vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ShanevIcon(
+                            R.drawable.ic_bookmark, null,
+                            tint = palette.accent, size = 19.dp
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                bookmark.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                bookmark.url,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconCircleButton(
+                            resId = R.drawable.ic_trash_2,
+                            contentDescription = "Delete bookmark",
+                            onClick = { viewModel.deleteBookmark(bookmark) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // -- Dialogs ----------------------------------------------------------------------
+    if (showSiteInfo) {
+        InfoDialog(
+            title = "Website information",
+            rows = listOf(
+                "Website" to website.name,
+                "Address" to currentUrl,
+                "Host" to (UrlValidator.hostOf(currentUrl) ?: "—"),
+                "Connection" to if (currentUrl.startsWith("https://")) {
+                    "Encrypted (HTTPS)"
+                } else {
+                    "Not encrypted (HTTP)"
+                },
+                "Session isolation" to if (ProfileManager.isSupported) {
+                    "Isolated profile for ${account.accountName}"
+                } else {
+                    "Shared profile (WebView too old)"
+                },
+                "JavaScript" to if (settings.javaScriptEnabled) "On" else "Off",
+                "Desktop site" to if (desktopMode) "On" else "Off",
+                "Third-party cookies" to if (settings.thirdPartyCookies) "Allowed" else "Blocked"
+            ),
+            onDismiss = { showSiteInfo = false }
+        )
+    }
+
+    if (showAccountInfo) {
+        InfoDialog(
+            title = "Account information",
+            rows = listOf(
+                "Account" to account.accountName,
+                "Website" to website.name,
+                "Last opened" to Format.relativeTime(account.lastAccessedAt),
+                "Last page" to (account.lastVisitedUrl ?: "—"),
+                "Notifications" to if (account.notificationEnabled) "On" else "Off",
+                "Badge polling" to if (account.pollingEnabled) "On" else "Off",
+                "Session" to if (
+                    ProfileManager.isSupported &&
+                    (ProfileManager.profileExists(account.profileId) ||
+                        WebViewPool.isAlive(account.id))
+                ) {
+                    "Saved on this device"
+                } else if (ProfileManager.isSupported) {
+                    "Not created yet"
+                } else {
+                    "Shared with other accounts"
+                }
+            ),
+            onDismiss = { showAccountInfo = false }
+        )
+    }
+
+    if (showClearConfirm) {
+        ConfirmationDialog(
+            title = "Clear account data?",
+            message = if (ProfileManager.isSupported) {
+                "Cookies, storage and cache for ${account.accountName} on " +
+                    "${website.name} will be deleted and you will be logged out. " +
+                    "Other accounts are not affected."
+            } else {
+                "This device shares one browser profile, so clearing data for " +
+                    "${website.name} may also log out other accounts of this site."
+            },
+            confirmLabel = "Clear data",
+            destructive = true,
+            onConfirm = {
+                showClearConfirm = false
+                viewModel.clearAccountData(account)
+                webView?.loadUrl(website.url)
+                Toast.makeText(context, "Account data cleared", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showClearConfirm = false }
+        )
+    }
+
+    if (showOpenUrl) {
+        var urlInput by remember { mutableStateOf("") }
+        var urlError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showOpenUrl = false },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Open URL",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        "Opens in ${account.accountName}'s session, so this " +
+                            "account's login and cookies apply.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = {
+                            urlInput = it
+                            urlError = null
+                        },
+                        label = { Text("Address") },
+                        placeholder = { Text("example.com/page") },
+                        singleLine = true,
+                        isError = urlError != null,
+                        supportingText = urlError?.let { { Text(it) } },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.border,
+                            focusedTextColor = palette.textPrimary,
+                            unfocusedTextColor = palette.textPrimary,
+                            focusedLabelColor = palette.accent,
+                            unfocusedLabelColor = palette.textSecondary
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = urlInput.isNotBlank(),
+                    onClick = {
+                        when (val result = UrlValidator.normalize(urlInput)) {
+                            is UrlResult.Valid -> {
+                                webView?.loadUrl(result.url)
+                                showOpenUrl = false
+                            }
+                            is UrlResult.Invalid -> urlError = result.reason
+                        }
+                    }
+                ) {
+                    Text("Open", color = palette.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOpenUrl = false }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showSaveAccount) {
+        AlertDialog(
+            onDismissRequest = { showSaveAccount = false },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Save account",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        if (detectingName) {
+                            "Looking for your username on the page…"
+                        } else if (saveName.isNotBlank()) {
+                            "Detected from the page. You can rename it any time."
+                        } else {
+                            "Could not detect a username. Name this account yourself."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = saveName,
+                        onValueChange = { saveName = it },
+                        label = { Text("Account name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.border,
+                            focusedTextColor = palette.textPrimary,
+                            unfocusedTextColor = palette.textPrimary,
+                            focusedLabelColor = palette.accent,
+                            unfocusedLabelColor = palette.textSecondary
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = saveName.isNotBlank(),
+                    onClick = {
+                        viewModel.renameAccount(account, saveName.trim())
+                        showSaveAccount = false
+                        onAccountSaved()
+                        Toast.makeText(
+                            context, "Account saved", Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                ) {
+                    Text("Save", color = palette.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveAccount = false }) {
+                    Text("Not yet", color = palette.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showExitNewAccount) {
+        AlertDialog(
+            onDismissRequest = { showExitNewAccount = false },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Leave new account?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    "Save the account to keep this session, or discard it to " +
+                        "delete the session completely.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExitNewAccount = false
+                        saveName = account.accountName
+                        showSaveAccount = true
+                    }
+                ) { Text("Save account", color = palette.accent) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showExitNewAccount = false
+                            onDiscardNewAccount()
+                        }
+                    ) { Text("Discard", color = palette.danger) }
+                    TextButton(onClick = { showExitNewAccount = false }) {
+                        Text("Keep browsing", color = palette.textSecondary)
+                    }
+                }
+            }
+        )
+    }
+
+    sslErrorHost?.let { host ->
+        AlertDialog(
+            onDismissRequest = { sslErrorHost = null },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Connection is not private",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    "The certificate for $host could not be verified, so " +
+                        "Shanev Space stopped loading the page. This can happen " +
+                        "on intercepted or misconfigured networks.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { sslErrorHost = null }) {
+                    Text("OK", color = palette.accent)
+                }
+            }
+        )
+    }
+
+    safeBrowsingHost?.let { host ->
+        AlertDialog(
+            onDismissRequest = { safeBrowsingHost = null },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Dangerous site blocked",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    "Safe Browsing flagged $host as deceptive or harmful, so " +
+                        "the page was not loaded.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { safeBrowsingHost = null }) {
+                    Text("OK", color = palette.accent)
+                }
+            }
+        )
+    }
+
+    pendingDownload?.let { download ->
+        val fileName = URLUtil.guessFileName(
+            download.url, download.contentDisposition, download.mimeType
+        )
+        ConfirmationDialog(
+            title = "Download file?",
+            message = "$fileName\nFrom ${UrlValidator.hostOf(download.url) ?: download.url}",
+            confirmLabel = "Download",
+            onConfirm = {
+                pendingDownload = null
+                startDownload(download)
+            },
+            onDismiss = { pendingDownload = null }
+        )
+    }
+
+    jsDialog?.let { request ->
+        AlertDialog(
+            onDismissRequest = {
+                request.result.cancel()
+                jsDialog = null
+            },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    UrlValidator.hostOf(currentUrl) ?: website.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        request.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    if (request.kind == JsDialogRequest.Kind.PROMPT) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = jsPromptValue,
+                            onValueChange = { jsPromptValue = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        when (request.kind) {
+                            JsDialogRequest.Kind.PROMPT ->
+                                (request.result as? JsPromptResult)?.confirm(jsPromptValue)
+                                    ?: request.result.confirm()
+                            else -> request.result.confirm()
+                        }
+                        jsDialog = null
+                    }
+                ) { Text("OK", color = palette.accent) }
+            },
+            dismissButton = {
+                if (request.kind != JsDialogRequest.Kind.ALERT) {
+                    TextButton(
+                        onClick = {
+                            request.result.cancel()
+                            jsDialog = null
+                        }
+                    ) { Text("Cancel", color = palette.textSecondary) }
+                }
+            }
+        )
+    }
+
+    permissionRequest?.let { request ->
+        val resources = request.resources.toList()
+        val labels = resources.map { resource ->
+            when (resource) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
+                PermissionRequest.RESOURCE_MIDI_SYSEX -> "MIDI devices"
+                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> "protected media"
+                else -> resource
+            }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                request.deny()
+                permissionRequest = null
+            },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Website permission",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    "${UrlValidator.hostOf(request.origin.toString()) ?: "This site"} " +
+                        "wants to use your ${labels.joinToString(" and ")}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val runtimePermissions = buildList {
+                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in resources) {
+                                add(Manifest.permission.CAMERA)
+                            }
+                            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in resources) {
+                                add(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                        permissionRequest = null
+                        requestRuntimePermissions(
+                            runtimePermissions,
+                            onGranted = { request.grant(request.resources) },
+                            onDenied = { request.deny() }
+                        )
+                    }
+                ) { Text("Allow", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        request.deny()
+                        permissionRequest = null
+                    }
+                ) { Text("Deny", color = palette.textSecondary) }
+            }
+        )
+    }
+
+    geoRequest?.let { request ->
+        AlertDialog(
+            onDismissRequest = {
+                request.callback.invoke(request.origin, false, false)
+                geoRequest = null
+            },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Share location?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    "${UrlValidator.hostOf(request.origin) ?: request.origin} " +
+                        "wants to know your location.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        geoRequest = null
+                        requestRuntimePermissions(
+                            listOf(Manifest.permission.ACCESS_FINE_LOCATION),
+                            onGranted = {
+                                request.callback.invoke(request.origin, true, false)
+                            },
+                            onDenied = {
+                                request.callback.invoke(request.origin, false, false)
+                            }
+                        )
+                    }
+                ) { Text("Allow once", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        request.callback.invoke(request.origin, false, false)
+                        geoRequest = null
+                    }
+                ) { Text("Deny", color = palette.textSecondary) }
+            }
+        )
+    }
+
+    httpAuthRequest?.let { request ->
+        var username by remember(request) { mutableStateOf("") }
+        var password by remember(request) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = {
+                request.handler.cancel()
+                httpAuthRequest = null
+            },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Sign in to ${request.host}",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        "The site is asking for HTTP authentication. " +
+                            "Credentials are sent to the site and never stored.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        request.handler.proceed(username, password)
+                        httpAuthRequest = null
+                    }
+                ) { Text("Sign in", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        request.handler.cancel()
+                        httpAuthRequest = null
+                    }
+                ) { Text("Cancel", color = palette.textSecondary) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ToolbarButton(
+    iconRes: Int,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        ShanevIcon(
+            iconRes, label,
+            tint = palette.textPrimary.copy(alpha = if (enabled) 1f else 0.3f),
+            size = 23.dp
+        )
+    }
+}
+
+@Composable
+private fun MenuRow(
+    iconRes: Int,
+    label: String,
+    trailing: String? = null,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ShanevIcon(
+            iconRes, null,
+            tint = if (destructive) palette.danger else palette.accent,
+            size = 20.dp
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (destructive) palette.danger else palette.textPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailing != null) {
+            Text(
+                trailing,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.accent
+            )
+        }
+    }
+}
+
+@Composable
+private fun InfoDialog(
+    title: String,
+    rows: List<Pair<String, String>>,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfaceRaised,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                rows.forEach { (label, value) ->
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                    Text(
+                        value,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done", color = palette.accent)
+            }
+        }
+    )
+}

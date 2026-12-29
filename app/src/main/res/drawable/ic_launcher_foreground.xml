@@ -1,0 +1,49 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Orbit ring: one space holding many accounts. -->
+    <path
+        android:pathData="M54,24 a30,30 0 1,0 0.001,0"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="24"
+                android:startY="24"
+                android:endX="84"
+                android:endY="84"
+                android:type="linear">
+                <item android:offset="0" android:color="#D8B4FE" />
+                <item android:offset="0.5" android:color="#A855F7" />
+                <item android:offset="1" android:color="#6D28D9" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Satellite account dot on the orbit. -->
+    <path
+        android:pathData="M78.5,33.5 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0"
+        android:fillColor="#E9D5FF" />
+    <!-- Bold check: the verified mark at the centre. -->
+    <path
+        android:pathData="M40,55.5 L50,65.5 L70,43"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="40"
+                android:startY="66"
+                android:endX="70"
+                android:endY="43"
+                android:type="linear">
+                <item android:offset="0" android:color="#C084FC" />
+                <item android:offset="1" android:color="#F5F3FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

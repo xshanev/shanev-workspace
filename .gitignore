@@ -1,0 +1,17 @@
+*.iml
+.gradle/
+.kotlin/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+/.idea/
+.DS_Store
+/build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+# Binary assets fetched by scripts/fetch-assets.py (not committed)
+gradle/wrapper/gradle-wrapper.jar
+app/src/main/res/font/*.ttf

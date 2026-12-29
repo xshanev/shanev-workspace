@@ -1,0 +1,138 @@
+package id.web.shanev.space.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+enum class ThemeMode { DARK, LIGHT, SYSTEM }
+enum class FontChoice { INTER, PLUS_JAKARTA_SANS }
+
+data class AppSettings(
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    /** ARGB accent colour. Default is electric amethyst. */
+    val accentArgb: Long = 0xFFB26BFF,
+    val fontChoice: FontChoice = FontChoice.INTER,
+    val javaScriptEnabled: Boolean = true,
+    val desktopSiteByDefault: Boolean = false,
+    val thirdPartyCookies: Boolean = true,
+    val defaultHomepage: String = "",
+    val askBeforeDownload: Boolean = false,
+    val notificationsEnabled: Boolean = true,
+    val notificationSound: Boolean = true,
+    val notificationVibration: Boolean = true,
+    val notificationGrouping: Boolean = true,
+    /** Badge-polling interval in minutes (WorkManager minimum is 15). */
+    val pollingIntervalMinutes: Int = 30,
+    val appLockEnabled: Boolean = false,
+    /** Keystore-encrypted PIN verifier; never the PIN itself. */
+    val encryptedPinVerifier: String? = null,
+    val onboardingDone: Boolean = false
+)
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "shanev_settings"
+)
+
+class SettingsStore(private val context: Context) {
+
+    private object Keys {
+        val themeMode = stringPreferencesKey("theme_mode")
+        val accent = intPreferencesKey("accent_argb")
+        val font = stringPreferencesKey("font_choice")
+        val javaScript = booleanPreferencesKey("javascript_enabled")
+        val desktop = booleanPreferencesKey("desktop_site_default")
+        val thirdPartyCookies = booleanPreferencesKey("third_party_cookies")
+        val homepage = stringPreferencesKey("default_homepage")
+        val askDownload = booleanPreferencesKey("ask_before_download")
+        val notifications = booleanPreferencesKey("notifications_enabled")
+        val notifSound = booleanPreferencesKey("notification_sound")
+        val notifVibration = booleanPreferencesKey("notification_vibration")
+        val notifGrouping = booleanPreferencesKey("notification_grouping")
+        val pollingInterval = intPreferencesKey("polling_interval_minutes")
+        val appLock = booleanPreferencesKey("app_lock_enabled")
+        val pinVerifier = stringPreferencesKey("pin_verifier_encrypted")
+        val onboarding = booleanPreferencesKey("onboarding_done")
+    }
+
+    val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+        AppSettings(
+            themeMode = prefs[Keys.themeMode]
+                ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+                ?: ThemeMode.DARK,
+            accentArgb = prefs[Keys.accent]?.toLong()?.and(0xFFFFFFFFL) ?: 0xFFB26BFF,
+            fontChoice = prefs[Keys.font]
+                ?.let { runCatching { FontChoice.valueOf(it) }.getOrNull() }
+                ?: FontChoice.INTER,
+            javaScriptEnabled = prefs[Keys.javaScript] ?: true,
+            desktopSiteByDefault = prefs[Keys.desktop] ?: false,
+            thirdPartyCookies = prefs[Keys.thirdPartyCookies] ?: true,
+            defaultHomepage = prefs[Keys.homepage] ?: "",
+            askBeforeDownload = prefs[Keys.askDownload] ?: false,
+            notificationsEnabled = prefs[Keys.notifications] ?: true,
+            notificationSound = prefs[Keys.notifSound] ?: true,
+            notificationVibration = prefs[Keys.notifVibration] ?: true,
+            notificationGrouping = prefs[Keys.notifGrouping] ?: true,
+            pollingIntervalMinutes = prefs[Keys.pollingInterval] ?: 30,
+            appLockEnabled = prefs[Keys.appLock] ?: false,
+            encryptedPinVerifier = prefs[Keys.pinVerifier],
+            onboardingDone = prefs[Keys.onboarding] ?: false
+        )
+    }
+
+    suspend fun update(transform: (AppSettings) -> AppSettings) {
+        // Read-modify-write through a single edit so concurrent updates from
+        // different settings rows cannot clobber each other.
+        context.dataStore.edit { prefs ->
+            val current = AppSettings(
+                themeMode = prefs[Keys.themeMode]
+                    ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+                    ?: ThemeMode.DARK,
+                accentArgb = prefs[Keys.accent]?.toLong()?.and(0xFFFFFFFFL) ?: 0xFFB26BFF,
+                fontChoice = prefs[Keys.font]
+                    ?.let { runCatching { FontChoice.valueOf(it) }.getOrNull() }
+                    ?: FontChoice.INTER,
+                javaScriptEnabled = prefs[Keys.javaScript] ?: true,
+                desktopSiteByDefault = prefs[Keys.desktop] ?: false,
+                thirdPartyCookies = prefs[Keys.thirdPartyCookies] ?: true,
+                defaultHomepage = prefs[Keys.homepage] ?: "",
+                askBeforeDownload = prefs[Keys.askDownload] ?: false,
+                notificationsEnabled = prefs[Keys.notifications] ?: true,
+                notificationSound = prefs[Keys.notifSound] ?: true,
+                notificationVibration = prefs[Keys.notifVibration] ?: true,
+                notificationGrouping = prefs[Keys.notifGrouping] ?: true,
+                pollingIntervalMinutes = prefs[Keys.pollingInterval] ?: 30,
+                appLockEnabled = prefs[Keys.appLock] ?: false,
+                encryptedPinVerifier = prefs[Keys.pinVerifier],
+                onboardingDone = prefs[Keys.onboarding] ?: false
+            )
+            val next = transform(current)
+            prefs[Keys.themeMode] = next.themeMode.name
+            prefs[Keys.accent] = next.accentArgb.toInt()
+            prefs[Keys.font] = next.fontChoice.name
+            prefs[Keys.javaScript] = next.javaScriptEnabled
+            prefs[Keys.desktop] = next.desktopSiteByDefault
+            prefs[Keys.thirdPartyCookies] = next.thirdPartyCookies
+            prefs[Keys.homepage] = next.defaultHomepage
+            prefs[Keys.askDownload] = next.askBeforeDownload
+            prefs[Keys.notifications] = next.notificationsEnabled
+            prefs[Keys.notifSound] = next.notificationSound
+            prefs[Keys.notifVibration] = next.notificationVibration
+            prefs[Keys.notifGrouping] = next.notificationGrouping
+            prefs[Keys.pollingInterval] = next.pollingIntervalMinutes
+            prefs[Keys.appLock] = next.appLockEnabled
+            if (next.encryptedPinVerifier == null) {
+                prefs.remove(Keys.pinVerifier)
+            } else {
+                prefs[Keys.pinVerifier] = next.encryptedPinVerifier
+            }
+            prefs[Keys.onboarding] = next.onboardingDone
+        }
+    }
+}

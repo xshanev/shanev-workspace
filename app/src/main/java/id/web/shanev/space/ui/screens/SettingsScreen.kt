@@ -1,0 +1,1012 @@
+package id.web.shanev.space.ui.screens
+
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.webkit.WebViewCompat
+import id.web.shanev.space.BuildConfig
+import id.web.shanev.space.R
+import id.web.shanev.space.browser.profile.ProfileManager
+import id.web.shanev.space.browser.session.WebViewPool
+import id.web.shanev.space.data.preferences.FontChoice
+import id.web.shanev.space.data.preferences.ThemeMode
+import id.web.shanev.space.domain.UrlResult
+import id.web.shanev.space.domain.UrlValidator
+import id.web.shanev.space.notification.NotificationPoster
+import id.web.shanev.space.security.PinCrypto
+import id.web.shanev.space.ui.SpaceViewModel
+import id.web.shanev.space.ui.components.CardDivider
+import id.web.shanev.space.ui.components.ConfirmationDialog
+import id.web.shanev.space.ui.components.CustomTopBar
+import id.web.shanev.space.ui.components.GroupCard
+import id.web.shanev.space.ui.components.PrimaryButton
+import id.web.shanev.space.ui.components.SectionHeader
+import id.web.shanev.space.ui.components.SettingsNavRow
+import id.web.shanev.space.ui.components.SettingsSwitchRow
+import id.web.shanev.space.ui.components.ShanevIcon
+import id.web.shanev.space.ui.theme.LocalShanevPalette
+import id.web.shanev.space.ui.theme.ShanevColors
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(viewModel: SpaceViewModel) {
+    val context = LocalContext.current
+    val palette = LocalShanevPalette.current
+    val settings by viewModel.settings.collectAsState()
+    val websites by viewModel.websites.collectAsState()
+    val accounts by viewModel.accounts.collectAsState()
+
+    var showThemePicker by remember { mutableStateOf(false) }
+    var showAccentPicker by remember { mutableStateOf(false) }
+    var showFontPicker by remember { mutableStateOf(false) }
+    var showHomepageEditor by remember { mutableStateOf(false) }
+    var showPollingPicker by remember { mutableStateOf(false) }
+    var showPinSetup by remember { mutableStateOf(false) }
+    var showManageData by remember { mutableStateOf(false) }
+    var showClearCache by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
+    var showLicenses by remember { mutableStateOf(false) }
+    var showPrivacy by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        CustomTopBar(title = "Settings", subtitle = "Shanev Space ${BuildConfig.VERSION_NAME}")
+        LazyColumn(
+            contentPadding = PaddingValues(
+                start = 20.dp, end = 20.dp, top = 4.dp, bottom = 120.dp
+            )
+        ) {
+            item { SectionHeader("Appearance") }
+            item {
+                GroupCard {
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_moon,
+                        title = "Theme",
+                        value = when (settings.themeMode) {
+                            ThemeMode.DARK -> "Dark"
+                            ThemeMode.LIGHT -> "Light"
+                            ThemeMode.SYSTEM -> "System"
+                        },
+                        onClick = { showThemePicker = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_palette,
+                        title = "Accent colour",
+                        value = ShanevColors.AccentChoices
+                            .firstOrNull { it.second == settings.accentArgb }?.first
+                            ?: "Custom",
+                        onClick = { showAccentPicker = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_type,
+                        title = "Font",
+                        value = when (settings.fontChoice) {
+                            FontChoice.INTER -> "Inter"
+                            FontChoice.PLUS_JAKARTA_SANS -> "Plus Jakarta Sans"
+                        },
+                        onClick = { showFontPicker = true }
+                    )
+                }
+            }
+
+            item { SectionHeader("Browser") }
+            item {
+                GroupCard {
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_globe,
+                        title = "JavaScript",
+                        subtitle = "Most websites need this to sign in",
+                        checked = settings.javaScriptEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings { it.copy(javaScriptEnabled = enabled) }
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_monitor,
+                        title = "Desktop site by default",
+                        subtitle = "Request desktop pages in new sessions",
+                        checked = settings.desktopSiteByDefault,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(desktopSiteByDefault = enabled)
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_link,
+                        title = "Third-party cookies",
+                        subtitle = "Needed by some sign-in providers",
+                        checked = settings.thirdPartyCookies,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings { it.copy(thirdPartyCookies = enabled) }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_house,
+                        title = "Default homepage",
+                        value = settings.defaultHomepage
+                            .removePrefix("https://")
+                            .ifBlank { "Not set" },
+                        onClick = { showHomepageEditor = true }
+                    )
+                }
+            }
+
+            item { SectionHeader("Downloads") }
+            item {
+                GroupCard {
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_file_down,
+                        title = "Ask before downloading",
+                        subtitle = "Confirm every file download",
+                        checked = settings.askBeforeDownload,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings { it.copy(askBeforeDownload = enabled) }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_folder_down,
+                        title = "Open Downloads folder",
+                        value = null,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+                                )
+                            }.onFailure {
+                                Toast.makeText(
+                                    context,
+                                    "Downloads are saved to the system Downloads folder.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    )
+                }
+            }
+
+            item { SectionHeader("Notifications") }
+            item {
+                GroupCard {
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_bell,
+                        title = "Notifications",
+                        subtitle = "Master switch for all accounts",
+                        checked = settings.notificationsEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(notificationsEnabled = enabled)
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_volume_2,
+                        title = "Sound",
+                        subtitle = null,
+                        checked = settings.notificationSound,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(notificationSound = enabled)
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_vibrate,
+                        title = "Vibration",
+                        subtitle = null,
+                        checked = settings.notificationVibration,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(notificationVibration = enabled)
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_layers,
+                        title = "Group by account",
+                        subtitle = "Bundle notifications from the same account",
+                        checked = settings.notificationGrouping,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(notificationGrouping = enabled)
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_timer,
+                        title = "Badge polling interval",
+                        value = "${settings.pollingIntervalMinutes} min",
+                        onClick = { showPollingPicker = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_bell_ring,
+                        title = "Send test notification",
+                        value = null,
+                        onClick = {
+                            if (!NotificationPoster.canPost(context)) {
+                                Toast.makeText(
+                                    context,
+                                    "Allow notifications for Shanev Space first.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                NotificationPoster.post(
+                                    context = context,
+                                    notification = id.web.shanev.space.data.database
+                                        .NotificationEntity(
+                                            id = 999_001,
+                                            websiteId = 0,
+                                            accountId = 0,
+                                            title = "Test notification",
+                                            body = "Notifications are working.",
+                                            source = "system"
+                                        ),
+                                    websiteName = "Shanev Space",
+                                    accountName = "Test",
+                                    settings = settings
+                                )
+                                Toast.makeText(
+                                    context, "Test notification sent", Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    )
+                }
+            }
+
+            item { SectionHeader("Privacy & security") }
+            item {
+                GroupCard {
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_lock,
+                        title = "App lock",
+                        subtitle = if (settings.appLockEnabled) {
+                            "PIN or biometrics required on open"
+                        } else {
+                            "Require a PIN or biometrics on open"
+                        },
+                        checked = settings.appLockEnabled,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                showPinSetup = true
+                            } else {
+                                viewModel.updateSettings {
+                                    it.copy(
+                                        appLockEnabled = false,
+                                        encryptedPinVerifier = null
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_database,
+                        title = "Manage website data",
+                        value = "${accounts.size} accounts",
+                        onClick = { showManageData = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_trash_2,
+                        title = "Clear cache",
+                        value = null,
+                        onClick = { showClearCache = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_shield_check,
+                        title = "Session isolation",
+                        value = if (ProfileManager.isSupported) "Active" else "Unavailable",
+                        onClick = { showPrivacy = true }
+                    )
+                }
+            }
+
+            item { SectionHeader("Application") }
+            item {
+                GroupCard {
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_info,
+                        title = "About Shanev Space",
+                        value = BuildConfig.VERSION_NAME,
+                        onClick = { showAbout = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_history,
+                        title = "Open-source licenses",
+                        value = null,
+                        onClick = { showLicenses = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_eye,
+                        title = "Privacy information",
+                        value = null,
+                        onClick = { showPrivacy = true }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showThemePicker) {
+        OptionSheet(
+            title = "Theme",
+            options = listOf(
+                "Dark" to (settings.themeMode == ThemeMode.DARK),
+                "Light" to (settings.themeMode == ThemeMode.LIGHT),
+                "System" to (settings.themeMode == ThemeMode.SYSTEM)
+            ),
+            onDismiss = { showThemePicker = false },
+            onSelect = { index ->
+                showThemePicker = false
+                viewModel.updateSettings {
+                    it.copy(
+                        themeMode = listOf(
+                            ThemeMode.DARK, ThemeMode.LIGHT, ThemeMode.SYSTEM
+                        )[index]
+                    )
+                }
+            }
+        )
+    }
+
+    if (showFontPicker) {
+        OptionSheet(
+            title = "Font",
+            options = listOf(
+                "Inter" to (settings.fontChoice == FontChoice.INTER),
+                "Plus Jakarta Sans" to
+                    (settings.fontChoice == FontChoice.PLUS_JAKARTA_SANS)
+            ),
+            onDismiss = { showFontPicker = false },
+            onSelect = { index ->
+                showFontPicker = false
+                viewModel.updateSettings {
+                    it.copy(
+                        fontChoice = if (index == 0) {
+                            FontChoice.INTER
+                        } else {
+                            FontChoice.PLUS_JAKARTA_SANS
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (showPollingPicker) {
+        val intervals = listOf(15, 30, 60, 180)
+        OptionSheet(
+            title = "Badge polling interval",
+            options = intervals.map { minutes ->
+                "Every $minutes minutes" to
+                    (settings.pollingIntervalMinutes == minutes)
+            },
+            onDismiss = { showPollingPicker = false },
+            onSelect = { index ->
+                showPollingPicker = false
+                viewModel.updateSettings {
+                    it.copy(pollingIntervalMinutes = intervals[index])
+                }
+            }
+        )
+    }
+
+    if (showAccentPicker) {
+        ModalBottomSheet(
+            onDismissRequest = { showAccentPicker = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    "Accent colour",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    ShanevColors.AccentChoices.forEach { (name, argb) ->
+                        val selected = settings.accentArgb == argb
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    viewModel.updateSettings { it.copy(accentArgb = argb) }
+                                    showAccentPicker = false
+                                }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(
+                                        width = if (selected) 3.dp else 1.dp,
+                                        color = if (selected) {
+                                            palette.textPrimary
+                                        } else {
+                                            palette.border
+                                        },
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    ShanevIcon(
+                                        R.drawable.ic_check, null,
+                                        tint = Color.White, size = 20.dp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(22.dp))
+            }
+        }
+    }
+
+    if (showHomepageEditor) {
+        var homepage by remember { mutableStateOf(settings.defaultHomepage) }
+        var homepageError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showHomepageEditor = false },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Default homepage",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        "Available from the viewer's More menu. Leave empty to hide it.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    FormField(
+                        value = homepage,
+                        onValueChange = { homepage = it; homepageError = null },
+                        label = "Homepage URL",
+                        placeholder = "example.com"
+                    )
+                    if (homepageError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            homepageError ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (homepage.isBlank()) {
+                            viewModel.updateSettings { it.copy(defaultHomepage = "") }
+                            showHomepageEditor = false
+                        } else {
+                            when (val result = UrlValidator.normalize(homepage)) {
+                                is UrlResult.Valid -> {
+                                    viewModel.updateSettings {
+                                        it.copy(defaultHomepage = result.url)
+                                    }
+                                    showHomepageEditor = false
+                                }
+                                is UrlResult.Invalid -> homepageError = result.reason
+                            }
+                        }
+                    }
+                ) { Text("Save", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHomepageEditor = false }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showPinSetup) {
+        PinSetupDialog(
+            onDismiss = { showPinSetup = false },
+            onPinChosen = { pin ->
+                showPinSetup = false
+                val verifier = PinCrypto.createVerifier(pin)
+                viewModel.updateSettings {
+                    it.copy(appLockEnabled = true, encryptedPinVerifier = verifier)
+                }
+                Toast.makeText(context, "App lock enabled", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    if (showManageData) {
+        ModalBottomSheet(
+            onDismissRequest = { showManageData = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    "Website data",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+                Text(
+                    "Clearing an account deletes only that account's cookies, " +
+                        "storage and cache.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary
+                )
+                Spacer(Modifier.height(16.dp))
+                if (accounts.isEmpty()) {
+                    Text(
+                        "No accounts yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                } else {
+                    GroupCard {
+                        accounts.forEachIndexed { index, account ->
+                            val websiteName = websites
+                                .firstOrNull { it.id == account.websiteId }?.name
+                                ?: "Website"
+                            SettingsNavRow(
+                                iconRes = R.drawable.ic_database,
+                                title = "$websiteName · ${account.accountName}",
+                                value = "Clear",
+                                onClick = {
+                                    viewModel.clearAccountData(account)
+                                    Toast.makeText(
+                                        context,
+                                        "Cleared ${account.accountName}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+                            if (index < accounts.lastIndex) CardDivider()
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+
+    if (showClearCache) {
+        ConfirmationDialog(
+            title = "Clear cache?",
+            message = "Cached pages and images for all accounts will be " +
+                "deleted. You stay signed in; cookies and storage are kept.",
+            confirmLabel = "Clear cache",
+            onConfirm = {
+                showClearCache = false
+                WebViewPool.clearAllCaches()
+                runCatching {
+                    context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                    File(context.filesDir, "../cache").listFiles()
+                        ?.forEach { it.deleteRecursively() }
+                }
+                Toast.makeText(context, "Cache cleared", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showClearCache = false }
+        )
+    }
+
+    if (showAbout) {
+        InfoSheet(
+            title = "About Shanev Space",
+            body = """
+                Shanev Space ${BuildConfig.VERSION_NAME}
+
+                One application. Multiple websites. Multiple accounts.
+                Independent sessions. Centralized notifications.
+
+                Each account runs in its own AndroidX WebKit profile with
+                separate cookies, local storage, IndexedDB and cache, so
+                switching accounts never mixes logins.
+
+                Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})
+                WebView: ${webViewVersion(context)}
+                Session isolation: ${if (ProfileManager.isSupported) "active" else "unavailable on this WebView"}
+            """.trimIndent(),
+            onDismiss = { showAbout = false }
+        )
+    }
+
+    if (showLicenses) {
+        InfoSheet(
+            title = "Open-source licenses",
+            body = """
+                Shanev Space is built with open-source software:
+
+                • Kotlin and Jetpack Compose (Apache License 2.0)
+                • AndroidX Room, DataStore, WorkManager, WebKit, Biometric
+                  (Apache License 2.0)
+                • Lucide icons (ISC License)
+                • Inter typeface (SIL Open Font License 1.1)
+                • Plus Jakarta Sans (SIL Open Font License 1.1)
+
+                Full license texts are available from each project's
+                repository. No website passwords are collected or stored.
+            """.trimIndent(),
+            onDismiss = { showLicenses = false }
+        )
+    }
+
+    if (showPrivacy) {
+        InfoSheet(
+            title = "Privacy information",
+            body = """
+                Everything stays on this device. Shanev Space has no server,
+                no account system and no analytics.
+
+                • Website passwords are never requested or stored. You sign
+                  in on the website itself.
+                • Each account's cookies and storage live in its own
+                  app-private WebView profile.
+                • Session data is excluded from Android backup and device
+                  transfer.
+                • Favicons are fetched from the website itself, never from
+                  a third-party service.
+                • Notifications come from pages you open (in-page
+                  Notification API) or optional badge polling you enable
+                  per account. Android WebView cannot receive Web Push
+                  while the app is closed, so Shanev Space does not claim
+                  real-time push.
+                • Certificate errors are never bypassed.
+            """.trimIndent(),
+            onDismiss = { showPrivacy = false }
+        )
+    }
+}
+
+private fun webViewVersion(context: android.content.Context): String =
+    runCatching {
+        WebViewCompat.getCurrentWebViewPackage(context)?.versionName ?: "unknown"
+    }.getOrDefault("unknown")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OptionSheet(
+    title: String,
+    options: List<Pair<String, Boolean>>,
+    onDismiss: () -> Unit,
+    onSelect: (Int) -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(),
+        containerColor = palette.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary
+            )
+            Spacer(Modifier.height(14.dp))
+            GroupCard {
+                options.forEachIndexed { index, (label, selected) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(index) }
+                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (selected) {
+                            ShanevIcon(
+                                R.drawable.ic_check, "Selected",
+                                tint = palette.accent, size = 20.dp
+                            )
+                        }
+                    }
+                    if (index < options.lastIndex) CardDivider()
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InfoSheet(title: String, body: String, onDismiss: () -> Unit) {
+    val palette = LocalShanevPalette.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = palette.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 8.dp)
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary
+            )
+            Spacer(Modifier.height(22.dp))
+            PrimaryButton(
+                text = "Done",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun PinSetupDialog(
+    onDismiss: () -> Unit,
+    onPinChosen: (String) -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    var stage by remember { mutableStateOf(0) } // 0 = choose, 1 = confirm
+    var pin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val current = if (stage == 0) pin else confirmPin
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfaceRaised,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                "Set app-lock PIN",
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    if (stage == 0) {
+                        "Choose a 4-6 digit PIN. Biometrics or your device " +
+                            "credential can also unlock the app."
+                    } else {
+                        "Repeat the PIN to confirm."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+                Spacer(Modifier.height(14.dp))
+                PinDots(pin = current)
+                Spacer(Modifier.height(14.dp))
+                PinPad(
+                    onDigit = { digit ->
+                        error = null
+                        if (stage == 0) {
+                            if (pin.length < 6) pin += digit
+                        } else {
+                            if (confirmPin.length < 6) confirmPin += digit
+                        }
+                    },
+                    onBackspace = {
+                        if (stage == 0) {
+                            pin = pin.dropLast(1)
+                        } else {
+                            confirmPin = confirmPin.dropLast(1)
+                        }
+                    }
+                )
+                if (error != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        error ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = current.length in 4..6,
+                onClick = {
+                    if (stage == 0) {
+                        stage = 1
+                    } else if (confirmPin == pin) {
+                        onPinChosen(pin)
+                    } else {
+                        error = "PINs do not match. Start again."
+                        stage = 0
+                        pin = ""
+                        confirmPin = ""
+                    }
+                }
+            ) {
+                Text(
+                    if (stage == 0) "Continue" else "Enable lock",
+                    color = palette.accent
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = palette.textSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+fun PinDots(pin: String, maxDots: Int = 6) {
+    val palette = LocalShanevPalette.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Spacer(Modifier.weight(1f))
+        repeat(maxDots) { index ->
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (index < pin.length) palette.accent else palette.surface
+                    )
+                    .border(1.dp, palette.border, CircleShape)
+            )
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+@Composable
+fun PinPad(onDigit: (Char) -> Unit, onBackspace: () -> Unit) {
+    val palette = LocalShanevPalette.current
+    val rows = listOf(
+        listOf('1', '2', '3'),
+        listOf('4', '5', '6'),
+        listOf('7', '8', '9'),
+        listOf(' ', '0', '<')
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        rows.forEach { row ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                row.forEach { key ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (key == ' ') Color.Transparent else palette.surface
+                            )
+                            .clickable(enabled = key != ' ') {
+                                if (key == '<') onBackspace() else onDigit(key)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (key == '<') {
+                            ShanevIcon(
+                                R.drawable.ic_arrow_left, "Backspace",
+                                tint = palette.textPrimary, size = 20.dp
+                            )
+                        } else if (key != ' ') {
+                            Text(
+                                key.toString(),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = palette.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

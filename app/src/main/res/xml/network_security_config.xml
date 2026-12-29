@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext is blocked by default. A user may still add an http:// site,
+     but Shanev Space warns first and WebView mixed content stays blocked. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

@@ -1,0 +1,324 @@
+package id.web.shanev.space.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import id.web.shanev.space.R
+import id.web.shanev.space.browser.website.WebsiteViewerScreen
+import id.web.shanev.space.data.database.AccountEntity
+import id.web.shanev.space.data.database.WebsiteEntity
+import id.web.shanev.space.data.repository.SpaceRepository
+import id.web.shanev.space.ui.components.BottomNavItem
+import id.web.shanev.space.ui.components.CustomBottomNavigation
+import id.web.shanev.space.ui.components.EmptyState
+import id.web.shanev.space.ui.screens.HomeScreen
+import id.web.shanev.space.ui.screens.LockScreen
+import id.web.shanev.space.ui.screens.NotificationsScreen
+import id.web.shanev.space.ui.screens.SettingsScreen
+import id.web.shanev.space.ui.screens.WebsiteDetailScreen
+import id.web.shanev.space.ui.screens.WebsiteFormSheet
+import id.web.shanev.space.ui.screens.WebsitesScreen
+import id.web.shanev.space.ui.theme.LocalShanevPalette
+import id.web.shanev.space.ui.theme.ShanevTheme
+
+/** A notification tap that should open a specific account session. */
+data class DeepLink(
+    val accountId: Long,
+    val sourceUrl: String?,
+    val notificationId: Long
+)
+
+private sealed interface Route {
+    data object Main : Route
+    data class WebsiteDetail(val websiteId: Long) : Route
+    data class Viewer(
+        val accountId: Long,
+        val initialUrl: String?,
+        val isNewAccount: Boolean
+    ) : Route
+}
+
+private enum class MainTab { HOME, WEBSITES, NOTIFICATIONS, SETTINGS }
+
+@Composable
+fun AppRoot(
+    viewModel: SpaceViewModel,
+    deepLink: DeepLink?,
+    onDeepLinkConsumed: () -> Unit
+) {
+    val settings by viewModel.settings.collectAsState()
+    val settingsReady by viewModel.settingsReady.collectAsState()
+
+    ShanevTheme(settings) {
+        val palette = LocalShanevPalette.current
+        var unlocked by rememberSaveable { mutableStateOf(false) }
+
+        // Re-lock when the app leaves the foreground.
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, settings.appLockEnabled) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP && settings.appLockEnabled) {
+                    unlocked = false
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.background)
+        ) {
+            when {
+                !settingsReady -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Shanev Space", color = palette.textSecondary)
+                    }
+                }
+                settings.appLockEnabled && !unlocked -> {
+                    LockScreen(
+                        encryptedPinVerifier = settings.encryptedPinVerifier,
+                        onUnlocked = { unlocked = true }
+                    )
+                }
+                else -> {
+                    MainContent(
+                        viewModel = viewModel,
+                        deepLink = deepLink,
+                        onDeepLinkConsumed = onDeepLinkConsumed
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainContent(
+    viewModel: SpaceViewModel,
+    deepLink: DeepLink?,
+    onDeepLinkConsumed: () -> Unit
+) {
+    val context = LocalContext.current
+    val websites by viewModel.websites.collectAsState()
+    val accounts by viewModel.accounts.collectAsState()
+    val unreadCount by viewModel.unreadCount.collectAsState()
+
+    var route by remember { mutableStateOf<Route>(Route.Main) }
+    var tab by remember { mutableStateOf(MainTab.HOME) }
+    var showAddWebsite by remember { mutableStateOf(false) }
+    var addWebsiteKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(deepLink) {
+        val link = deepLink ?: return@LaunchedEffect
+        if (link.notificationId > 0) {
+            viewModel.markNotificationRead(link.notificationId)
+        }
+        route = Route.Viewer(
+            accountId = link.accountId,
+            initialUrl = link.sourceUrl,
+            isNewAccount = false
+        )
+        onDeepLinkConsumed()
+    }
+
+    fun openAccount(account: AccountEntity, initialUrl: String? = null) {
+        route = Route.Viewer(account.id, initialUrl, isNewAccount = false)
+    }
+
+    fun addAccountFor(website: WebsiteEntity) {
+        val existing = accounts.filter { it.websiteId == website.id }
+        val name = SpaceRepository.newAccountName(existing)
+        viewModel.addAccount(website.id, name) { accountId ->
+            route = Route.Viewer(accountId, website.url, isNewAccount = true)
+        }
+    }
+
+    fun openNotification(accountId: Long, sourceUrl: String?) {
+        val account = accounts.firstOrNull { it.id == accountId }
+        if (account != null) {
+            openAccount(account, sourceUrl)
+        } else {
+            // Account may not be loaded yet; route by id and let the viewer
+            // resolve it from the database flows.
+            route = Route.Viewer(accountId, sourceUrl, isNewAccount = false)
+        }
+    }
+
+    when (val current = route) {
+        is Route.Main -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (tab) {
+                    MainTab.HOME -> HomeScreen(
+                        viewModel = viewModel,
+                        onOpenWebsite = { route = Route.WebsiteDetail(it) },
+                        onOpenAccount = { openAccount(it) },
+                        onAddWebsite = {
+                            addWebsiteKey++
+                            showAddWebsite = true
+                        },
+                        onSeeNotifications = { tab = MainTab.NOTIFICATIONS },
+                        onOpenNotification = { accountId, url ->
+                            openNotification(accountId, url)
+                        }
+                    )
+                    MainTab.WEBSITES -> WebsitesScreen(
+                        viewModel = viewModel,
+                        onOpenWebsite = { route = Route.WebsiteDetail(it) },
+                        onAddWebsite = {
+                            addWebsiteKey++
+                            showAddWebsite = true
+                        }
+                    )
+                    MainTab.NOTIFICATIONS -> NotificationsScreen(
+                        viewModel = viewModel,
+                        onOpenNotification = { accountId, url ->
+                            openNotification(accountId, url)
+                        }
+                    )
+                    MainTab.SETTINGS -> SettingsScreen(viewModel = viewModel)
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 0.dp)
+                ) {
+                    CustomBottomNavigation(
+                        items = listOf(
+                            BottomNavItem("Home", R.drawable.ic_house),
+                            BottomNavItem("Websites", R.drawable.ic_globe),
+                            BottomNavItem(
+                                "Notifications",
+                                R.drawable.ic_bell,
+                                badgeCount = unreadCount
+                            ),
+                            BottomNavItem("Settings", R.drawable.ic_settings)
+                        ),
+                        selectedIndex = tab.ordinal,
+                        onSelect = { tab = MainTab.entries[it] }
+                    )
+                }
+            }
+        }
+
+        is Route.WebsiteDetail -> {
+            val website = websites.firstOrNull { it.id == current.websiteId }
+            BackHandler { route = Route.Main }
+            if (website == null) {
+                EmptyState(
+                    iconRes = R.drawable.ic_globe,
+                    title = "Website not found",
+                    message = "It may have been deleted.",
+                    actionLabel = "Back",
+                    onAction = { route = Route.Main }
+                )
+            } else {
+                WebsiteDetailScreen(
+                    viewModel = viewModel,
+                    website = website,
+                    onBack = { route = Route.Main },
+                    onOpenAccount = { openAccount(it) },
+                    onAddAccount = { addAccountFor(it) },
+                    onWebsiteDeleted = { route = Route.Main }
+                )
+            }
+        }
+
+        is Route.Viewer -> {
+            val account = accounts.firstOrNull { it.id == current.accountId }
+            val website = account?.let { acc ->
+                websites.firstOrNull { it.id == acc.websiteId }
+            }
+            if (account == null || website == null) {
+                // Either still loading from Room or the account was deleted.
+                var waited by remember(current.accountId) { mutableStateOf(false) }
+                LaunchedEffect(current.accountId) {
+                    kotlinx.coroutines.delay(600)
+                    waited = true
+                }
+                if (waited) {
+                    EmptyState(
+                        iconRes = R.drawable.ic_users,
+                        title = "Account not found",
+                        message = "It may have been removed.",
+                        actionLabel = "Back",
+                        onAction = { route = Route.Main }
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        id.web.shanev.space.ui.components.LoadingIndicator(
+                            label = "Opening account…"
+                        )
+                    }
+                }
+            } else {
+                key(account.id) {
+                    WebsiteViewerScreen(
+                        viewModel = viewModel,
+                        website = website,
+                        account = account,
+                        initialUrl = current.initialUrl,
+                        isNewAccount = current.isNewAccount,
+                        onClose = { route = Route.WebsiteDetail(website.id) },
+                        onSwitchAccount = { selected -> openAccount(selected) },
+                        onAddAccount = { addAccountFor(website) },
+                        onAccountSaved = {
+                            route = Route.Viewer(
+                                accountId = account.id,
+                                initialUrl = null,
+                                isNewAccount = false
+                            )
+                        },
+                        onDiscardNewAccount = {
+                            viewModel.deleteAccount(account)
+                            route = Route.WebsiteDetail(website.id)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAddWebsite) {
+        key(addWebsiteKey) {
+            WebsiteFormSheet(
+                existing = null,
+                onDismiss = { showAddWebsite = false },
+                onSave = { name, url, description, customIcon ->
+                    showAddWebsite = false
+                    viewModel.addWebsite(name, url, description, customIcon) { websiteId ->
+                        route = Route.WebsiteDetail(websiteId)
+                    }
+                }
+            )
+        }
+    }
+}

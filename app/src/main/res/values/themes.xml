@@ -1,0 +1,9 @@
+<resources>
+    <!-- Base theme only paints the window before Compose takes over. -->
+    <style name="Theme.ShanevSpace" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#050507</item>
+        <item name="android:statusBarColor">#050507</item>
+        <item name="android:navigationBarColor">#050507</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
