@@ -24,6 +24,8 @@ data class AppSettings(
     val thirdPartyCookies: Boolean = true,
     val defaultHomepage: String = "",
     val askBeforeDownload: Boolean = false,
+    /** Open cross-site links in a preview panel instead of replacing the page. */
+    val linkPreviewEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val notificationSound: Boolean = true,
     val notificationVibration: Boolean = true,
@@ -51,6 +53,7 @@ class SettingsStore(private val context: Context) {
         val thirdPartyCookies = booleanPreferencesKey("third_party_cookies")
         val homepage = stringPreferencesKey("default_homepage")
         val askDownload = booleanPreferencesKey("ask_before_download")
+        val linkPreview = booleanPreferencesKey("link_preview_enabled")
         val notifications = booleanPreferencesKey("notifications_enabled")
         val notifSound = booleanPreferencesKey("notification_sound")
         val notifVibration = booleanPreferencesKey("notification_vibration")
@@ -75,6 +78,7 @@ class SettingsStore(private val context: Context) {
             thirdPartyCookies = prefs[Keys.thirdPartyCookies] ?: true,
             defaultHomepage = prefs[Keys.homepage] ?: "",
             askBeforeDownload = prefs[Keys.askDownload] ?: false,
+            linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
             notificationsEnabled = prefs[Keys.notifications] ?: true,
             notificationSound = prefs[Keys.notifSound] ?: true,
             notificationVibration = prefs[Keys.notifVibration] ?: true,
@@ -103,6 +107,7 @@ class SettingsStore(private val context: Context) {
                 thirdPartyCookies = prefs[Keys.thirdPartyCookies] ?: true,
                 defaultHomepage = prefs[Keys.homepage] ?: "",
                 askBeforeDownload = prefs[Keys.askDownload] ?: false,
+            linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
                 notificationsEnabled = prefs[Keys.notifications] ?: true,
                 notificationSound = prefs[Keys.notifSound] ?: true,
                 notificationVibration = prefs[Keys.notifVibration] ?: true,
@@ -121,6 +126,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.thirdPartyCookies] = next.thirdPartyCookies
             prefs[Keys.homepage] = next.defaultHomepage
             prefs[Keys.askDownload] = next.askBeforeDownload
+            prefs[Keys.linkPreview] = next.linkPreviewEnabled
             prefs[Keys.notifications] = next.notificationsEnabled
             prefs[Keys.notifSound] = next.notificationSound
             prefs[Keys.notifVibration] = next.notificationVibration

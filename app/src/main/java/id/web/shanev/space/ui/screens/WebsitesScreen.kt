@@ -150,12 +150,14 @@ fun WebsitesScreen(
 fun WebsiteFormSheet(
     existing: WebsiteEntity?,
     onDismiss: () -> Unit,
+    prefillName: String = "",
+    prefillUrl: String = "",
     onSave: (name: String, url: String, description: String?, customIcon: String?) -> Unit
 ) {
     val palette = LocalShanevPalette.current
     val context = LocalContext.current
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var url by remember { mutableStateOf(existing?.url ?: "") }
+    var name by remember { mutableStateOf(existing?.name ?: prefillName) }
+    var url by remember { mutableStateOf(existing?.url ?: prefillUrl) }
     var description by remember { mutableStateOf(existing?.description ?: "") }
     var customIcon by remember { mutableStateOf(existing?.customIcon ?: "") }
     var error by remember { mutableStateOf<String?>(null) }

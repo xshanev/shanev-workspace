@@ -168,6 +168,19 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                         }
                     )
                     CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_panel_bottom_open,
+                        title = "Link preview panel",
+                        subtitle = "Cross-site links open as a preview window " +
+                            "with a full-page button",
+                        checked = settings.linkPreviewEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(linkPreviewEnabled = enabled)
+                            }
+                        }
+                    )
+                    CardDivider()
                     SettingsNavRow(
                         iconRes = R.drawable.ic_house,
                         title = "Default homepage",

@@ -1,0 +1,88 @@
+package id.web.shanev.space.browser
+
+import android.content.Context
+import android.webkit.WebSettings
+import android.webkit.WebView
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
+import id.web.shanev.space.browser.profile.ProfileManager
+import id.web.shanev.space.data.preferences.AppSettings
+
+/**
+ * Shared WebView configuration for account sessions, link previews, and
+ * browser mode, tuned for maximum site compatibility:
+ *
+ * - Chrome-like user agent. The default WebView UA contains "; wv", which
+ *   many sites (including Google sign-in and several app shells) use to
+ *   block or blank the page. We strip that marker and the legacy
+ *   "Version/4.0" token so sites treat us like Chrome on Android.
+ * - Algorithmic darkening OFF. Sites with their own dark theme were being
+ *   darkened again into unreadable/blank pages.
+ * - Mixed content in compatibility mode (Chrome's behaviour) instead of
+ *   blocking every http subresource on https pages.
+ * - JavaScript windows allowed, with onCreateWindow routing popups into
+ *   the link preview panel instead of dropping them.
+ */
+object WebViewSetup {
+
+    const val DESKTOP_UA =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    fun chromeLikeUserAgent(context: Context): String {
+        val default = WebSettings.getDefaultUserAgent(context)
+        return default
+            .replace("; wv", "")
+            .replace("Version/4.0 ", "")
+    }
+
+    fun configure(
+        view: WebView,
+        settings: AppSettings,
+        desktopMode: Boolean,
+        profileId: String?
+    ) {
+        view.settings.apply {
+            javaScriptEnabled = settings.javaScriptEnabled
+            domStorageEnabled = true
+            databaseEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            loadsImagesAutomatically = true
+            mediaPlaybackRequiresUserGesture = true
+            allowFileAccess = false
+            allowContentAccess = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            textZoom = 100
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            safeBrowsingEnabled = true
+            userAgentString =
+                if (desktopMode) DESKTOP_UA else chromeLikeUserAgent(view.context)
+        }
+        view.setOffscreenPreRaster(true)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)
+        }
+        val cookieManager = if (profileId != null) {
+            ProfileManager.cookieManagerFor(profileId)
+        } else {
+            android.webkit.CookieManager.getInstance()
+        }
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(view, settings.thirdPartyCookies)
+    }
+}
+
+/** One captured console line for the devtools panel. */
+data class ConsoleEntry(
+    val level: String,
+    val message: String,
+    val source: String,
+    val line: Int,
+    val at: Long = System.currentTimeMillis()
+)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,7 +20,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -32,6 +36,7 @@ import id.web.shanev.space.data.repository.SpaceRepository
 import id.web.shanev.space.ui.components.BottomNavItem
 import id.web.shanev.space.ui.components.CustomBottomNavigation
 import id.web.shanev.space.ui.components.EmptyState
+import id.web.shanev.space.ui.screens.BrowserScreen
 import id.web.shanev.space.ui.screens.HomeScreen
 import id.web.shanev.space.ui.screens.LockScreen
 import id.web.shanev.space.ui.screens.NotificationsScreen
@@ -59,7 +64,7 @@ private sealed interface Route {
     ) : Route
 }
 
-private enum class MainTab { HOME, WEBSITES, NOTIFICATIONS, SETTINGS }
+private enum class MainTab { HOME, WEBSITES, BROWSER, NOTIFICATIONS, SETTINGS }
 
 @Composable
 fun AppRoot(
@@ -72,6 +77,21 @@ fun AppRoot(
 
     ShanevTheme(settings) {
         val palette = LocalShanevPalette.current
+        val view = LocalView.current
+        SideEffect {
+            val window = (view.context as? android.app.Activity)?.window
+            if (window != null) {
+                // Status/navigation bar areas take the app theme colour,
+                // not plain black or white, with matching icon contrast.
+                @Suppress("DEPRECATION")
+                window.statusBarColor = palette.background.toArgb()
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = palette.background.toArgb()
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !palette.isDark
+                controller.isAppearanceLightNavigationBars = !palette.isDark
+            }
+        }
         var unlocked by rememberSaveable { mutableStateOf(false) }
 
         // Re-lock when the app leaves the foreground.
@@ -133,6 +153,9 @@ private fun MainContent(
     var tab by remember { mutableStateOf(MainTab.HOME) }
     var showAddWebsite by remember { mutableStateOf(false) }
     var addWebsiteKey by remember { mutableIntStateOf(0) }
+    var browserInitialUrl by remember { mutableStateOf<String?>(null) }
+    var prefillName by remember { mutableStateOf("") }
+    var prefillUrl by remember { mutableStateOf("") }
 
     LaunchedEffect(deepLink) {
         val link = deepLink ?: return@LaunchedEffect
@@ -195,6 +218,17 @@ private fun MainContent(
                             showAddWebsite = true
                         }
                     )
+                    MainTab.BROWSER -> BrowserScreen(
+                        viewModel = viewModel,
+                        initialUrl = browserInitialUrl,
+                        onInitialUrlConsumed = { browserInitialUrl = null },
+                        onAddAsWebsite = { name, url ->
+                            prefillName = name
+                            prefillUrl = url
+                            addWebsiteKey++
+                            showAddWebsite = true
+                        }
+                    )
                     MainTab.NOTIFICATIONS -> NotificationsScreen(
                         viewModel = viewModel,
                         onOpenNotification = { accountId, url ->
@@ -212,6 +246,7 @@ private fun MainContent(
                         items = listOf(
                             BottomNavItem("Home", R.drawable.ic_house),
                             BottomNavItem("Websites", R.drawable.ic_globe),
+                            BottomNavItem("Browser", R.drawable.ic_compass),
                             BottomNavItem(
                                 "Notifications",
                                 R.drawable.ic_bell,
@@ -300,6 +335,11 @@ private fun MainContent(
                         onDiscardNewAccount = {
                             viewModel.deleteAccount(account)
                             route = Route.WebsiteDetail(website.id)
+                        },
+                        onOpenInBrowser = { url ->
+                            browserInitialUrl = url
+                            tab = MainTab.BROWSER
+                            route = Route.Main
                         }
                     )
                 }
@@ -311,9 +351,17 @@ private fun MainContent(
         key(addWebsiteKey) {
             WebsiteFormSheet(
                 existing = null,
-                onDismiss = { showAddWebsite = false },
+                onDismiss = {
+                    showAddWebsite = false
+                    prefillName = ""
+                    prefillUrl = ""
+                },
+                prefillName = prefillName,
+                prefillUrl = prefillUrl,
                 onSave = { name, url, description, customIcon ->
                     showAddWebsite = false
+                    prefillName = ""
+                    prefillUrl = 
                     viewModel.addWebsite(name, url, description, customIcon) { websiteId ->
                         route = Route.WebsiteDetail(websiteId)
                     }

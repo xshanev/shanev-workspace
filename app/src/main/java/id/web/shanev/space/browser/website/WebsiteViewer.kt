@@ -25,6 +25,7 @@ import android.webkit.SafeBrowsingResponse
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
+import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -68,6 +69,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -86,6 +88,8 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import id.web.shanev.space.R
+import id.web.shanev.space.browser.ConsoleEntry
+import id.web.shanev.space.browser.WebViewSetup
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.database.AccountEntity
@@ -97,16 +101,14 @@ import id.web.shanev.space.notification.WebNotificationBridge
 import id.web.shanev.space.ui.SpaceViewModel
 import id.web.shanev.space.ui.components.AccountSwitcher
 import id.web.shanev.space.ui.components.ConfirmationDialog
+import id.web.shanev.space.ui.components.DevToolsSheet
 import id.web.shanev.space.ui.components.IconCircleButton
+import id.web.shanev.space.ui.components.LinkPreviewSheet
 import id.web.shanev.space.ui.components.PrimaryButton
 import id.web.shanev.space.ui.components.ShanevIcon
 import id.web.shanev.space.ui.components.WebsiteAvatar
 import id.web.shanev.space.ui.theme.LocalShanevPalette
 import id.web.shanev.space.util.Format
-
-private const val DESKTOP_UA =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-        "Chrome/126.0.0.0 Safari/537.36"
 
 private data class PendingDownload(
     val url: String,
@@ -152,7 +154,8 @@ fun WebsiteViewerScreen(
     onSwitchAccount: (AccountEntity) -> Unit,
     onAddAccount: () -> Unit,
     onAccountSaved: () -> Unit,
-    onDiscardNewAccount: () -> Unit
+    onDiscardNewAccount: () -> Unit,
+    onOpenInBrowser: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val palette = LocalShanevPalette.current
@@ -179,6 +182,9 @@ fun WebsiteViewerScreen(
     var showBookmarks by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showOpenUrl by remember { mutableStateOf(false) }
+    var showDevTools by remember { mutableStateOf(false) }
+    var previewUrl by remember { mutableStateOf<String?>(null) }
+    val consoleEntries = remember { mutableStateListOf<ConsoleEntry>() }
     var showSaveAccount by remember { mutableStateOf(false) }
     var showExitNewAccount by remember { mutableStateOf(false) }
     var saveName by remember { mutableStateOf("") }
@@ -297,32 +303,7 @@ fun WebsiteViewerScreen(
     }
 
     fun applySettings(view: WebView) {
-        val s = latestSettings
-        view.settings.apply {
-            javaScriptEnabled = s.javaScriptEnabled
-            domStorageEnabled = true
-            databaseEnabled = true
-            cacheMode = WebSettings.LOAD_DEFAULT
-            loadsImagesAutomatically = true
-            mediaPlaybackRequiresUserGesture = true
-            allowFileAccess = false
-            allowContentAccess = false
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(true)
-            builtInZoomControls = true
-            displayZoomControls = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            safeBrowsingEnabled = true
-            userAgentString = if (desktopMode) DESKTOP_UA else null
-        }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, palette.isDark)
-        }
-        val cookieManager = ProfileManager.cookieManagerFor(account.profileId)
-        cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(view, s.thirdPartyCookies)
+        WebViewSetup.configure(view, latestSettings, desktopMode, account.profileId)
     }
 
     fun installClients(view: WebView) {
@@ -334,7 +315,26 @@ fun WebsiteViewerScreen(
                 val url = request.url.toString()
                 val scheme = request.url.scheme?.lowercase()
                 return when (scheme) {
-                    "http", "https" -> false
+                    "http", "https" -> {
+                        val targetHost = request.url.host?.lowercase()
+                        val siteHost = UrlValidator.hostOf(latestWebsite.url)
+                        val currentHost = UrlValidator.hostOf(currentUrl)
+                        val leavesSite = targetHost != null &&
+                            targetHost != siteHost &&
+                            targetHost != currentHost &&
+                            !targetHost.endsWith(".${siteHost ?: ""}") &&
+                            !(siteHost?.endsWith(".$targetHost") ?: false)
+                        if (request.isForMainFrame &&
+                            request.hasGesture() &&
+                            leavesSite &&
+                            latestSettings.linkPreviewEnabled
+                        ) {
+                            previewUrl = url
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     "intent" -> {
                         runCatching {
                             val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
@@ -450,6 +450,19 @@ fun WebsiteViewerScreen(
                 pageTitle = title ?: ""
             }
 
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                if (consoleEntries.size > 200) consoleEntries.removeAt(0)
+                consoleEntries.add(
+                    ConsoleEntry(
+                        level = message.messageLevel().name,
+                        message = message.message(),
+                        source = message.sourceId() ?: "",
+                        line = message.lineNumber()
+                    )
+                )
+                return true
+            }
+
             override fun onShowFileChooser(
                 webView: WebView,
                 filePathCallback: ValueCallback<Array<Uri>>,
@@ -542,9 +555,33 @@ fun WebsiteViewerScreen(
                 isUserGesture: Boolean,
                 resultMsg: Message
             ): Boolean {
-                // target=_blank opens in the same account session.
+                // target=_blank / window.open appears as a preview panel in
+                // the same account session, with a full-page action.
+                val temp = WebView(context)
+                ProfileManager.attach(temp, account.profileId)
+                temp.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView,
+                        request: WebResourceRequest
+                    ): Boolean {
+                        previewUrl = request.url.toString()
+                        temp.destroy()
+                        return true
+                    }
+
+                    override fun onPageStarted(
+                        view: WebView,
+                        url: String?,
+                        favicon: android.graphics.Bitmap?
+                    ) {
+                        if (url != null && url != "about:blank") {
+                            previewUrl = url
+                            temp.destroy()
+                        }
+                    }
+                }
                 val transport = resultMsg.obj as WebView.WebViewTransport
-                transport.webView = view
+                transport.webView = temp
                 resultMsg.sendToTarget()
                 return true
             }
@@ -933,7 +970,11 @@ fun WebsiteViewerScreen(
                 ) {
                     desktopMode = !desktopMode
                     webView?.let { view ->
-                        view.settings.userAgentString = if (desktopMode) DESKTOP_UA else null
+                        view.settings.userAgentString = if (desktopMode) {
+                            WebViewSetup.DESKTOP_UA
+                        } else {
+                            WebViewSetup.chromeLikeUserAgent(context)
+                        }
                         view.reload()
                     }
                     showMore = false
@@ -968,6 +1009,23 @@ fun WebsiteViewerScreen(
                 MenuRow(R.drawable.ic_refresh_ccw, "Reload") {
                     webView?.reload()
                     showMore = false
+                }
+                MenuRow(R.drawable.ic_compass, "Open in browser") {
+                    showMore = false
+                    onOpenInBrowser(currentUrl)
+                }
+                MenuRow(R.drawable.ic_terminal, "Developer tools") {
+                    showMore = false
+                    showDevTools = true
+                }
+                MenuRow(
+                    R.drawable.ic_panel_bottom_open,
+                    "Link preview panel",
+                    trailing = if (settings.linkPreviewEnabled) "On" else "Off"
+                ) {
+                    viewModel.updateSettings {
+                        it.copy(linkPreviewEnabled = !it.linkPreviewEnabled)
+                    }
                 }
                 MenuRow(
                     R.drawable.ic_trash_2, "Clear account data",
@@ -1242,6 +1300,38 @@ fun WebsiteViewerScreen(
                     Text("Cancel", color = palette.textSecondary)
                 }
             }
+        )
+    }
+
+    previewUrl?.let { url ->
+        LinkPreviewSheet(
+            url = url,
+            profileId = account.profileId,
+            settings = settings,
+            desktopMode = desktopMode,
+            onExpand = { fullUrl ->
+                previewUrl = null
+                webView?.loadUrl(fullUrl)
+            },
+            onDismiss = { previewUrl = null }
+        )
+    }
+
+    if (showDevTools) {
+        DevToolsSheet(
+            webView = { webView },
+            consoleEntries = consoleEntries,
+            extraInfo = listOf(
+                "Account" to account.accountName,
+                "Website" to website.name,
+                "Session isolation" to if (ProfileManager.isSupported) {
+                    "Isolated profile"
+                } else {
+                    "Shared (WebView too old)"
+                },
+                "Desktop site" to if (desktopMode) "On" else "Off"
+            ),
+            onDismiss = { showDevTools = false }
         )
     }
 
