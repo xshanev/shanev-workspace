@@ -202,6 +202,9 @@ private fun MainContent(
                 drawRect(palette.background)
                 drawContent()
             }
+            androidx.compose.runtime.CompositionLocalProvider(
+                id.web.shanev.space.ui.components.LocalGlassBackdrop provides backdrop
+            ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
@@ -290,6 +293,7 @@ private fun MainContent(
                         backdrop = backdrop
                     )
                 }
+            }
             }
         }
 

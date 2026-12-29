@@ -558,13 +558,10 @@ fun PrimaryButton(
     val palette = LocalShanevPalette.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                if (enabled) {
-                    Brush.linearGradient(listOf(palette.accent, palette.accent.copy(alpha = 0.75f)))
-                } else {
-                    Brush.linearGradient(listOf(palette.surfaceRaised, palette.surfaceRaised))
-                }
+            .liquidGlass(
+                shape = RoundedCornerShape(16.dp),
+                tint = if (enabled) palette.accent else palette.surfaceRaised,
+                tintAlpha = if (enabled) 0.62f else 0.8f
             )
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 22.dp, vertical = 14.dp),
@@ -718,6 +715,38 @@ fun SettingsNavRow(
             Spacer(Modifier.width(6.dp))
         }
         ShanevIcon(R.drawable.ic_chevron_right, null, tint = palette.textSecondary, size = 17.dp)
+    }
+}
+
+/** Backdrop of the main content, for liquid-glass components above it. */
+val LocalGlassBackdrop =
+    androidx.compose.runtime.compositionLocalOf<LayerBackdrop?> { null }
+
+/**
+ * Light liquid glass: small blur + lens, tinted surface. Falls back to a
+ * plain tinted surface below API 31 or when no backdrop is available
+ * (for example inside sheets and dialogs).
+ */
+@Composable
+fun Modifier.liquidGlass(
+    shape: androidx.compose.ui.graphics.Shape,
+    tint: Color,
+    tintAlpha: Float = 0.55f
+): Modifier {
+    val backdrop = LocalGlassBackdrop.current
+    return if (backdrop != null && android.os.Build.VERSION.SDK_INT >= 31) {
+        this.drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                vibrancy()
+                blur(2f.dp.toPx())
+                lens(10f.dp.toPx(), 20f.dp.toPx())
+            },
+            onDrawSurface = { drawRect(tint.copy(alpha = tintAlpha)) }
+        )
+    } else {
+        this.clip(shape).background(tint.copy(alpha = tintAlpha + 0.35f))
     }
 }
 
