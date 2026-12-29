@@ -59,6 +59,7 @@ import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.NetworkEntry
 import id.web.shanev.space.browser.NetworkExport
+import id.web.shanev.space.browser.WebDiagnostic
 import id.web.shanev.space.browser.WebViewSetup
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.data.preferences.AppSettings
@@ -824,6 +825,53 @@ fun DevToolsSheet(
                                 modifier = Modifier.padding(bottom = 12.dp)
                             )
                         }
+                        val diagnostic by DevToolsStore
+                            .diagnosticState(devToolsKey)
+                        val liveView = webView()
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            "Navigation diagnostics",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        listOf(
+                            "Current URL" to diagnostic.currentUrl,
+                            "Progress" to "${diagnostic.progress}%",
+                            "Last lifecycle" to diagnostic.lastLifecycle,
+                            "Last main-frame error" to
+                                diagnostic.lastMainFrameError,
+                            "WebView attached" to
+                                "${liveView?.isAttachedToWindow}",
+                            "WebView visibility" to when (liveView?.visibility) {
+                                android.view.View.VISIBLE -> "VISIBLE"
+                                android.view.View.INVISIBLE -> "INVISIBLE"
+                                android.view.View.GONE -> "GONE"
+                                else -> "-"
+                            },
+                            "WebView size" to
+                                "${liveView?.width ?: 0} x ${liveView?.height ?: 0}",
+                            "Layout params" to
+                                "${liveView?.layoutParams?.width} x " +
+                                    "${liveView?.layoutParams?.height} " +
+                                    "(-1 = MATCH_PARENT)"
+                        ).forEach { (label, value) ->
+                            Row(modifier = Modifier.padding(vertical = 3.dp)) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier.width(150.dp)
+                                )
+                                Text(
+                                    value,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = palette.textPrimary
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
                         Text(
                             "Chrome extensions cannot run inside Android " +
                                 "WebView, so they are not supported. The " +

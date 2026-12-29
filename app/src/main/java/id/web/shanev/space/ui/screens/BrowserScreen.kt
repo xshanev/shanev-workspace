@@ -325,12 +325,27 @@ fun BrowserScreen(
                                 DevToolsStore.clearNetwork(devToolsKey)
                             }
                             currentUrl = url
+                            DevToolsStore.updateDiagnostic(devToolsKey) {
+                                it.copy(
+                                    lastLifecycle = "onPageStarted",
+                                    currentUrl = url ?: it.currentUrl,
+                                    progress = 0
+                                )
+                            }
                             refreshNav(view)
                         }
 
                         override fun onPageFinished(view: WebView, url: String?) {
                             progress = 100
                             currentUrl = url
+                            DevToolsStore.updateDiagnostic(devToolsKey) {
+                                it.copy(
+                                    lastLifecycle = "onPageFinished",
+                                    currentUrl = url ?: view.url
+                                        ?: it.currentUrl,
+                                    progress = 100
+                                )
+                            }
                             refreshNav(view)
                             ErudaInjector.injectIfEnabled(
                                 view, latestSettings.erudaEnabled

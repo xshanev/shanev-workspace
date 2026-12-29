@@ -412,11 +412,25 @@ fun WebsiteViewerScreen(
                 }
                 pageError = null
                 if (url != null) currentUrl = url
+                DevToolsStore.updateDiagnostic(devToolsKey) {
+                    it.copy(
+                        lastLifecycle = "onPageStarted",
+                        currentUrl = url ?: it.currentUrl,
+                        progress = 0
+                    )
+                }
                 refreshNavState(view)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 progress = 100
+                DevToolsStore.updateDiagnostic(devToolsKey) {
+                    it.copy(
+                        lastLifecycle = "onPageFinished",
+                        currentUrl = url ?: view.url ?: it.currentUrl,
+                        progress = 100
+                    )
+                }
                 refreshNavState(view)
                 if (url != null) {
                     viewModel.touchAccount(account.id, url)
@@ -460,6 +474,14 @@ fun WebsiteViewerScreen(
                     pageError = error.description?.toString()
                         ?: "The page could not be loaded."
                     progress = 100
+                    DevToolsStore.updateDiagnostic(devToolsKey) {
+                        it.copy(
+                            lastLifecycle = "onReceivedError (main frame)",
+                            lastMainFrameError =
+                                "${error.errorCode}: ${error.description} " +
+                                    "(${request.url})"
+                        )
+                    }
                 }
             }
 
@@ -497,6 +519,13 @@ fun WebsiteViewerScreen(
                 view: WebView,
                 detail: RenderProcessGoneDetail
             ): Boolean {
+                DevToolsStore.updateDiagnostic(devToolsKey) {
+                    it.copy(
+                        lastLifecycle = "onRenderProcessGone " +
+                            "(crash=${detail.didCrash()})",
+                        lastMainFrameError = "Renderer process gone"
+                    )
+                }
                 WebViewPool.destroy(account.id)
                 crashed = true
                 return true
@@ -506,6 +535,12 @@ fun WebsiteViewerScreen(
         view.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 progress = newProgress
+                DevToolsStore.updateDiagnostic(devToolsKey) {
+                    it.copy(
+                        progress = newProgress,
+                        currentUrl = view.url ?: it.currentUrl
+                    )
+                }
                 refreshNavState(view)
             }
 
@@ -835,6 +870,7 @@ fun WebsiteViewerScreen(
                         view
                     },
                     update = { view ->
+                        WebViewSetup.ensureMatchParent(view)
                         if (webView !== view) webView = view
                     },
                     modifier = Modifier.fillMaxSize()

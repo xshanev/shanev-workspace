@@ -23,7 +23,32 @@ data class NetworkEntry(
  * route changes, and switching away and back — the equivalent of
  * "Preserve log" in desktop DevTools. Capped to keep memory bounded.
  */
+data class WebDiagnostic(
+    val lastLifecycle: String = "-",
+    val lastMainFrameError: String = "-",
+    val progress: Int = 0,
+    val currentUrl: String = "-"
+)
+
 object DevToolsStore {
+
+    private val diagnostics =
+        mutableMapOf<String, androidx.compose.runtime.MutableState<WebDiagnostic>>()
+
+    fun diagnosticState(
+        key: String
+    ): androidx.compose.runtime.MutableState<WebDiagnostic> =
+        synchronized(this) {
+            diagnostics.getOrPut(key) {
+                androidx.compose.runtime.mutableStateOf(WebDiagnostic())
+            }
+        }
+
+    fun updateDiagnostic(key: String, update: (WebDiagnostic) -> WebDiagnostic) {
+        val state = diagnosticState(key)
+        state.value = update(state.value)
+    }
+
 
     private const val MAX_ENTRIES = 500
     private var nextId = 1L

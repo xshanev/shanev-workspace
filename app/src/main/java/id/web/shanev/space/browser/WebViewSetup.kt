@@ -36,12 +36,33 @@ object WebViewSetup {
             .replace("Version/4.0 ", "")
     }
 
+    /**
+     * Compose AndroidView creates the WebView with WRAP_CONTENT layout
+     * params, which puts Chromium in forceZeroLayoutHeight mode: CSS
+     * viewport units (100dvh/vh/svh) resolve to 0px and pages using them
+     * collapse to a blank screen. Explicit MATCH_PARENT gives the page a
+     * real layout viewport.
+     */
+    fun ensureMatchParent(view: WebView) {
+        val params = view.layoutParams
+        if (params == null ||
+            params.width != android.view.ViewGroup.LayoutParams.MATCH_PARENT ||
+            params.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        ) {
+            view.layoutParams = android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+    }
+
     fun configure(
         view: WebView,
         settings: AppSettings,
         desktopMode: Boolean,
         profileId: String?
     ) {
+        ensureMatchParent(view)
         view.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
             domStorageEnabled = true
