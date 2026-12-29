@@ -750,21 +750,22 @@ fun CustomBottomNavigation(
                     if (backdrop != null &&
                         android.os.Build.VERSION.SDK_INT >= 31
                     ) {
-                        // Liquid glass (Kyant Backdrop): vibrancy + blur +
+                        // Liquid glass (Kyant Backdrop), kept light: small blur +
+                        // lens only on this bar, nothing else is glass.
                         // lens refraction over the content behind the bar.
                         Modifier.drawBackdrop(
                             backdrop = backdrop,
                             shape = { RoundedCornerShape(28.dp) },
                             effects = {
                                 vibrancy()
-                                blur(6f.dp.toPx())
+                                blur(3f.dp.toPx())
                                 lens(
-                                    18f.dp.toPx(), 36f.dp.toPx()
+                                    12f.dp.toPx(), 24f.dp.toPx()
                                 )
                             },
                             onDrawSurface = {
                                 drawRect(
-                                    palette.surface.copy(alpha = 0.42f)
+                                    palette.surface.copy(alpha = 0.55f)
                                 )
                             }
                         )
