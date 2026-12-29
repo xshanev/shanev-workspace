@@ -48,7 +48,7 @@ object WebViewSetup {
             databaseEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
             loadsImagesAutomatically = true
-            mediaPlaybackRequiresUserGesture = true
+            mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
             allowContentAccess = true
             javaScriptCanOpenWindowsAutomatically = true
@@ -57,7 +57,9 @@ object WebViewSetup {
             builtInZoomControls = true
             displayZoomControls = false
             useWideViewPort = true
-            loadWithOverviewMode = true
+            // Overview mode zooms some mobile pages out to a blank
+            // strip; Chrome does not do this for viewport-meta pages.
+            loadWithOverviewMode = false
             textZoom = 100
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             safeBrowsingEnabled = true

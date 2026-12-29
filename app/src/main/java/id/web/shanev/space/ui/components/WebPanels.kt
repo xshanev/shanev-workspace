@@ -447,6 +447,62 @@ fun DevToolsSheet(
 
             when (tab) {
                 0 -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = consoleEntries.isNotEmpty(),
+                            onClick = {
+                                val text = consoleEntries.joinToString("\n") {
+                                    "[${it.level}] ${it.message}" +
+                                        if (it.source.isNotBlank()) {
+                                            " (${it.source}:${it.line})"
+                                        } else {
+                                            ""
+                                        }
+                                }
+                                val clipboard = context.getSystemService(
+                                    ClipboardManager::class.java
+                                )
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText("Console", text)
+                                )
+                                Toast.makeText(
+                                    context, "Console copied", Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        ) {
+                            Text("Copy console", color = palette.accent)
+                        }
+                        TextButton(
+                            enabled = consoleEntries.isNotEmpty(),
+                            onClick = {
+                                val text = consoleEntries.joinToString("\n") {
+                                    "[${it.level}] ${it.message}" +
+                                        if (it.source.isNotBlank()) {
+                                            " (${it.source}:${it.line})"
+                                        } else {
+                                            ""
+                                        }
+                                }
+                                runCatching {
+                                    NetworkExport.saveTextToDownloads(
+                                        context, "shanev-console.log", text
+                                    )
+                                }.onSuccess { path ->
+                                    Toast.makeText(
+                                        context, "Saved to $path",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context, "Could not save file",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        ) {
+                            Text("Save .log", color = palette.accent)
+                        }
+                    }
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         if (consoleEntries.isEmpty() && evalResults.isEmpty()) {
                             item {
@@ -674,6 +730,47 @@ fun DevToolsSheet(
                         } ?: run {
                             source = "(no page open)"
                             loadingSource = false
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = source != null,
+                            onClick = {
+                                val clipboard = context.getSystemService(
+                                    ClipboardManager::class.java
+                                )
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText("Source", source ?: "")
+                                )
+                                Toast.makeText(
+                                    context, "Source copied", Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        ) {
+                            Text("Copy source", color = palette.accent)
+                        }
+                        TextButton(
+                            enabled = source != null,
+                            onClick = {
+                                runCatching {
+                                    NetworkExport.saveTextToDownloads(
+                                        context, "shanev-page-source.html",
+                                        source ?: ""
+                                    )
+                                }.onSuccess { path ->
+                                    Toast.makeText(
+                                        context, "Saved to $path",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context, "Could not save file",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        ) {
+                            Text("Save .html", color = palette.accent)
                         }
                     }
                     Box(

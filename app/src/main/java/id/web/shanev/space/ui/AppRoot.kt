@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import id.web.shanev.space.R
 import id.web.shanev.space.browser.website.WebsiteViewerScreen
 import id.web.shanev.space.data.database.AccountEntity
@@ -195,7 +197,35 @@ private fun MainContent(
 
     when (val current = route) {
         is Route.Main -> {
+            val palette = LocalShanevPalette.current
+            val backdrop = rememberLayerBackdrop {
+                drawRect(palette.background)
+                drawContent()
+            }
             Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(backdrop)
+                ) {
+                    // Ambient amethyst glow so the liquid glass bottom bar
+                    // has colour to refract.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                androidx.compose.ui.graphics.Brush.radialGradient(
+                                    colors = listOf(
+                                        palette.accent.copy(alpha = 0.16f),
+                                        androidx.compose.ui.graphics.Color.Transparent
+                                    ),
+                                    center = androidx.compose.ui.geometry.Offset(
+                                        200f, 260f
+                                    ),
+                                    radius = 900f
+                                )
+                            )
+                    )
                 when (tab) {
                     MainTab.HOME -> HomeScreen(
                         viewModel = viewModel,
@@ -237,6 +267,7 @@ private fun MainContent(
                     )
                     MainTab.SETTINGS -> SettingsScreen(viewModel = viewModel)
                 }
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -255,7 +286,8 @@ private fun MainContent(
                             BottomNavItem("Settings", R.drawable.ic_settings)
                         ),
                         selectedIndex = tab.ordinal,
-                        onSelect = { tab = MainTab.entries[it] }
+                        onSelect = { tab = MainTab.entries[it] },
+                        backdrop = backdrop
                     )
                 }
             }

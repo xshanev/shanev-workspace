@@ -147,6 +147,33 @@ object NetworkExport {
             .toString(2)
     }
 
+    /** Saves arbitrary text (console log, page source) to Downloads. */
+    fun saveTextToDownloads(
+        context: Context,
+        fileName: String,
+        content: String
+    ): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = context.contentResolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+            ) ?: error("Could not create file in Downloads")
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+            } ?: error("Could not write file")
+            return "Downloads/$fileName"
+        }
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: context.filesDir
+        val file = File(dir, fileName)
+        file.writeText(content, Charsets.UTF_8)
+        return file.absolutePath
+    }
+
     /** Saves the HAR to Downloads (API 29+) or app external files. */
     fun saveHarToDownloads(context: Context, entries: List<NetworkEntry>): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())

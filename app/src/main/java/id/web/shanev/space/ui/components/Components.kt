@@ -48,6 +48,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
 import id.web.shanev.space.R
 import id.web.shanev.space.data.database.AccountEntity
 import id.web.shanev.space.data.database.NotificationEntity
@@ -728,7 +733,8 @@ fun CustomBottomNavigation(
     items: List<BottomNavItem>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backdrop: LayerBackdrop? = null
 ) {
     val palette = LocalShanevPalette.current
     Box(
@@ -740,9 +746,35 @@ fun CustomBottomNavigation(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(palette.surface.copy(alpha = 0.96f))
-                .border(1.dp, palette.border, RoundedCornerShape(28.dp))
+                .then(
+                    if (backdrop != null &&
+                        android.os.Build.VERSION.SDK_INT >= 31
+                    ) {
+                        // Liquid glass (Kyant Backdrop): vibrancy + blur +
+                        // lens refraction over the content behind the bar.
+                        Modifier.drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { RoundedCornerShape(28.dp) },
+                            effects = {
+                                vibrancy()
+                                blur(6f.dp.toPx())
+                                lens(
+                                    18f.dp.toPx(), 36f.dp.toPx()
+                                )
+                            },
+                            onDrawSurface = {
+                                drawRect(
+                                    palette.surface.copy(alpha = 0.42f)
+                                )
+                            }
+                        )
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(palette.surface.copy(alpha = 0.96f))
+                    }
+                )
+                .border(1.dp, palette.border.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
@@ -797,6 +829,8 @@ fun CustomBottomNavigation(
                     Spacer(Modifier.height(3.dp))
                     Text(
                         item.label,
+                        maxLines = 1,
+                        softWrap = false,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (selected) palette.accent else palette.textSecondary,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium

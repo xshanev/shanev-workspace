@@ -659,6 +659,25 @@ fun WebsiteViewerScreen(
             }
         }
 
+        // Install the Notification shim before page scripts run, so React
+        // hydration sees the same environment the server rendered for.
+        // (A missing Notification API is one cause of hydration mismatch
+        // blank pages.) Guarded so pooled WebViews install it once.
+        if (view.tag != "shanev-doc-start" &&
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        ) {
+            runCatching {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    view,
+                    WebNotificationBridge.SHIM_SCRIPT,
+                    setOf("*")
+                )
+                view.tag = "shanev-doc-start"
+            }
+        }
+
         view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
         view.addJavascriptInterface(
             DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
@@ -1075,6 +1094,11 @@ fun WebsiteViewerScreen(
                     showSwitcher = true
                 }
                 MenuRow(R.drawable.ic_refresh_ccw, "Reload") {
+                    webView?.reload()
+                    showMore = false
+                }
+                MenuRow(R.drawable.ic_history, "Hard reload (clear cache)") {
+                    webView?.clearCache(true)
                     webView?.reload()
                     showMore = false
                 }
