@@ -229,6 +229,11 @@ private fun MainContent(
                                 )
                             )
                     )
+                }
+                // Content is NOT recorded into the backdrop: recording the
+                // whole screen (including glass components themselves and
+                // WebViews) is heavy and can crash the render thread.
+                // Glass components refract only the ambient glow above.
                 when (tab) {
                     MainTab.HOME -> HomeScreen(
                         viewModel = viewModel,
@@ -269,7 +274,6 @@ private fun MainContent(
                         }
                     )
                     MainTab.SETTINGS -> SettingsScreen(viewModel = viewModel)
-                }
                 }
                 Box(
                     modifier = Modifier
