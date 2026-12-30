@@ -117,6 +117,16 @@ fun BrowserScreen(
     var browserFileCallback by remember {
         mutableStateOf<android.webkit.ValueCallback<Array<android.net.Uri>>?>(null)
     }
+    val devToolsKey = "browser"
+    val consoleEntries = DevToolsStore.console(devToolsKey)
+    val networkEntries = DevToolsStore.network(devToolsKey)
+    val latestSettings by rememberUpdatedState(settings)
+
+    fun refreshNav(view: WebView) {
+        canGoBack = view.canGoBack()
+        canGoForward = view.canGoForward()
+        if (!editingAddress) address = view.url ?: ""
+    }
 
     fun navigate(raw: String) {
         val input = raw.trim()
