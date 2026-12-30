@@ -134,13 +134,10 @@ fun BrowserScreen(
                 }
                 if (uris.isEmpty()) data.data?.let { uris.add(it) }
             }
-            val callback = browserFileCallback
             browserFileCallback = null
-            runCatching {
-                callback?.onReceiveValue(
-                    if (uris.isEmpty()) null else uris.toTypedArray()
-                )
-            }
+            id.web.shanev.space.browser.FileChooserController.complete(
+                if (uris.isEmpty()) null else uris.toTypedArray()
+            )
         }
     val devToolsKey = "browser"
     val consoleEntries = DevToolsStore.console(devToolsKey)
@@ -420,10 +417,9 @@ fun BrowserScreen(
                                 android.webkit.ValueCallback<Array<android.net.Uri>>,
                             fileChooserParams: FileChooserParams
                         ): Boolean {
-                            val previous = browserFileCallback
-                            browserFileCallback = null
-                            runCatching { previous?.onReceiveValue(null) }
                             browserFileCallback = filePathCallback
+                            id.web.shanev.space.browser
+                                .FileChooserController.begin(filePathCallback)
                             val intent = runCatching {
                                 fileChooserParams.createIntent()
                             }.getOrElse {
@@ -444,9 +440,9 @@ fun BrowserScreen(
                                 browserFileLauncher.launch(intent)
                                 true
                             }.getOrElse {
-                                val pending = browserFileCallback
                                 browserFileCallback = null
-                                runCatching { pending?.onReceiveValue(null) }
+                                id.web.shanev.space.browser
+                                    .FileChooserController.complete(null)
                                 false
                             }
                         }

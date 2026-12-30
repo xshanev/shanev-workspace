@@ -100,6 +100,7 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
             androidx.activity.result.contract.ActivityResultContracts
                 .CreateDocument("application/json")
         ) { uri ->
+            id.web.shanev.space.browser.PipState.suppressAutoPip = false
             if (uri != null) {
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val result = runCatching {
@@ -133,6 +134,7 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
             androidx.activity.result.contract.ActivityResultContracts
                 .OpenDocument()
         ) { uri ->
+            id.web.shanev.space.browser.PipState.suppressAutoPip = false
             if (uri != null) {
                 val json = runCatching {
                     context.contentResolver.openInputStream(uri)
@@ -454,9 +456,22 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                         title = "Export backup file",
                         value = null,
                         onClick = {
-                            exportLauncher.launch(
-                                "shanev-space-backup.json"
-                            )
+                            id.web.shanev.space.browser.PipState
+                                .suppressAutoPip = true
+                            runCatching {
+                                exportLauncher.launch(
+                                    "shanev-space-backup.json"
+                                )
+                            }.onFailure {
+                                id.web.shanev.space.browser.PipState
+                                    .suppressAutoPip = false
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Could not open file picker: " +
+                                        it.message,
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     )
                     CardDivider()
@@ -465,9 +480,16 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                         title = "Import backup file",
                         value = null,
                         onClick = {
-                            importLauncher.launch(
-                                arrayOf("application/json", "text/plain")
-                            )
+                            id.web.shanev.space.browser.PipState
+                                .suppressAutoPip = true
+                            runCatching {
+                                importLauncher.launch(
+                                    arrayOf("application/json", "text/plain")
+                                )
+                            }.onFailure {
+                                id.web.shanev.space.browser.PipState
+                                    .suppressAutoPip = false
+                            }
                         }
                     )
                     CardDivider()

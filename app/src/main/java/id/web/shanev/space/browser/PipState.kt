@@ -15,6 +15,9 @@ object PipState {
     val inPip = mutableStateOf(false)
     var viewerOpen: Boolean = false
     var autoPipEnabled: Boolean = false
+    /** True while a system picker (file upload, export) is open, so
+     *  leaving for the picker does not trigger auto-PiP. */
+    var suppressAutoPip: Boolean = false
 
     fun enter(activity: Activity?): Boolean {
         if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {

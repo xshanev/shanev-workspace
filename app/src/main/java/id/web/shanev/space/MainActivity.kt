@@ -35,7 +35,8 @@ class MainActivity : FragmentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val pip = id.web.shanev.space.browser.PipState
-        if (pip.autoPipEnabled && pip.viewerOpen && !pip.inPip.value) {
+        if (pip.autoPipEnabled && pip.viewerOpen && !pip.inPip.value &&
+            !pip.suppressAutoPip) {
             pip.enter(this)
         }
     }

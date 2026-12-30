@@ -21,9 +21,10 @@ class ShanevApp : Application() {
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
+                val writer = java.io.StringWriter()
+                error.printStackTrace(java.io.PrintWriter(writer))
                 java.io.File(filesDir, "last-crash.txt").writeText(
-                    java.util.Date().toString() + "\n" +
-                        android.util.Log.getStackTraceString(error)
+                    java.util.Date().toString() + "\n" + writer.toString()
                 )
             }
             previousHandler?.uncaughtException(thread, error)

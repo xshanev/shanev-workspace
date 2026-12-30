@@ -255,10 +255,14 @@ fun WebsiteViewerScreen(
 
     // -- File upload --------------------------------------------------------
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val completedFileCallbacks = remember {
+        java.util.Collections.newSetFromMap(
+            java.util.WeakHashMap<ValueCallback<Array<Uri>>, Boolean>()
+        )
+    }
     fun completeFileCallback(uris: Array<Uri>?) {
-        val callback = fileCallback ?: return
         fileCallback = null
-        runCatching { callback.onReceiveValue(uris) }
+        id.web.shanev.space.browser.FileChooserController.complete(uris)
     }
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -628,8 +632,9 @@ fun WebsiteViewerScreen(
                 fileChooserParams: FileChooserParams
             ): Boolean {
                 // Complete any previous pending callback exactly once.
-                completeFileCallback(null)
                 fileCallback = filePathCallback
+                id.web.shanev.space.browser.FileChooserController
+                    .begin(filePathCallback)
                 return runCatching {
                     // Official intent from the params: respects the site's
                     // accept/MIME types and single/multiple mode.
