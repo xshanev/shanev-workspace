@@ -2,6 +2,12 @@ appId: id.web.shanev.space
 ---
 - launchApp
 - waitForAnimationToEnd
+- runFlow:
+    when:
+      visible: "Wait"
+    commands:
+      - tapOn: "Wait"
+      - waitForAnimationToEnd
 - takeScreenshot: 01-home-1080x2400
 - tapOn: "Websites"
 - waitForAnimationToEnd
