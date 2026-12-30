@@ -27,6 +27,24 @@ akun Shanev, tidak ada analytics.
 > resmi. Aplikasi ini tidak ada di Google Play Store maupun situs APK
 > pihak ketiga mana pun.
 
+## Untuk siapa?
+
+Kalau kamu pernah mencari cara **login banyak akun di satu website** di
+Android tanpa logout, **browser multi akun** dengan **sesi terpisah per
+akun**, atau alternatif **dual app / aplikasi ganda** untuk website
+tanpa clone aplikasi utuh — itulah fungsi Shanev Space. Ini aplikasi
+**akun ganda satu aplikasi**: cocok untuk **dua akun WhatsApp Web,
+Telegram Web, Instagram, Gmail, ChatGPT, Claude** dan dashboard kerja,
+akun pribadi dan akun kerja login bersamaan, pindah dalam satu ketukan,
+notifikasi terkumpul di satu tempat. Beda dengan aplikasi ganda, ini
+bekerja untuk website apa pun; beda dengan tab privat browser biasa,
+sesinya tersimpan dan tetap terisolasi.
+
+In English: a **multi-account browser for Android** to use **multiple
+accounts on the same website** with **separate sessions per account** —
+an **app cloner alternative for websites** and a **second account
+manager** for AI tools, social media, email and work dashboards.
+
 ## Screenshot
 
 <p align="center">

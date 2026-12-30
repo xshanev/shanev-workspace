@@ -25,11 +25,31 @@ stays on your phone: no server, no Shanev account, no analytics.
 > [GitHub Releases](https://github.com/xshanev/shanev-workspace/releases).
 > It is not on the Google Play Store or any third-party APK site.
 
+## Who is it for?
+
+If you have ever searched for a way to use **multiple accounts on the same
+website on Android** without logging out, a **multi-account browser for
+Android** with **separate sessions per account**, or an **app cloner
+alternative for websites** that does not duplicate whole apps — that is
+exactly what Shanev Space does. It is also handy as a **second account
+manager** for AI tools, social media, email and work dashboards: keep a
+personal and a work account signed in side by side, switch in one tap,
+and get all their notifications in one place. Unlike dual-app cloners it
+works with any website, and unlike a normal browser's private tabs, the
+sessions persist and stay isolated.
+
+Dalam Bahasa Indonesia: aplikasi **akun ganda satu aplikasi** untuk
+**login banyak akun di satu website** di Android, **browser multi akun**
+dengan **sesi terpisah per akun**, alternatif **dual app / aplikasi
+ganda** untuk website tanpa clone aplikasi. Cocok untuk **dua akun
+WhatsApp Web, Telegram Web, Instagram, Gmail, ChatGPT, Claude** dan
+dashboard kerja dalam satu aplikasi.
+
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/home.png" width="220" alt="Home dashboard">
-  <img src="docs/screenshots/websites.png" width="220" alt="Website workspaces">
+  <img src="docs/screenshots/home.png" width="220" alt="Shanev Space multi-account Android workspace home dashboard">
+  <img src="docs/screenshots/websites.png" width="220" alt="Multiple accounts per website with isolated sessions on Android">
   <img src="docs/screenshots/add-website.png" width="220" alt="Add website">
   <img src="docs/screenshots/settings.png" width="220" alt="Settings">
   <img src="docs/screenshots/lock.png" width="220" alt="App lock">
