@@ -1115,6 +1115,7 @@ private fun InfoSheet(title: String, body: String, onDismiss: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LicensesSheet(onDismiss: () -> Unit) {
     val palette = LocalShanevPalette.current
