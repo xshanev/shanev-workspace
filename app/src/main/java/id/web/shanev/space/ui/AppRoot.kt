@@ -2,6 +2,18 @@ package id.web.shanev.space.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -30,6 +42,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import id.web.shanev.space.BuildConfig
 import id.web.shanev.space.R
 import id.web.shanev.space.browser.website.WebsiteViewerScreen
 import id.web.shanev.space.data.database.AccountEntity
@@ -48,6 +61,8 @@ import id.web.shanev.space.ui.screens.WebsiteFormSheet
 import id.web.shanev.space.ui.screens.WebsitesScreen
 import id.web.shanev.space.ui.theme.LocalShanevPalette
 import id.web.shanev.space.ui.theme.ShanevTheme
+import id.web.shanev.space.util.AppUpdate
+import id.web.shanev.space.util.UpdateChecker
 
 /** A notification tap that should open a specific account session. */
 data class DeepLink(
@@ -134,6 +149,7 @@ fun AppRoot(
                         deepLink = deepLink,
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
+                    UpdatePrompt(viewModel = viewModel)
                 }
             }
         }
@@ -409,4 +425,97 @@ private fun MainContent(
             )
         }
     }
+}
+
+/**
+ * Checks GitHub Releases once per app start and offers the update in a
+ * dialog: Update now, Later, or "Don't show this version again"
+ * (remembered per version in settings).
+ */
+@Composable
+private fun UpdatePrompt(viewModel: SpaceViewModel) {
+    val context = LocalContext.current
+    val palette = LocalShanevPalette.current
+    val settings by viewModel.settings.collectAsState()
+    var update by remember { mutableStateOf<AppUpdate?>(null) }
+    var dontShowAgain by remember { mutableStateOf(false) }
+
+    var checked by remember { mutableStateOf(false) }
+    LaunchedEffect(settings.dismissedUpdateVersion) {
+        if (checked) return@LaunchedEffect
+        checked = true
+        val found = runCatching {
+            UpdateChecker.check(BuildConfig.VERSION_NAME)
+        }.getOrNull()
+        if (found != null && found.versionName != settings.dismissedUpdateVersion) {
+            update = found
+        }
+    }
+
+    val available = update ?: return
+    fun dismiss() {
+        if (dontShowAgain) {
+            viewModel.updateSettings {
+                it.copy(dismissedUpdateVersion = available.versionName)
+            }
+        }
+        update = null
+    }
+    AlertDialog(
+        onDismissRequest = { dismiss() },
+        containerColor = palette.surfaceRaised,
+        title = {
+            Text(
+                "New version ${available.versionName} available",
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary
+            )
+        },
+        text = {
+            Column {
+                if (available.releaseNotes.isNotBlank()) {
+                    Text(
+                        available.releaseNotes.take(600),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(14.dp))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { dontShowAgain = !dontShowAgain },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = dontShowAgain,
+                        onCheckedChange = { dontShowAgain = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = palette.accent,
+                            uncheckedColor = palette.textSecondary
+                        )
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "Don't show this version again",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                UpdateChecker.downloadAndInstall(context, available)
+                update = null
+            }) {
+                Text("Update", color = palette.accent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { dismiss() }) {
+                Text("Later", color = palette.textSecondary)
+            }
+        }
+    )
 }

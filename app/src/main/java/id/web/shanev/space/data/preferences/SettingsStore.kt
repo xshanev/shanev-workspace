@@ -41,7 +41,9 @@ data class AppSettings(
     val appLockEnabled: Boolean = false,
     /** Keystore-encrypted PIN verifier; never the PIN itself. */
     val encryptedPinVerifier: String? = null,
-    val onboardingDone: Boolean = false
+    val onboardingDone: Boolean = false,
+    /** Update version the user chose not to be reminded about. */
+    val dismissedUpdateVersion: String = ""
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
@@ -71,6 +73,7 @@ class SettingsStore(private val context: Context) {
         val appLock = booleanPreferencesKey("app_lock_enabled")
         val pinVerifier = stringPreferencesKey("pin_verifier_encrypted")
         val onboarding = booleanPreferencesKey("onboarding_done")
+        val dismissedUpdate = stringPreferencesKey("dismissed_update_version")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -98,7 +101,8 @@ class SettingsStore(private val context: Context) {
             pollingIntervalMinutes = prefs[Keys.pollingInterval] ?: 30,
             appLockEnabled = prefs[Keys.appLock] ?: false,
             encryptedPinVerifier = prefs[Keys.pinVerifier],
-            onboardingDone = prefs[Keys.onboarding] ?: false
+            onboardingDone = prefs[Keys.onboarding] ?: false,
+            dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: ""
         )
     }
 
@@ -130,7 +134,8 @@ class SettingsStore(private val context: Context) {
                 pollingIntervalMinutes = prefs[Keys.pollingInterval] ?: 30,
                 appLockEnabled = prefs[Keys.appLock] ?: false,
                 encryptedPinVerifier = prefs[Keys.pinVerifier],
-                onboardingDone = prefs[Keys.onboarding] ?: false
+                onboardingDone = prefs[Keys.onboarding] ?: false,
+                dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: ""
             )
             val next = transform(current)
             prefs[Keys.themeMode] = next.themeMode.name
@@ -157,6 +162,7 @@ class SettingsStore(private val context: Context) {
                 prefs[Keys.pinVerifier] = next.encryptedPinVerifier
             }
             prefs[Keys.onboarding] = next.onboardingDone
+            prefs[Keys.dismissedUpdate] = next.dismissedUpdateVersion
         }
     }
 }
