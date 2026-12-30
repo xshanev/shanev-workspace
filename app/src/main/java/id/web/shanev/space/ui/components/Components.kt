@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
@@ -861,6 +862,7 @@ fun CustomBottomNavigation(
                         item.label,
                         maxLines = 1,
                         softWrap = false,
+                        fontSize = 10.sp,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (selected) palette.accent else palette.textSecondary,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium

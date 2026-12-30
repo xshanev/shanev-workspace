@@ -92,6 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -176,6 +179,25 @@ fun WebsiteViewerScreen(
     val bookmarks by viewModel.bookmarksFor(account.id).collectAsState(initial = emptyList())
 
     var webView by remember { mutableStateOf<WebView?>(null) }
+    // When another app's floating window covers Shanev Space, Chromium
+    // pauses WebView compositing and timers; the page looks frozen until
+    // refreshed. On return to foreground, resume and force a redraw so
+    // the page continues without a manual refresh.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                webView?.let { view ->
+                    view.onResume()
+                    view.resumeTimers()
+                    view.requestLayout()
+                    view.invalidate()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var recreateCounter by remember { mutableIntStateOf(0) }
     var currentUrl by remember { mutableStateOf(initialUrl ?: account.lastVisitedUrl ?: website.url) }
     var pageTitle by remember { mutableStateOf("") }
