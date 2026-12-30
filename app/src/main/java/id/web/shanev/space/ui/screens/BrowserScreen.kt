@@ -117,38 +117,6 @@ fun BrowserScreen(
     var browserFileCallback by remember {
         mutableStateOf<android.webkit.ValueCallback<Array<android.net.Uri>>?>(null)
     }
-    val browserFileLauncher = androidx.activity.compose
-        .rememberLauncherForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts
-                .StartActivityForResult()
-        ) { result ->
-            val uris = mutableListOf<android.net.Uri>()
-            val data = result.data
-            if (result.resultCode == android.app.Activity.RESULT_OK &&
-                data != null
-            ) {
-                data.clipData?.let { clip ->
-                    for (i in 0 until clip.itemCount) {
-                        clip.getItemAt(i).uri?.let { uris.add(it) }
-                    }
-                }
-                if (uris.isEmpty()) data.data?.let { uris.add(it) }
-            }
-            browserFileCallback = null
-            id.web.shanev.space.browser.FileChooserController.complete(
-                if (uris.isEmpty()) null else uris.toTypedArray()
-            )
-        }
-    val devToolsKey = "browser"
-    val consoleEntries = DevToolsStore.console(devToolsKey)
-    val networkEntries = DevToolsStore.network(devToolsKey)
-    val latestSettings by rememberUpdatedState(settings)
-
-    fun refreshNav(view: WebView) {
-        canGoBack = view.canGoBack()
-        canGoForward = view.canGoForward()
-        if (!editingAddress) address = view.url ?: ""
-    }
 
     fun navigate(raw: String) {
         val input = raw.trim()
@@ -437,7 +405,10 @@ fun BrowserScreen(
                                 )
                             }
                             return runCatching {
-                                browserFileLauncher.launch(intent)
+                                val launched = (context as?
+                                    id.web.shanev.space.MainActivity)
+                                    ?.launchFilePicker(intent) ?: false
+                                if (!launched) error("picker unavailable")
                                 true
                             }.getOrElse {
                                 browserFileCallback = null

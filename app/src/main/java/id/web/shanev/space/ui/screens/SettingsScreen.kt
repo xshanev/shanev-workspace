@@ -95,65 +95,6 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
         mutableStateOf<id.web.shanev.space.util.AppUpdate?>(null)
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val exportLauncher = androidx.activity.compose
-        .rememberLauncherForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts
-                .CreateDocument("application/json")
-        ) { uri ->
-            id.web.shanev.space.browser.PipState.suppressAutoPip = false
-            if (uri != null) {
-                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    val result = runCatching {
-                        val stream = context.contentResolver
-                            .openOutputStream(uri)
-                            ?: error("Could not open destination")
-                        stream.use { out ->
-                            out.write(
-                                viewModel.exportBackup()
-                                    .toByteArray(Charsets.UTF_8)
-                            )
-                            out.flush()
-                        }
-                    }
-                    kotlinx.coroutines.withContext(
-                        kotlinx.coroutines.Dispatchers.Main
-                    ) {
-                        android.widget.Toast.makeText(
-                            context,
-                            if (result.isSuccess) "Backup exported"
-                            else "Export failed: " +
-                                (result.exceptionOrNull()?.message ?: "unknown"),
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
-            }
-        }
-    val importLauncher = androidx.activity.compose
-        .rememberLauncherForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts
-                .OpenDocument()
-        ) { uri ->
-            id.web.shanev.space.browser.PipState.suppressAutoPip = false
-            if (uri != null) {
-                val json = runCatching {
-                    context.contentResolver.openInputStream(uri)
-                        ?.bufferedReader()?.readText()
-                }.getOrNull()
-                if (json == null) {
-                    android.widget.Toast.makeText(
-                        context, "Could not read file",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    viewModel.importBackup(json) { message ->
-                        android.widget.Toast.makeText(
-                            context, message, android.widget.Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
-            }
-        }
     var showLicenses by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
 
@@ -456,19 +397,58 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                         title = "Export backup file",
                         value = null,
                         onClick = {
-                            id.web.shanev.space.browser.PipState
-                                .suppressAutoPip = true
-                            runCatching {
-                                exportLauncher.launch(
+                            val launched = (context as?
+                                id.web.shanev.space.MainActivity)
+                                ?.launchCreateDocument(
                                     "shanev-space-backup.json"
-                                )
-                            }.onFailure {
-                                id.web.shanev.space.browser.PipState
-                                    .suppressAutoPip = false
+                                ) { uri ->
+                                    if (uri != null) {
+                                        scope.launch(
+                                            kotlinx.coroutines.Dispatchers.IO
+                                        ) {
+                                            val result = runCatching {
+                                                val stream = context
+                                                    .contentResolver
+                                                    .openOutputStream(uri)
+                                                    ?: error(
+                                                        "Could not open " +
+                                                            "destination"
+                                                    )
+                                                stream.use { out ->
+                                                    out.write(
+                                                        viewModel
+                                                            .exportBackup()
+                                                            .toByteArray(
+                                                                Charsets.UTF_8
+                                                            )
+                                                    )
+                                                    out.flush()
+                                                }
+                                            }
+                                            kotlinx.coroutines.withContext(
+                                                kotlinx.coroutines
+                                                    .Dispatchers.Main
+                                            ) {
+                                                android.widget.Toast
+                                                    .makeText(
+                                                        context,
+                                                        if (result.isSuccess)
+                                                            "Backup exported"
+                                                        else "Export failed: " +
+                                                            (result
+                                                                .exceptionOrNull()
+                                                                ?.message
+                                                                ?: "unknown"),
+                                                        android.widget.Toast
+                                                            .LENGTH_LONG
+                                                    ).show()
+                                            }
+                                        }
+                                    }
+                                } ?: false
+                            if (!launched) {
                                 android.widget.Toast.makeText(
-                                    context,
-                                    "Could not open file picker: " +
-                                        it.message,
+                                    context, "Could not open file picker",
                                     android.widget.Toast.LENGTH_LONG
                                 ).show()
                             }
@@ -480,15 +460,59 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                         title = "Import backup file",
                         value = null,
                         onClick = {
-                            id.web.shanev.space.browser.PipState
-                                .suppressAutoPip = true
-                            runCatching {
-                                importLauncher.launch(
-                                    arrayOf("application/json", "text/plain")
-                                )
-                            }.onFailure {
-                                id.web.shanev.space.browser.PipState
-                                    .suppressAutoPip = false
+                            val launched = (context as?
+                                id.web.shanev.space.MainActivity)
+                                ?.launchOpenDocument(
+                                    arrayOf(
+                                        "application/json", "text/plain"
+                                    )
+                                ) { uri ->
+                                    if (uri != null) {
+                                        scope.launch(
+                                            kotlinx.coroutines.Dispatchers.IO
+                                        ) {
+                                            val json = runCatching {
+                                                context.contentResolver
+                                                    .openInputStream(uri)
+                                                    ?.bufferedReader()
+                                                    ?.readText()
+                                            }.getOrNull()
+                                            kotlinx.coroutines.withContext(
+                                                kotlinx.coroutines
+                                                    .Dispatchers.Main
+                                            ) {
+                                                if (json == null) {
+                                                    android.widget.Toast
+                                                        .makeText(
+                                                            context,
+                                                            "Could not read file",
+                                                            android.widget
+                                                                .Toast
+                                                                .LENGTH_SHORT
+                                                        ).show()
+                                                } else {
+                                                    viewModel.importBackup(
+                                                        json
+                                                    ) { message ->
+                                                        android.widget.Toast
+                                                            .makeText(
+                                                                context,
+                                                                message,
+                                                                android.widget
+                                                                    .Toast
+                                                                    .LENGTH_LONG
+                                                            ).show()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } ?: false
+                            if (!launched) {
+                                android.widget.Toast.makeText(
+                                    context, "Could not open file picker",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
                             }
                         }
                     )

@@ -264,23 +264,6 @@ fun WebsiteViewerScreen(
         fileCallback = null
         id.web.shanev.space.browser.FileChooserController.complete(uris)
     }
-    val fileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val uris = mutableListOf<Uri>()
-        val data = result.data
-        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
-            data.clipData?.let { clip ->
-                for (i in 0 until clip.itemCount) {
-                    clip.getItemAt(i).uri?.let { uris.add(it) }
-                }
-            }
-            if (uris.isEmpty()) data.data?.let { uris.add(it) }
-        }
-        completeFileCallback(
-            if (uris.isEmpty()) null else uris.toTypedArray()
-        )
-    }
 
     // -- Runtime permissions for camera/mic/location ------------------------
     var afterPermissionGranted by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -647,7 +630,10 @@ fun WebsiteViewerScreen(
                                 FileChooserParams.MODE_OPEN_MULTIPLE
                         )
                     }
-                    fileLauncher.launch(intent)
+                    val launched = (activity as?
+                        id.web.shanev.space.MainActivity)
+                        ?.launchFilePicker(intent) ?: false
+                    if (!launched) error("picker unavailable")
                     true
                 }.getOrElse {
                     runCatching {
@@ -661,7 +647,10 @@ fun WebsiteViewerScreen(
                                     FileChooserParams.MODE_OPEN_MULTIPLE
                             )
                         }
-                        fileLauncher.launch(fallback)
+                        val launched = (activity as?
+                            id.web.shanev.space.MainActivity)
+                            ?.launchFilePicker(fallback) ?: false
+                        if (!launched) error("picker unavailable")
                         true
                     }.getOrElse {
                         completeFileCallback(null)
