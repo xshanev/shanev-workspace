@@ -163,3 +163,5 @@ MIT — see [LICENSE](LICENSE). Built with Kotlin/Jetpack Compose/AndroidX
 ## Credit
 
 Created by **xshanev** — [github.com/xshanev/shanev-workspace](https://github.com/xshanev/shanev-workspace)
+
+- WhatsApp channel: https://whatsapp.com/channel/0029VbB4Kw8EFeXfeExaXc3Q

@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.webkit.WebViewCompat
 import id.web.shanev.space.BuildConfig
@@ -959,23 +960,7 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
     }
 
     if (showLicenses) {
-        InfoSheet(
-            title = "Open-source licenses",
-            body = """
-                Shanev Space is built with open-source software:
-
-                • Kotlin and Jetpack Compose (Apache License 2.0)
-                • AndroidX Room, DataStore, WorkManager, WebKit, Biometric
-                  (Apache License 2.0)
-                • Lucide icons (ISC License)
-                • Inter typeface (SIL Open Font License 1.1)
-                • Plus Jakarta Sans (SIL Open Font License 1.1)
-
-                Full license texts are available from each project's
-                repository. No website passwords are collected or stored.
-            """.trimIndent(),
-            onDismiss = { showLicenses = false }
-        )
+        LicensesSheet(onDismiss = { showLicenses = false })
     }
 
     if (showPrivacy) {
@@ -1090,6 +1075,151 @@ private fun InfoSheet(title: String, body: String, onDismiss: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Text(
                 body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary
+            )
+            Spacer(Modifier.height(22.dp))
+            PrimaryButton(
+                text = "Done",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun LicensesSheet(onDismiss: () -> Unit) {
+    val palette = LocalShanevPalette.current
+    val context = LocalContext.current
+    fun openUrl(url: String) {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+            )
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = palette.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 8.dp)
+        ) {
+            Text(
+                "Open-source licenses",
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary
+            )
+            Spacer(Modifier.height(16.dp))
+            // Developer profile card
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.surfaceRaised)
+                    .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.accent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "x",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Text(
+                        "xshanev",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        "Creator of Shanev Space",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "GitHub — github.com/xshanev",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accent,
+                modifier = Modifier.clickable { openUrl("https://github.com/xshanev") }
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Source code — github.com/xshanev/shanev-workspace",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accent,
+                modifier = Modifier.clickable {
+                    openUrl("https://github.com/xshanev/shanev-workspace")
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "WhatsApp channel — updates and announcements",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accent,
+                modifier = Modifier.clickable {
+                    openUrl("https://whatsapp.com/channel/0029VbB4Kw8EFeXfeExaXc3Q")
+                }
+            )
+            Spacer(Modifier.height(18.dp))
+            Text(
+                """
+                Shanev Space is free and open-source software, released
+                under the MIT License.
+
+                Copyright (c) 2026 xshanev
+
+                Permission is hereby granted, free of charge, to any person
+                obtaining a copy of this software and associated
+                documentation files, to deal in the software without
+                restriction, including without limitation the rights to
+                use, copy, modify, merge, publish, distribute, sublicense
+                and/or sell copies of the software, subject to including
+                the copyright notice and this permission notice in all
+                copies or substantial portions of the software.
+
+                THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+                KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE AUTHORS
+                OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+                OTHER LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
+
+                Built with open-source software:
+
+                • Kotlin and Jetpack Compose (Apache License 2.0)
+                • AndroidX Room, DataStore, WorkManager, WebKit, Biometric
+                  (Apache License 2.0)
+                • Lucide icons (ISC License)
+                • Inter typeface (SIL Open Font License 1.1)
+                • Plus Jakarta Sans (SIL Open Font License 1.1)
+                • Eruda (MIT License)
+
+                Full license texts are available from each project's
+                repository. No website passwords are collected or stored.
+                """.trimIndent(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary
             )

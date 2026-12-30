@@ -168,3 +168,5 @@ Sans (SIL OFL 1.1), Eruda (MIT).
 ## Kredit
 
 Dibuat oleh **xshanev** — [github.com/xshanev/shanev-workspace](https://github.com/xshanev/shanev-workspace)
+
+- Saluran WhatsApp: https://whatsapp.com/channel/0029VbB4Kw8EFeXfeExaXc3Q
