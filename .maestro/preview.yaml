@@ -1,0 +1,22 @@
+appId: id.web.shanev.space
+---
+- launchApp
+- waitForAnimationToEnd
+- takeScreenshot: screenshots/01-home-1080x2400
+- tapOn: "Websites"
+- waitForAnimationToEnd
+- takeScreenshot: screenshots/02-websites-1080x2400
+- tapOn: "Browser"
+- waitForAnimationToEnd
+- takeScreenshot: screenshots/03-browser-1080x2400
+- tapOn: "Notifications"
+- waitForAnimationToEnd
+- takeScreenshot: screenshots/04-notifications-1080x2400
+- tapOn: "Settings"
+- waitForAnimationToEnd
+- takeScreenshot: screenshots/05-settings-1080x2400
+- swipe:
+    start: 50%, 80%
+    end: 50%, 30%
+- waitForAnimationToEnd
+- takeScreenshot: screenshots/06-settings-scrolled-1080x2400
