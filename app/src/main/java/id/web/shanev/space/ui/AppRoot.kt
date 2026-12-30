@@ -167,7 +167,6 @@ fun AppRoot(
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
                     UpdatePrompt(viewModel = viewModel)
-                    GuidedTour(viewModel = viewModel)
                 }
             }
             AnimatedVisibility(
@@ -193,6 +192,13 @@ private fun MainContent(
 
     var route by remember { mutableStateOf<Route>(Route.Main) }
     var tab by remember { mutableStateOf(MainTab.HOME) }
+    // Let the splash finish before the spotlight tour appears; after
+    // that it stays ready, so Replay tour from Settings is instant.
+    var tourReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(1050)
+        tourReady = true
+    }
     var showAddWebsite by remember { mutableStateOf(false) }
     var addWebsiteKey by remember { mutableIntStateOf(0) }
     var browserInitialUrl by remember { mutableStateOf<String?>(null) }
@@ -323,19 +329,34 @@ private fun MainContent(
                     CustomBottomNavigation(
                         items = listOf(
                             BottomNavItem("Home", R.drawable.ic_house),
-                            BottomNavItem("Websites", R.drawable.ic_globe),
-                            BottomNavItem("Browser", R.drawable.ic_compass),
+                            BottomNavItem(
+                                "Websites", R.drawable.ic_globe,
+                                spotlightKey = SpotlightKeys.TAB_WEBSITES
+                            ),
+                            BottomNavItem(
+                                "Browser", R.drawable.ic_compass,
+                                spotlightKey = SpotlightKeys.TAB_BROWSER
+                            ),
                             BottomNavItem(
                                 "Notifications",
                                 R.drawable.ic_bell,
-                                badgeCount = unreadCount
+                                badgeCount = unreadCount,
+                                spotlightKey = SpotlightKeys.TAB_NOTIFICATIONS
                             ),
-                            BottomNavItem("Settings", R.drawable.ic_settings)
+                            BottomNavItem(
+                                "Settings", R.drawable.ic_settings,
+                                spotlightKey = SpotlightKeys.TAB_SETTINGS
+                            )
                         ),
                         selectedIndex = tab.ordinal,
                         onSelect = { tab = MainTab.entries[it] },
                         backdrop = backdrop
                     )
+                }
+                if (tourReady) {
+                    SpotlightTour(viewModel = viewModel) { index ->
+                        tab = MainTab.entries[index]
+                    }
                 }
             }
             }

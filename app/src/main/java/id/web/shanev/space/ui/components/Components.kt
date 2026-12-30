@@ -59,6 +59,7 @@ import id.web.shanev.space.data.database.AccountEntity
 import id.web.shanev.space.data.database.NotificationEntity
 import id.web.shanev.space.data.database.WebsiteEntity
 import id.web.shanev.space.ui.theme.LocalShanevPalette
+import id.web.shanev.space.ui.spotlightTarget
 import id.web.shanev.space.util.Format
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -754,7 +755,9 @@ fun Modifier.liquidGlass(
 data class BottomNavItem(
     val label: String,
     @DrawableRes val iconRes: Int,
-    val badgeCount: Int = 0
+    val badgeCount: Int = 0,
+    /** SpotlightKeys entry if the onboarding tour highlights this tab. */
+    val spotlightKey: String? = null
 )
 
 /** Custom iOS-inspired floating bottom navigation. */
@@ -824,6 +827,11 @@ fun CustomBottomNavigation(
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .then(
+                            item.spotlightKey?.let {
+                                Modifier.spotlightTarget(it)
+                            } ?: Modifier
+                        )
                         .clip(RoundedCornerShape(20.dp))
                         .background(background)
                         .clickable { onSelect(index) }

@@ -4,646 +4,748 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shanev Space — Multiple websites. Multiple accounts. One app.</title>
-<meta name="description" content="Shanev Space is a free, open-source Android app that keeps multiple accounts of the same website signed in at once, each in its own isolated WebView profile. 3.6 MB, Android 8.0+, MIT license.">
-<link rel="icon" type="image/png" href="logo.png">
+<meta name="description" content="Shanev Space is a free, open-source Android multi-account website workspace with genuinely isolated sessions per account.">
+<link rel="icon" href="logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
 <style>
 :root{
-  --bg:#050507; --panel:#0b0b0f; --panel2:#101016; --line:#1e1e28; --line2:#2a2a38;
-  --text:#e8e8ef; --muted:#9a9aad; --faint:#62627a;
-  --accent:#b26bff; --accent-dim:rgba(178,107,255,.12); --accent-line:rgba(178,107,255,.45);
-  --mono:'JetBrains Mono',ui-monospace,monospace;
-  --sans:'Inter',system-ui,sans-serif;
-  --display:'Plus Jakarta Sans','Inter',system-ui,sans-serif;
+  --bg:#050507; --surface:#101014;
+  --text:#f2f2f7; --silver:#c9c9d4; --muted:#9a9aa8; --faint:#6d6d7c;
+  --accent:#b26bff; --accent2:#7c3aed; --accent3:#e9d5ff;
+  --line:rgba(255,255,255,.09); --line2:rgba(178,107,255,.35);
+  --glass:rgba(22,22,32,.55);
+  --r:20px; --max:1160px; --ease:cubic-bezier(.22,1,.36,1);
 }
-*{box-sizing:border-box;margin:0;padding:0}
+*{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth}
-body{background:var(--bg);color:var(--text);font-family:var(--sans);font-size:16px;line-height:1.65;-webkit-font-smoothing:antialiased}
-a{color:var(--accent);text-decoration:none}
-a:hover{text-decoration:underline}
+body{background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.65;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+::selection{background:var(--accent);color:#fff}
+a{color:inherit;text-decoration:none}
 img{max-width:100%;display:block}
-.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
-::selection{background:var(--accent);color:#0a0514}
-.topbar{position:sticky;top:0;z-index:50;background:rgba(5,5,7,.88);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
-.topbar-in{display:flex;align-items:center;gap:14px;height:60px}
-.brand{display:flex;align-items:center;gap:11px;color:var(--text);font-family:var(--display);font-weight:800;font-size:17px;letter-spacing:-.01em}
-.brand:hover{text-decoration:none}
-.brand img{width:34px;height:34px;border-radius:9px;border:1px solid var(--line2)}
-.ver-chip{font-family:var(--mono);font-size:11px;color:var(--accent);border:1px solid var(--accent-line);border-radius:99px;padding:2px 9px;background:var(--accent-dim)}
-.topnav{margin-left:auto;display:flex;align-items:center;gap:26px}
-.topnav a{color:var(--muted);font-size:13.5px;font-weight:500}
-.topnav a:hover{color:var(--text);text-decoration:none}
-.lang{display:flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
-.lang button{background:none;border:0;color:var(--faint);font-family:var(--mono);font-size:11.5px;padding:6px 10px;cursor:pointer}
-.lang button.on{background:var(--accent-dim);color:var(--accent)}
-.btn{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14px;border-radius:10px;padding:10px 18px;border:1px solid transparent;cursor:pointer;transition:background .15s,border-color .15s}
-.btn:hover{text-decoration:none}
-.btn-solid{background:var(--accent);color:#14082b}
-.btn-solid:hover{background:#c08aff}
-.btn-ghost{background:transparent;color:var(--text);border-color:var(--line2)}
-.btn-ghost:hover{border-color:var(--accent-line)}
-.btn svg{width:16px;height:16px;flex:none}
-.topbar .btn{padding:8px 14px;font-size:13px}
-.hero{padding:72px 0 0;border-bottom:1px solid var(--line)}
-.hero-grid{display:grid;grid-template-columns:1.25fr .75fr;gap:56px;align-items:start}
-.kicker{font-family:var(--mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:20px}
-h1{font-family:var(--display);font-weight:800;font-size:clamp(38px,5.6vw,60px);line-height:1.06;letter-spacing:-.025em}
-h1 .thin{color:var(--faint)}
-.lede{color:var(--muted);font-size:17.5px;line-height:1.7;margin:24px 0 30px;max-width:34em}
-.lede strong{color:var(--text);font-weight:600}
-.hero-cta{display:flex;gap:12px;flex-wrap:wrap}
-.hero-note{font-family:var(--mono);font-size:12px;color:var(--faint);margin-top:16px}
-.spec-strip{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);margin-top:60px}
-.spec{padding:20px 22px 22px 0;border-right:1px solid var(--line)}
-.spec:last-child{border-right:0}
-.spec+.spec{padding-left:22px}
-.spec b{display:block;font-family:var(--display);font-size:21px;font-weight:800;letter-spacing:-.01em}
-.spec span{font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
-.hero-logo{border:1px solid var(--line);border-radius:20px;overflow:hidden;background:var(--panel)}
-.hero-logo img{width:100%;aspect-ratio:1;object-fit:cover}
-.hero-logo figcaption{font-family:var(--mono);font-size:11.5px;color:var(--faint);padding:12px 16px;border-top:1px solid var(--line);display:flex;justify-content:space-between}
-.notice{border-bottom:1px solid var(--line);background:var(--panel)}
-.notice-in{display:flex;gap:16px;padding:20px 0;align-items:flex-start}
-.notice svg{width:20px;height:20px;color:var(--accent);flex:none;margin-top:2px}
-.notice p{color:var(--muted);font-size:14.5px;max-width:72em}
-.notice p strong{color:var(--text)}
-.notice .tag{font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);display:block;margin-bottom:4px}
-section{padding:72px 0;border-bottom:1px solid var(--line)}
-.sec-head{display:flex;align-items:baseline;gap:18px;margin-bottom:14px}
-.sec-num{font-family:var(--mono);font-size:13px;color:var(--accent);font-weight:700}
-.sec-label{font-family:var(--mono);font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--faint)}
-h2{font-family:var(--display);font-weight:800;font-size:clamp(27px,3.6vw,38px);letter-spacing:-.02em;line-height:1.15;margin-bottom:16px}
-.sec-intro{color:var(--muted);max-width:46em;margin-bottom:40px}
-.sec-intro strong{color:var(--text);font-weight:600}
-code{font-family:var(--mono);font-size:.88em;background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;color:#d8c2ff}
-.release{border:1px solid var(--line2);border-radius:16px;background:var(--panel);overflow:hidden}
-.release-head{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:18px 24px;border-bottom:1px solid var(--line)}
-.release-head .v{font-family:var(--display);font-weight:800;font-size:20px}
-.release-head .meta{font-family:var(--mono);font-size:12px;color:var(--faint)}
-.release-head .meta b{color:var(--muted);font-weight:500}
-.release-cols{display:grid;grid-template-columns:1.15fr .85fr}
-.release-col{padding:22px 24px 26px}
-.release-col+.release-col{border-left:1px solid var(--line)}
-.release-col h3{font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin-bottom:14px}
-.release-col ul{list-style:none}
-.release-col li{position:relative;padding-left:22px;margin-bottom:11px;color:var(--muted);font-size:14.5px;line-height:1.6}
-.release-col li strong{color:var(--text);font-weight:600}
-.release-col li::before{content:"";position:absolute;left:2px;top:9px;width:7px;height:7px;border-radius:2px;background:var(--accent)}
-.release-col.limits li::before{background:none;border:1.5px solid var(--faint);border-radius:50%;width:6px;height:6px}
-.release-foot{border-top:1px solid var(--line);padding:14px 24px;font-family:var(--mono);font-size:12px;color:var(--faint);display:flex;flex-wrap:wrap;gap:8px 28px}
-.release-foot b{color:var(--muted);font-weight:500}
-.feat{display:grid;grid-template-columns:64px 1fr 1fr;gap:28px;padding:34px 0;border-top:1px solid var(--line)}
-.feat-num{font-family:var(--mono);font-size:13px;color:var(--faint);padding-top:5px}
-.feat-num b{color:var(--accent);font-weight:700}
-.feat h3{font-family:var(--display);font-size:21px;font-weight:700;letter-spacing:-.01em;margin-bottom:10px;display:flex;align-items:center;gap:11px}
-.feat h3 svg{width:21px;height:21px;color:var(--accent);flex:none}
-.feat p{color:var(--muted);font-size:15px}
-.feat p strong{color:var(--text);font-weight:600}
-.spec-list{list-style:none;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden;height:fit-content}
-.spec-list li{display:flex;justify-content:space-between;gap:18px;padding:11px 16px;font-size:13.5px;border-bottom:1px solid var(--line)}
-.spec-list li:last-child{border-bottom:0}
-.spec-list .k{font-family:var(--mono);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--faint);padding-top:2px;flex:none}
-.spec-list .v{color:var(--text);text-align:right;font-weight:500}
+h1,h2,h3{font-family:"Plus Jakarta Sans",Inter,sans-serif;line-height:1.12;letter-spacing:-.02em}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 24px;position:relative;z-index:2}
+
+/* background */
+.aurora{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none}
+.aurora::before,.aurora::after{content:"";position:absolute;border-radius:50%;filter:blur(90px);opacity:.55}
+.aurora::before{width:62vw;height:62vw;left:-18vw;top:-28vw;background:radial-gradient(circle at 35% 35%,rgba(178,107,255,.5),rgba(124,58,237,.18) 55%,transparent 72%);animation:drift1 26s ease-in-out infinite alternate}
+.aurora::after{width:52vw;height:52vw;right:-16vw;top:34vh;background:radial-gradient(circle at 60% 40%,rgba(124,58,237,.42),rgba(88,28,180,.14) 55%,transparent 72%);animation:drift2 32s ease-in-out infinite alternate}
+@keyframes drift1{to{transform:translate(9vw,6vh) scale(1.15)}}
+@keyframes drift2{to{transform:translate(-8vw,-7vh) scale(1.1)}}
+.stars{position:fixed;inset:0;z-index:0;pointer-events:none;background-image:
+  radial-gradient(1.5px 1.5px at 12% 22%,rgba(255,255,255,.85),transparent 60%),
+  radial-gradient(1px 1px at 28% 68%,rgba(233,213,255,.7),transparent 60%),
+  radial-gradient(1.5px 1.5px at 44% 12%,rgba(255,255,255,.6),transparent 60%),
+  radial-gradient(1px 1px at 61% 38%,rgba(255,255,255,.75),transparent 60%),
+  radial-gradient(2px 2px at 76% 18%,rgba(178,107,255,.9),transparent 60%),
+  radial-gradient(1px 1px at 88% 56%,rgba(255,255,255,.65),transparent 60%),
+  radial-gradient(1px 1px at 8% 84%,rgba(255,255,255,.55),transparent 60%),
+  radial-gradient(1.5px 1.5px at 93% 82%,rgba(233,213,255,.7),transparent 60%),
+  radial-gradient(1px 1px at 52% 88%,rgba(255,255,255,.5),transparent 60%),
+  radial-gradient(1px 1px at 35% 45%,rgba(255,255,255,.45),transparent 60%);
+  animation:twinkle 7s ease-in-out infinite alternate}
+@keyframes twinkle{from{opacity:.55}to{opacity:1}}
+#progress{position:fixed;top:0;left:0;height:2px;width:0;z-index:60;background:linear-gradient(90deg,var(--accent2),var(--accent),var(--accent3));box-shadow:0 0 12px rgba(178,107,255,.8)}
+
+/* glass + buttons */
+.glass{background:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.02) 42%,rgba(178,107,255,.05)),var(--glass);
+  -webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);
+  border:1px solid var(--line);border-radius:var(--r);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.35),0 24px 60px rgba(0,0,0,.5)}
+.btn{position:relative;display:inline-flex;align-items:center;gap:9px;padding:14px 26px;border-radius:999px;font-weight:600;font-size:15px;overflow:hidden;transition:transform .35s var(--ease),box-shadow .35s var(--ease);will-change:transform}
+.btn svg{width:18px;height:18px;flex:none}
+.btn::after{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.45) 50%,transparent 70%);transform:translateX(-130%);transition:transform .8s var(--ease)}
+.btn:hover::after{transform:translateX(130%)}
+.btn-primary{color:#fff;background:linear-gradient(160deg,#c98bff,var(--accent) 38%,var(--accent2) 90%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -8px 16px rgba(76,29,149,.55),0 14px 38px rgba(139,61,255,.45)}
+.btn-primary:hover{transform:translateY(-2px);box-shadow:inset 0 1px 0 rgba(255,255,255,.6),inset 0 -8px 16px rgba(76,29,149,.55),0 20px 48px rgba(139,61,255,.6)}
+.btn-ghost{color:var(--text);background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.02));border:1px solid var(--line);
+  -webkit-backdrop-filter:blur(14px) saturate(150%);backdrop-filter:blur(14px) saturate(150%);box-shadow:inset 0 1px 0 rgba(255,255,255,.18)}
+.btn-ghost:hover{transform:translateY(-2px);border-color:var(--line2)}
+.chip{display:inline-flex;align-items:center;gap:7px;padding:6px 13px;border-radius:999px;font-family:"JetBrains Mono",monospace;font-size:11.5px;letter-spacing:.06em;color:var(--accent3);
+  background:linear-gradient(160deg,rgba(178,107,255,.22),rgba(124,58,237,.08));border:1px solid var(--line2);box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
+.chip .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent);animation:pulse 2.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+
+/* nav */
+nav{position:fixed;top:14px;left:0;right:0;z-index:50}
+.nav-in{max-width:var(--max);margin:0 auto;padding:10px 12px 10px 16px;display:flex;align-items:center;gap:22px;border-radius:999px}
+.brand{display:flex;align-items:center;gap:11px;font-family:"Plus Jakarta Sans",sans-serif;font-weight:800;font-size:17px}
+.brand img{width:36px;height:36px;border-radius:11px;box-shadow:0 6px 18px rgba(139,61,255,.5)}
+.brand .ver{font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:500;color:var(--accent3);border:1px solid var(--line2);padding:2px 8px;border-radius:999px;background:rgba(178,107,255,.12)}
+.nav-links{display:flex;gap:4px;margin-left:auto}
+.nav-links a{padding:8px 13px;border-radius:999px;font-size:14px;color:var(--silver);transition:.3s}
+.nav-links a:hover{color:#fff;background:rgba(255,255,255,.07)}
+.lang{display:flex;border:1px solid var(--line);border-radius:999px;padding:3px;background:rgba(0,0,0,.3)}
+.lang button{border:0;background:transparent;color:var(--muted);font:600 12px "JetBrains Mono",monospace;padding:5px 11px;border-radius:999px;cursor:pointer;transition:.3s}
+.lang button.on{color:#fff;background:linear-gradient(160deg,#c98bff,var(--accent2));box-shadow:inset 0 1px 0 rgba(255,255,255,.5)}
+.nav-cta{padding:10px 20px;font-size:14px}
+
+/* hero */
+.hero{padding:168px 0 40px;position:relative}
+.hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center}
+.kicker{font-family:"JetBrains Mono",monospace;font-size:12px;letter-spacing:.22em;color:var(--accent);text-transform:uppercase}
+.hero h1{font-size:clamp(42px,6vw,68px);font-weight:800;margin:20px 0 22px}
+.shine-text{background:linear-gradient(100deg,#fff 20%,var(--accent3) 38%,var(--accent) 50%,#fff 66%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shineMove 5.5s ease-in-out infinite}
+@keyframes shineMove{0%,100%{background-position:110% 0}50%{background-position:-10% 0}}
+.hero p.lead{font-size:18px;color:var(--silver);max-width:540px}
+.hero-cta{display:flex;gap:14px;flex-wrap:wrap;margin:34px 0 40px}
+.spec-strip{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);padding-top:22px;gap:16px}
+.spec b{display:block;font-family:"Plus Jakarta Sans",sans-serif;font-size:21px;font-weight:800}
+.spec span{font-family:"JetBrains Mono",monospace;font-size:10.5px;letter-spacing:.1em;color:var(--faint);text-transform:uppercase}
+
+/* phone trio 3d */
+.stage{perspective:1400px;position:relative;min-height:560px}
+.orbit-ring{position:absolute;right:-4%;top:2%;width:520px;height:520px;border-radius:50%;border:1px solid rgba(178,107,255,.22);transform:rotateX(68deg) rotateZ(-18deg);pointer-events:none}
+.orbit-ring::after{content:"";position:absolute;top:6%;left:14%;width:12px;height:12px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff,var(--accent));box-shadow:0 0 22px var(--accent)}
+.orb{position:absolute;border-radius:50%;pointer-events:none;background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.85),rgba(178,107,255,.55) 42%,rgba(88,28,180,.25) 78%,transparent);
+  box-shadow:inset -8px -10px 22px rgba(0,0,0,.45),0 18px 40px rgba(139,61,255,.35);animation:floaty 7s ease-in-out infinite}
+.orb.a{width:74px;height:74px;right:2%;top:2%}
+.orb.b{width:34px;height:34px;left:0;bottom:16%;animation-delay:-2.4s}
+.orb.c{width:18px;height:18px;right:16%;bottom:4%;animation-delay:-4s}
+@keyframes floaty{50%{transform:translateY(-16px)}}
+.trio{position:absolute;inset:0;transform-style:preserve-3d;will-change:transform}
+.phone{position:absolute;width:238px;border-radius:38px;padding:9px;background:linear-gradient(160deg,#3a3a48,#101016 40%,#26262f);
+  box-shadow:inset 0 1px 1px rgba(255,255,255,.45),inset 0 -1px 2px rgba(0,0,0,.8),0 42px 80px rgba(0,0,0,.65),0 0 0 1px rgba(255,255,255,.06)}
+.phone img{border-radius:30px;width:100%}
+.phone::before{content:"";position:absolute;top:17px;left:50%;transform:translateX(-50%);width:9px;height:9px;border-radius:50%;background:#000;box-shadow:inset 0 0 2px 1px rgba(120,120,160,.7);z-index:3}
+.phone::after{content:"";position:absolute;inset:9px;border-radius:30px;background:linear-gradient(115deg,rgba(255,255,255,.16),transparent 42%);pointer-events:none;z-index:2}
+.phone.main{left:50%;top:6px;transform:translateX(-50%) translateZ(90px);width:262px;z-index:3}
+.phone.left{left:0;top:64px;transform:rotateY(24deg) rotateZ(-5deg) translateZ(-30px)}
+.phone.right{right:0;top:64px;transform:rotateY(-24deg) rotateZ(5deg) translateZ(-30px)}
+.logo-card{position:absolute;left:50%;bottom:-6px;transform:translateX(-50%) translateZ(150px);z-index:4;display:flex;align-items:center;gap:13px;padding:11px 18px 11px 11px;border-radius:20px}
+.logo-card img{width:46px;height:46px;border-radius:14px;box-shadow:0 10px 26px rgba(139,61,255,.55)}
+.logo-card b{font-family:"Plus Jakarta Sans",sans-serif;font-size:15px;display:block;line-height:1.25}
+.logo-card span{font-family:"JetBrains Mono",monospace;font-size:10.5px;color:var(--muted)}
+
+/* marquee */
+.marquee{margin:64px 0 0;border-block:1px solid var(--line);padding:16px 0;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent);-webkit-mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent)}
+.mq-track{display:flex;width:max-content;animation:mq 30s linear infinite}
+.marquee:hover .mq-track{animation-play-state:paused}
+.mq-track span{font-family:"JetBrains Mono",monospace;font-size:12.5px;letter-spacing:.18em;color:var(--muted);text-transform:uppercase;padding:0 26px;white-space:nowrap}
+.mq-dot{width:7px;height:7px;border-radius:2px;align-self:center;flex:none;background:linear-gradient(140deg,var(--accent3),var(--accent2));box-shadow:0 0 10px rgba(178,107,255,.8);transform:rotate(45deg)}
+@keyframes mq{to{transform:translateX(-50%)}}
+
+/* sections */
+section{padding:104px 0 8px;position:relative}
+.sec-head{max-width:680px;margin-bottom:48px}
+.sec-num{font-family:"JetBrains Mono",monospace;font-size:12px;letter-spacing:.24em;color:var(--accent)}
+.sec-head h2{font-size:clamp(30px,4vw,44px);font-weight:800;margin:14px 0}
+.sec-head p{color:var(--silver);font-size:17px}
+.reveal{opacity:0;transform:translateY(34px);transition:opacity .9s var(--ease),transform .9s var(--ease)}
+.reveal.in{opacity:1;transform:none}
+.reveal.d1{transition-delay:.08s}.reveal.d2{transition-delay:.16s}.reveal.d3{transition-delay:.24s}
+
+/* notice + changelog */
+.notice{display:flex;gap:16px;align-items:flex-start;padding:22px 26px;margin-bottom:22px}
+.notice svg{width:22px;height:22px;color:var(--accent);flex:none;margin-top:2px}
+.notice p{color:var(--silver);font-size:15px}
+.notice b{color:#fff}
+.changelog{padding:34px}
+.cl-top{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding-bottom:22px;border-bottom:1px solid var(--line);margin-bottom:26px}
+.cl-top h3{font-size:24px;font-weight:800}
+.cl-meta{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.cl-meta span{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--silver);border:1px solid var(--line);border-radius:999px;padding:5px 11px;background:rgba(255,255,255,.04)}
+.cl-cols{display:grid;grid-template-columns:1fr 1fr;gap:40px}
+.cl-cols h4{font-family:"JetBrains Mono",monospace;font-size:11.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--accent);margin-bottom:16px}
+.cl-cols ul{list-style:none}
+.cl-cols li{padding:9px 0 9px 26px;position:relative;color:var(--silver);font-size:15px;border-bottom:1px dashed rgba(255,255,255,.06)}
+.cl-cols li:last-child{border-bottom:0}
+.cl-cols li::before{content:"";position:absolute;left:2px;top:17px;width:7px;height:7px;border-radius:2px;background:linear-gradient(140deg,var(--accent3),var(--accent2));box-shadow:0 0 10px rgba(178,107,255,.7);transform:rotate(45deg)}
+.cl-cols li b{color:#fff;font-weight:600}
+
+/* feature cards */
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.card{padding:30px;position:relative;overflow:hidden;transition:border-color .4s;will-change:transform}
+.card::before{content:"";position:absolute;inset:0;background:radial-gradient(420px circle at var(--mx,50%) var(--my,50%),rgba(178,107,255,.16),transparent 65%);opacity:0;transition:opacity .45s;pointer-events:none}
+.card:hover{border-color:var(--line2)}
+.card:hover::before{opacity:1}
+.card .num{font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.22em;color:var(--faint)}
+.icon-orb{width:56px;height:56px;border-radius:18px;margin:18px 0 20px;display:grid;place-items:center;color:#fff;position:relative;
+  background:linear-gradient(155deg,#d3a6ff,var(--accent) 42%,var(--accent2) 95%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.65),inset 0 -10px 18px rgba(76,29,149,.6),0 16px 34px rgba(139,61,255,.42)}
+.icon-orb::after{content:"";position:absolute;inset:0;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,.4),transparent 46%)}
+.icon-orb svg{width:26px;height:26px;position:relative;z-index:1}
+.card h3{font-size:20px;font-weight:700;margin-bottom:10px}
+.card p{color:var(--silver);font-size:15px}
+.card .specs{margin-top:20px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:7px}
+.card .specs div{display:flex;justify-content:space-between;gap:14px;font-family:"JetBrains Mono",monospace;font-size:11.5px}
+.card .specs span{color:var(--faint);text-transform:uppercase;letter-spacing:.08em}
+.card .specs b{color:var(--accent3);font-weight:500;text-align:right}
+
 /* demo */
-.demo{border:1px solid var(--line2);border-radius:16px;background:var(--panel);overflow:hidden}
-.demo-bar{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:12px;color:var(--faint)}
-.demo-bar .dot{width:9px;height:9px;border-radius:50%;background:var(--line2)}
-.demo-bar .dot:first-child{background:var(--accent)}
-.demo-body{display:grid;grid-template-columns:280px 1fr}
-.demo-side{border-right:1px solid var(--line);padding:20px}
-.demo-side h4{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin-bottom:14px}
-.acct{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:none;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px;cursor:pointer;color:var(--text);font-family:var(--sans);transition:border-color .15s,background .15s}
-.acct:hover{border-color:var(--line2)}
-.acct.on{border-color:var(--accent-line);background:var(--accent-dim)}
-.acct .ava{width:34px;height:34px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-family:var(--display);font-weight:800;font-size:14px;color:#14082b}
-.acct .nm{font-weight:600;font-size:14px;line-height:1.3}
-.acct .sub{font-family:var(--mono);font-size:11px;color:var(--faint)}
-.demo-main{padding:24px 26px;min-height:340px}
-.demo-main .site-row{display:flex;align-items:center;gap:12px;margin-bottom:6px}
-.demo-main .fav{width:30px;height:30px;border-radius:8px;background:var(--accent-dim);border:1px solid var(--accent-line);display:flex;align-items:center;justify-content:center;font-family:var(--display);font-weight:800;color:var(--accent);font-size:14px}
-.demo-main .site-name{font-family:var(--display);font-weight:700;font-size:18px}
-.demo-main .url{font-family:var(--mono);font-size:12px;color:var(--faint)}
-.session-grid{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:20px}
-.session-grid div{background:var(--panel2);padding:14px 16px}
-.session-grid .k{font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);display:block;margin-bottom:3px}
-.session-grid .v{font-size:14px;font-weight:600;word-break:break-all}
-.session-grid .v.mono{font-family:var(--mono);font-size:12.5px;font-weight:500}
-.demo-note{padding:14px 20px;border-top:1px solid var(--line);font-size:13px;color:var(--faint)}
-.fade-swap{animation:swap .28s ease}
-@keyframes swap{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+.demo{display:grid;grid-template-columns:.9fr 1.1fr;gap:44px;align-items:center;padding:40px}
+.demo h3{font-size:28px;font-weight:800;margin-bottom:12px}
+.demo p{color:var(--silver)}
+.acct-chips{display:flex;gap:10px;flex-wrap:wrap;margin-top:26px}
+.acct{cursor:pointer;border:1px solid var(--line);background:linear-gradient(160deg,rgba(255,255,255,.08),rgba(255,255,255,.02));color:var(--silver);
+  padding:11px 18px;border-radius:999px;font:600 14px Inter,sans-serif;display:flex;gap:9px;align-items:center;transition:.35s var(--ease)}
+.acct i{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font:700 12px "Plus Jakarta Sans",sans-serif;color:#fff;font-style:normal;
+  background:linear-gradient(150deg,#d3a6ff,var(--accent2));box-shadow:inset 0 1px 0 rgba(255,255,255,.6)}
+.acct:hover{transform:translateY(-2px);color:#fff}
+.acct.on{color:#fff;border-color:var(--line2);background:linear-gradient(160deg,rgba(178,107,255,.3),rgba(124,58,237,.12));box-shadow:0 12px 30px rgba(139,61,255,.35),inset 0 1px 0 rgba(255,255,255,.3)}
+.session{border-radius:24px;padding:28px;position:relative;overflow:hidden}
+.session::after{content:"";position:absolute;inset:0;background:linear-gradient(115deg,rgba(255,255,255,.09),transparent 45%);pointer-events:none}
+.session .who{display:flex;align-items:center;gap:14px;margin-bottom:22px}
+.session .who i{width:52px;height:52px;border-radius:17px;display:grid;place-items:center;font:800 20px "Plus Jakarta Sans",sans-serif;color:#fff;font-style:normal;
+  background:linear-gradient(150deg,#d3a6ff,var(--accent2));box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 14px 30px rgba(139,61,255,.45)}
+.session .who b{font-family:"Plus Jakarta Sans",sans-serif;font-size:19px;display:block}
+.session .who span{font-family:"JetBrains Mono",monospace;font-size:11.5px;color:var(--muted)}
+.kv{display:grid;gap:0}
+.kv div{display:flex;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px dashed rgba(255,255,255,.07);font-family:"JetBrains Mono",monospace;font-size:12.5px}
+.kv div:last-child{border-bottom:0}
+.kv span{color:var(--faint);text-transform:uppercase;letter-spacing:.08em}
+.kv b{color:var(--accent3);font-weight:500}
+.fade-swap{animation:swap .55s var(--ease)}
+@keyframes swap{from{opacity:0;transform:translateY(14px) scale(.985)}}
+
 /* gallery */
-.gallery{display:grid;grid-template-columns:repeat(5,1fr);gap:18px}
-.shot{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--panel)}
-.shot img{width:100%;aspect-ratio:9/19.5;object-fit:cover;object-position:top}
-.shot figcaption{padding:12px 14px;border-top:1px solid var(--line)}
-.shot .cap-num{font-family:var(--mono);font-size:10.5px;color:var(--accent);letter-spacing:.1em}
-.shot .cap-name{font-weight:600;font-size:13.5px;display:block;margin-top:2px}
-.shot .cap-desc{color:var(--faint);font-size:12px;line-height:1.5;display:block;margin-top:2px}
-/* privacy / facts */
-.facts{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:16px;overflow:hidden}
-.fact{background:var(--panel);padding:24px}
-.fact h3{font-size:15.5px;font-weight:600;margin-bottom:7px;display:flex;gap:10px;align-items:center}
-.fact h3 svg{width:18px;height:18px;color:var(--accent);flex:none}
-.fact p{color:var(--muted);font-size:14px}
-/* install */
-.steps{list-style:none;counter-reset:step;max-width:44em}
-.steps li{counter-increment:step;position:relative;padding:0 0 26px 58px;color:var(--muted)}
-.steps li::before{content:counter(step,decimal-leading-zero);position:absolute;left:0;top:1px;font-family:var(--mono);font-size:13px;font-weight:700;color:var(--accent);border:1px solid var(--accent-line);background:var(--accent-dim);border-radius:9px;width:38px;height:38px;display:flex;align-items:center;justify-content:center}
-.steps li strong{color:var(--text);display:block;font-size:16px;margin-bottom:3px}
-.steps li:last-child{padding-bottom:0}
-/* faq */
-.faq{border-top:1px solid var(--line)}
-.faq details{border-bottom:1px solid var(--line)}
-.faq summary{cursor:pointer;list-style:none;padding:20px 4px;font-family:var(--display);font-weight:700;font-size:16.5px;display:flex;justify-content:space-between;gap:20px;align-items:center}
-.faq summary::-webkit-details-marker{display:none}
-.faq summary .plus{font-family:var(--mono);color:var(--accent);font-size:18px;flex:none;transition:transform .2s}
-.faq details[open] summary .plus{transform:rotate(45deg)}
-.faq .a{padding:0 4px 22px;color:var(--muted);max-width:50em;font-size:15px}
-.faq .a strong{color:var(--text)}
+.gallery{display:grid;grid-template-columns:repeat(5,1fr);gap:18px;perspective:1200px}
+.shot{transition:transform .6s var(--ease)}
+.shot:nth-child(odd){transform:translateY(26px) rotateY(7deg)}
+.shot:nth-child(even){transform:rotateY(-7deg)}
+.shot:hover{transform:translateY(-8px) rotateY(0) scale(1.03);z-index:3}
+.shot .frame{border-radius:30px;padding:7px;background:linear-gradient(160deg,#3a3a48,#101016 45%,#26262f);position:relative;
+  box-shadow:inset 0 1px 1px rgba(255,255,255,.4),0 30px 60px rgba(0,0,0,.6)}
+.shot .frame::after{content:"";position:absolute;inset:7px;border-radius:24px;background:linear-gradient(115deg,rgba(255,255,255,.14),transparent 42%);pointer-events:none}
+.shot img{border-radius:24px;width:100%}
+.shot figcaption{font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.12em;color:var(--muted);text-transform:uppercase;text-align:center;margin-top:16px}
+.shot figcaption b{color:var(--accent)}
+
+/* privacy / install / faq */
+.privacy{display:grid;grid-template-columns:repeat(4,1fr);gap:20px}
+.pv{padding:26px}
+.pv svg{width:24px;height:24px;color:var(--accent);margin-bottom:14px}
+.pv h3{font-size:17px;margin-bottom:8px}
+.pv p{color:var(--silver);font-size:14.5px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.step{padding:30px;position:relative;overflow:hidden}
+.step .big{font-family:"JetBrains Mono",monospace;font-size:64px;font-weight:700;line-height:1;color:transparent;
+  background:linear-gradient(160deg,rgba(233,213,255,.9),rgba(124,58,237,.25));-webkit-background-clip:text;background-clip:text}
+.step h3{font-size:19px;margin:16px 0 9px}
+.step p{color:var(--silver);font-size:15px}
+.dl-panel{margin-top:22px;padding:40px;display:flex;flex-wrap:wrap;align-items:center;gap:28px;position:relative;overflow:hidden}
+.dl-panel::before{content:"";position:absolute;width:420px;height:420px;border-radius:50%;right:-120px;top:-220px;
+  background:radial-gradient(circle,rgba(178,107,255,.4),transparent 68%);filter:blur(30px);pointer-events:none}
+.dl-panel img{width:88px;height:88px;border-radius:24px;box-shadow:0 22px 48px rgba(139,61,255,.55),inset 0 1px 0 rgba(255,255,255,.4)}
+.dl-panel h3{font-size:27px;font-weight:800}
+.dl-panel p{color:var(--silver);margin-top:6px}
+.dl-panel .btn{margin-left:auto}
+.faq{display:grid;gap:12px;max-width:820px}
+.qa{border-radius:18px;overflow:hidden}
+.qa button{width:100%;display:flex;justify-content:space-between;align-items:center;gap:18px;background:none;border:0;color:var(--text);
+  font:700 16.5px "Plus Jakarta Sans",sans-serif;text-align:left;padding:21px 26px;cursor:pointer}
+.qa button svg{width:20px;height:20px;color:var(--accent);flex:none;transition:transform .5s var(--ease)}
+.qa.open button svg{transform:rotate(45deg)}
+.qa .ans{max-height:0;overflow:hidden;transition:max-height .55s var(--ease)}
+.qa .ans p{padding:0 26px 24px;color:var(--silver);font-size:15px}
+
 /* footer */
-footer{padding:56px 0 44px}
-.foot-grid{display:flex;flex-wrap:wrap;gap:36px;justify-content:space-between}
-.foot-brand{display:flex;gap:14px;align-items:flex-start;max-width:26em}
-.foot-brand img{width:44px;height:44px;border-radius:12px;border:1px solid var(--line2)}
-.foot-brand p{color:var(--faint);font-size:13.5px;margin-top:4px}
-.foot-col h4{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin-bottom:14px}
-.foot-col ul{list-style:none}
-.foot-col li{margin-bottom:9px}
-.foot-col a{color:var(--muted);font-size:14px}
-.foot-col a:hover{color:var(--text)}
-.foot-base{border-top:1px solid var(--line);margin-top:44px;padding-top:20px;display:flex;flex-wrap:wrap;gap:10px 30px;font-family:var(--mono);font-size:12px;color:var(--faint)}
-@media(max-width:900px){
-  .topnav a{display:none}
-  .hero-grid{grid-template-columns:1fr;gap:40px}
-  .hero-logo{max-width:340px}
-  .spec-strip{grid-template-columns:1fr 1fr}
-  .spec{border-bottom:1px solid var(--line)}
-  .release-cols{grid-template-columns:1fr}
-  .release-col+.release-col{border-left:0;border-top:1px solid var(--line)}
-  .feat{grid-template-columns:1fr;gap:16px}
-  .demo-body{grid-template-columns:1fr}
-  .demo-side{border-right:0;border-bottom:1px solid var(--line)}
-  .gallery{grid-template-columns:repeat(2,1fr)}
-  .facts{grid-template-columns:1fr}
+footer{margin-top:120px;border-top:1px solid var(--line);padding:56px 0 44px;position:relative;z-index:2;
+  background:linear-gradient(180deg,transparent,rgba(124,58,237,.07))}
+.foot{display:flex;flex-wrap:wrap;gap:34px;align-items:flex-start}
+.foot .brand{font-size:19px}
+.foot p{color:var(--muted);font-size:14px;max-width:340px;margin-top:14px}
+.foot-links{margin-left:auto;display:flex;gap:52px;flex-wrap:wrap}
+.foot-links h5{font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--faint);margin-bottom:14px}
+.foot-links a{display:block;color:var(--silver);font-size:14.5px;padding:4px 0;transition:.3s}
+.foot-links a:hover{color:var(--accent3);transform:translateX(3px)}
+.foot-base{margin-top:44px;padding-top:22px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;
+  font-family:"JetBrains Mono",monospace;font-size:11.5px;color:var(--faint)}
+
+@media(max-width:980px){
+  .hero-grid{grid-template-columns:1fr;gap:70px}
+  .grid{grid-template-columns:repeat(2,1fr)}
+  .privacy{grid-template-columns:repeat(2,1fr)}
+  .gallery{grid-template-columns:repeat(3,1fr)}
+  .demo{grid-template-columns:1fr}
+  .nav-links{display:none}
 }
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.fade-swap{animation:none}}
+@media(max-width:640px){
+  .hero{padding-top:138px}
+  .grid,.steps,.cl-cols{grid-template-columns:1fr}
+  .privacy{grid-template-columns:1fr}
+  .gallery{grid-template-columns:repeat(2,1fr)}
+  .shot:nth-child(odd),.shot:nth-child(even){transform:none}
+  .spec-strip{grid-template-columns:repeat(2,1fr)}
+  .stage{min-height:500px}
+  .phone{width:196px}.phone.main{width:220px}
+  .dl-panel .btn{margin-left:0}
+  .brand .ver{display:none}
+  section{padding-top:76px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  html{scroll-behavior:auto}
+  .reveal{opacity:1;transform:none}
+}
 </style>
 </head>
 <body>
-
-<header class="topbar">
-  <div class="wrap topbar-in">
-    <a class="brand" href="#top"><img src="logo.png" alt="Shanev Space logo">Shanev Space</a>
-    <span class="ver-chip">v1.0.13</span>
-    <nav class="topnav">
-      <a href="#changelog" data-en="Changelog" data-id="Changelog">Changelog</a>
-      <a href="#features" data-en="Features" data-id="Fitur">Features</a>
-      <a href="#demo" data-en="Demo" data-id="Demo">Demo</a>
-      <a href="#screenshots" data-en="Screenshots" data-id="Screenshot">Screenshots</a>
-      <a href="#faq" data-en="FAQ" data-id="FAQ">FAQ</a>
-      <div class="lang" role="group" aria-label="Language">
-        <button id="lang-en" type="button">EN</button>
-        <button id="lang-id" type="button">ID</button>
-      </div>
-      <a class="btn btn-solid" href="https://github.com/xshanev/shanev-workspace/releases/latest">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span data-en="Download" data-id="Unduh">Download</span>
-      </a>
-    </nav>
+<div class="aurora"></div><div class="stars"></div><div id="progress"></div>
+<nav><div class="nav-in glass">
+  <a class="brand" href="#"><img src="logo.png" alt="Shanev Space logo">Shanev&nbsp;Space<span class="ver">v1.0.14</span></a>
+  <div class="nav-links">
+    <a href="#features" data-en="Features" data-id="Fitur">Features</a>
+    <a href="#demo" data-en="Demo" data-id="Demo">Demo</a>
+    <a href="#screenshots" data-en="Screenshots" data-id="Screenshot">Screenshots</a>
+    <a href="#privacy" data-en="Privacy" data-id="Privasi">Privacy</a>
+    <a href="#faq" data-en="FAQ" data-id="FAQ">FAQ</a>
   </div>
-</header>
+  <div class="lang"><button id="lang-en" class="on">EN</button><button id="lang-id">ID</button></div>
+  <a class="btn btn-primary nav-cta" href="https://github.com/xshanev/shanev-workspace/releases/latest">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+    <span data-en="Download" data-id="Unduh">Download</span></a>
+</div></nav>
 
-<main id="top">
-<div class="hero">
-  <div class="wrap">
-    <div class="hero-grid">
-      <div>
-        <p class="kicker" data-en="Android · Open source · MIT" data-id="Android · Open source · MIT">Android · Open source · MIT</p>
-        <h1 data-en-html="Multiple websites.<br>Multiple accounts.<br><span class=&quot;thin&quot;>One app.</span>" data-id-html="Banyak website.<br>Banyak akun.<br><span class=&quot;thin&quot;>Satu aplikasi.</span>">Multiple websites.<br>Multiple accounts.<br><span class="thin">One app.</span></h1>
-        <p class="lede" data-en-html="Shanev Space keeps <strong>several accounts of the same website signed in at the same time</strong>. Every account gets its own WebView profile, so cookies, LocalStorage, and IndexedDB never mix between accounts. No root, no cloned apps, no signing out to switch." data-id-html="Shanev Space membuat <strong>beberapa akun dari website yang sama tetap login bersamaan</strong>. Setiap akun punya profil WebView sendiri, jadi cookie, LocalStorage, dan IndexedDB tidak pernah tercampur antar akun. Tanpa root, tanpa aplikasi clone, tanpa logout untuk ganti akun.">Shanev Space keeps <strong>several accounts of the same website signed in at the same time</strong>. Every account gets its own WebView profile, so cookies, LocalStorage, and IndexedDB never mix between accounts. No root, no cloned apps, no signing out to switch.</p>
-        <div class="hero-cta">
-          <a class="btn btn-solid" href="https://github.com/xshanev/shanev-workspace/releases/latest">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span data-en="Download APK — v1.0.13" data-id="Unduh APK — v1.0.13">Download APK — v1.0.13</span>
-          </a>
-          <a class="btn btn-ghost" href="https://github.com/xshanev/shanev-workspace">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.17c-3.2.7-3.87-1.37-3.87-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.75 2.69 1.25 3.34.95.1-.74.4-1.25.72-1.53-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 1.28.41.36.78 1.06 0 2.17-.01 1.06-.01 1.93 0 2.19 0 .21.14.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
-            <span data-en="Source code" data-id="Kode sumber">Source code</span>
-          </a>
-        </div>
-        <p class="hero-note" data-en="Free. No account, no ads, no tracking. Updates install from inside the app." data-id="Gratis. Tanpa akun, tanpa iklan, tanpa pelacakan. Update terpasang dari dalam aplikasi.">Free. No account, no ads, no tracking. Updates install from inside the app.</p>
+<header class="hero"><div class="wrap">
+  <div class="hero-grid">
+    <div>
+      <span class="chip"><span class="dot"></span><span data-en="OPEN SOURCE · MIT · V1.0.14" data-id="OPEN SOURCE · MIT · V1.0.14">OPEN SOURCE · MIT · V1.0.14</span></span>
+      <h1><span data-en="Multiple websites." data-id="Banyak website.">Multiple websites.</span><br>
+      <span data-en="Multiple accounts." data-id="Banyak akun.">Multiple accounts.</span><br>
+      <span class="shine-text" data-en="One app." data-id="Satu aplikasi.">One app.</span></h1>
+      <p class="lead" data-en="Shanev Space is a native Android workspace for the websites you live in. Add any site, sign in with as many accounts as you need, and switch between them in one tap — every account keeps its own genuinely isolated session."
+         data-id="Shanev Space adalah workspace Android native untuk website yang kamu pakai setiap hari. Tambahkan situs apa pun, masuk dengan akun sebanyak yang kamu butuhkan, dan berpindah antar akun dalam satu ketukan — setiap akun punya sesi yang benar-benar terisolasi.">Shanev Space is a native Android workspace for the websites you live in. Add any site, sign in with as many accounts as you need, and switch between them in one tap — every account keeps its own genuinely isolated session.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary magnetic" href="https://github.com/xshanev/shanev-workspace/releases/latest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span data-en="Download APK" data-id="Unduh APK">Download APK</span></a>
+        <a class="btn btn-ghost magnetic" href="https://github.com/xshanev/shanev-workspace">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.15c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.75 2.69 1.25 3.34.95.1-.74.4-1.25.72-1.53-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 1.28.41.36.78 1.06 0 2.15v3.19c0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          <span data-en="View source" data-id="Lihat source">View source</span></a>
       </div>
-      <figure class="hero-logo">
-        <img src="logo.png" alt="Shanev Space logo — purple bat forming an S with a ringed planet">
-        <figcaption><span>SHANEV SPACE</span><span>id.web.shanev.space</span></figcaption>
-      </figure>
+      <div class="spec-strip">
+        <div class="spec"><b><span class="count" data-to="3.6" data-dec="1">0</span> MB</b><span data-en="APK size" data-id="Ukuran APK">APK size</span></div>
+        <div class="spec"><b>Android <span class="count" data-to="8">0</span>+</b><span>API 26+</span></div>
+        <div class="spec"><b><span class="count" data-to="100">0</span>%</b><span data-en="On-device" data-id="Di perangkat">On-device</span></div>
+        <div class="spec"><b>MIT</b><span data-en="License" data-id="Lisensi">License</span></div>
+      </div>
     </div>
-    <div class="spec-strip">
-      <div class="spec"><b>3.6 MB</b><span data-en="APK size" data-id="Ukuran APK">APK size</span></div>
-      <div class="spec"><b>Android 8.0+</b><span data-en="API 26 and up" data-id="API 26 ke atas">API 26 and up</span></div>
-      <div class="spec"><b>WebView 113+</b><span data-en="For session isolation" data-id="Untuk isolasi sesi">For session isolation</span></div>
-      <div class="spec"><b>MIT</b><span data-en="Open-source license" data-id="Lisensi open source">Open-source license</span></div>
-    </div>
-  </div>
-</div>
-
-<div class="notice">
-  <div class="wrap notice-in">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 11.5 11 13.5 15 9.5"/></svg>
-    <p>
-      <span class="tag" data-en="Official source only" data-id="Hanya sumber resmi">Official source only</span>
-      <span data-en-html="Shanev Space is distributed only through <strong>shanevspace.pages.dev</strong> and the <strong>GitHub Releases</strong> of xshanev/shanev-workspace. It is <strong>not on the Google Play Store</strong> and not uploaded to any third-party APK site. If you found it somewhere else, it is not from us — download the APK from GitHub Releases instead." data-id-html="Shanev Space hanya didistribusikan melalui <strong>shanevspace.pages.dev</strong> dan <strong>GitHub Releases</strong> xshanev/shanev-workspace. Aplikasi ini <strong>tidak ada di Google Play Store</strong> dan tidak diunggah ke situs APK pihak ketiga mana pun. Kalau kamu menemukannya di tempat lain, itu bukan dari kami — unduh APK-nya dari GitHub Releases saja.">Shanev Space is distributed only through <strong>shanevspace.pages.dev</strong> and the <strong>GitHub Releases</strong> of xshanev/shanev-workspace. It is <strong>not on the Google Play Store</strong> and not uploaded to any third-party APK site. If you found it somewhere else, it is not from us — download the APK from GitHub Releases instead.</span>
-    </p>
-  </div>
-</div>
-
-<section id="changelog">
-  <div class="wrap">
-    <div class="sec-head"><span class="sec-num">00</span><span class="sec-label" data-en="Release notes" data-id="Catatan rilis">Release notes</span></div>
-    <h2 data-en="What changed in v1.0.13" data-id="Yang berubah di v1.0.13">What changed in v1.0.13</h2>
-    <p class="sec-intro" data-en="Every release is built and signed by GitHub Actions from the public source. The changelog below is the real one, including what still does not work." data-id="Setiap rilis dibangun dan ditandatangani GitHub Actions dari kode sumber publik. Changelog di bawah ini yang sebenarnya, termasuk hal yang masih belum bisa.">Every release is built and signed by GitHub Actions from the public source. The changelog below is the real one, including what still does not work.</p>
-    <div class="release">
-      <div class="release-head">
-        <span class="v">Shanev Space v1.0.13</span>
-        <span class="meta"><b>APK</b> 3.6 MB</span>
-        <span class="meta"><b>Android</b> 8.0+ (API 26)</span>
-        <span class="meta"><b data-en="Package" data-id="Paket">Package</b> id.web.shanev.space</span>
-        <span class="meta"><b data-en="License" data-id="Lisensi">License</b> MIT</span>
-      </div>
-      <div class="release-cols">
-        <div class="release-col">
-          <h3 data-en="New and fixed" data-id="Baru dan diperbaiki">New and fixed</h3>
-          <ul>
-            <li data-en-html="<strong>Guided tour on first launch</strong> — six steps, skippable, replayable any time from Settings." data-id-html="<strong>Tutorial saat pertama dibuka</strong> — enam langkah, bisa di-skip, bisa diputar ulang kapan saja dari Settings."><strong>Guided tour on first launch</strong> — six steps, skippable, replayable any time from Settings.</li>
-            <li data-en-html="<strong>Fixed force close when turning on notifications.</strong> The permission request now opens the system prompt, or Android's notification settings if it was permanently denied." data-id-html="<strong>Force close saat menyalakan notifikasi diperbaiki.</strong> Permintaan izin sekarang membuka prompt sistem, atau pengaturan notifikasi Android kalau pernah ditolak permanen."><strong>Fixed force close when turning on notifications.</strong> The permission request now opens the system prompt, or Android's notification settings if it was permanently denied.</li>
-            <li data-en-html="<strong>Home reminder banner</strong> while notification permission is off, with a one-tap enable button." data-id-html="<strong>Banner pengingat di Home</strong> selama izin notifikasi mati, dengan tombol aktifkan sekali tap."><strong>Home reminder banner</strong> while notification permission is off, with a one-tap enable button.</li>
-            <li data-en-html="<strong>Update dialog on launch</strong> — Update, Later, or Don't show this version again. Checked against GitHub Releases, no account needed." data-id-html="<strong>Dialog update saat aplikasi dibuka</strong> — Update, Later, atau Don't show this version again. Dicek ke GitHub Releases, tanpa perlu akun."><strong>Update dialog on launch</strong> — Update, Later, or Don't show this version again. Checked against GitHub Releases, no account needed.</li>
-            <li data-en-html="<strong>Edit URL</strong> in the viewer More menu, prefilled with the current address." data-id-html="<strong>Edit URL</strong> di menu More viewer, sudah terisi alamat saat ini."><strong>Edit URL</strong> in the viewer More menu, prefilled with the current address.</li>
-            <li data-en-html="<strong>Developer credit card</strong> in Settings → Open-source licenses, with GitHub and WhatsApp channel links." data-id-html="<strong>Card credit developer</strong> di Settings → Open-source licenses, dengan link GitHub dan channel WhatsApp."><strong>Developer credit card</strong> in Settings → Open-source licenses, with GitHub and WhatsApp channel links.</li>
-          </ul>
-        </div>
-        <div class="release-col limits">
-          <h3 data-en="Known limitations" data-id="Batasan yang diketahui">Known limitations</h3>
-          <ul>
-            <li data-en-html="<strong>No push when the app is closed.</strong> Android WebView has no service-worker push, so notifications arrive while a page is open, or via badge polling." data-id-html="<strong>Tidak ada push saat aplikasi tertutup.</strong> WebView Android tidak punya service-worker push, jadi notifikasi masuk saat halaman terbuka, atau lewat badge polling."><strong>No push when the app is closed.</strong> Android WebView has no service-worker push, so notifications arrive while a page is open, or via badge polling.</li>
-            <li data-en-html="<strong>Badge polling is not real-time.</strong> WorkManager minimum interval is 15 minutes (15/30/60/180 selectable)." data-id-html="<strong>Badge polling tidak real-time.</strong> Interval minimum WorkManager 15 menit (bisa pilih 15/30/60/180)."><strong>Badge polling is not real-time.</strong> WorkManager minimum interval is 15 minutes (15/30/60/180 selectable).</li>
-            <li data-en-html="<strong>Backup cannot export LocalStorage or IndexedDB</strong> — WebView does not expose them. Cookies are exported; some sites may still ask you to sign in once after import." data-id-html="<strong>Backup tidak bisa mengekspor LocalStorage atau IndexedDB</strong> — WebView tidak mengeksposnya. Cookie ikut tereksport; beberapa situs mungkin tetap minta login sekali setelah import."><strong>Backup cannot export LocalStorage or IndexedDB</strong> — WebView does not expose them. Cookies are exported; some sites may still ask you to sign in once after import.</li>
-            <li data-en-html="<strong>Chrome extensions cannot run</strong> in Android WebView. DevTools and Eruda are built in instead." data-id-html="<strong>Ekstensi Chrome tidak bisa jalan</strong> di WebView Android. Sebagai gantinya DevTools dan Eruda sudah bawaan."><strong>Chrome extensions cannot run</strong> in Android WebView. DevTools and Eruda are built in instead.</li>
-          </ul>
+    <div class="stage" id="stage">
+      <div class="orbit-ring"></div>
+      <div class="orb a"></div><div class="orb b"></div><div class="orb c"></div>
+      <div class="trio" id="trio">
+        <div class="phone left"><img src="screenshots/websites.jpg" alt="Websites screen"></div>
+        <div class="phone right"><img src="screenshots/settings.jpg" alt="Settings screen"></div>
+        <div class="phone main"><img src="screenshots/home.jpg" alt="Shanev Space home screen"></div>
+        <div class="logo-card glass"><img src="logo.png" alt="">
+          <div><b>Shanev Space</b><span>id.web.shanev.space</span></div>
         </div>
       </div>
-      <div class="release-foot">
-        <span><b data-en="Download" data-id="Unduh">Download</b> github.com/xshanev/shanev-workspace/releases</span>
-        <span><b data-en="Built by" data-id="Dibangun oleh">Built by</b> GitHub Actions</span>
-        <span><b data-en="Signed release APK" data-id="APK rilis bertanda tangan">Signed release APK</b></span>
-      </div>
     </div>
   </div>
-</section>
+  <div class="marquee"><div class="mq-track" id="mq"></div></div>
+</div></header>
 
-<section id="features">
-  <div class="wrap">
-    <div class="sec-head"><span class="sec-num">01–06</span><span class="sec-label" data-en="How it works" data-id="Cara kerjanya">How it works</span></div>
-    <h2 data-en="Built on WebView profiles, not tricks" data-id="Dibangun di atas profil WebView, bukan trik">Built on WebView profiles, not tricks</h2>
-    <p class="sec-intro" data-en-html="Most multi-account apps clear cookies and log you out. Shanev Space uses the <strong>AndroidX WebKit Multi-Profile API</strong> — the same mechanism Chromium provides for separate browser profiles — so each account's storage is genuinely separate on disk." data-id-html="Kebanyakan aplikasi multi-akun menghapus cookie dan membuatmu logout. Shanev Space memakai <strong>AndroidX WebKit Multi-Profile API</strong> — mekanisme yang sama yang disediakan Chromium untuk profil browser terpisah — jadi penyimpanan tiap akun benar-benar terpisah di disk.">Most multi-account apps clear cookies and log you out. Shanev Space uses the <strong>AndroidX WebKit Multi-Profile API</strong> — the same mechanism Chromium provides for separate browser profiles — so each account's storage is genuinely separate on disk.</p>
-
-    <div class="feat">
-      <div class="feat-num"><b>01</b> / <span data-en="ISOLATION" data-id="ISOLASI">ISOLATION</span></div>
+<section id="release"><div class="wrap">
+  <div class="notice glass reveal">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+    <p data-en-html="<b>Official source only.</b> Shanev Space is distributed only through shanevspace.pages.dev and the GitHub Releases of xshanev/shanev-workspace. It is not on the Play Store or any third-party APK site — copies found elsewhere are not from us."
+       data-id-html="<b>Hanya dari sumber resmi.</b> Shanev Space hanya didistribusikan lewat shanevspace.pages.dev dan GitHub Releases xshanev/shanev-workspace. Tidak ada di Play Store atau situs APK pihak ketiga — salinan di tempat lain bukan dari kami."><b>Official source only.</b> Shanev Space is distributed only through shanevspace.pages.dev and the GitHub Releases of xshanev/shanev-workspace. It is not on the Play Store or any third-party APK site — copies found elsewhere are not from us.</p>
+  </div>
+  <div class="changelog glass reveal d1">
+    <div class="cl-top">
+      <span class="chip"><span class="dot"></span>00 / RELEASE NOTES</span>
+      <h3>Shanev Space v1.0.14</h3>
+      <div class="cl-meta"><span>APK 3.6 MB</span><span>Android 8.0+</span><span>id.web.shanev.space</span><span>MIT</span></div>
+    </div>
+    <div class="cl-cols">
       <div>
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span data-en="One profile per account" data-id="Satu profil per akun">One profile per account</span></h3>
-        <p data-en-html="Add a website, add accounts, sign in normally in the page. Each account is bound to a <strong>uniquely named WebView profile that is never reused</strong> for another account. Switching never clears global cookies. Deleting an account deletes its profile and session with it." data-id-html="Tambahkan website, tambahkan akun, login seperti biasa di halamannya. Setiap akun terikat ke <strong>profil WebView bernama unik yang tidak pernah dipakai ulang</strong> untuk akun lain. Ganti akun tidak pernah menghapus cookie global. Menghapus akun ikut menghapus profil dan sesinya.">Add a website, add accounts, sign in normally in the page. Each account is bound to a <strong>uniquely named WebView profile that is never reused</strong> for another account. Switching never clears global cookies. Deleting an account deletes its profile and session with it.</p>
-      </div>
-      <ul class="spec-list">
-        <li><span class="k" data-en="Mechanism" data-id="Mekanisme">Mechanism</span><span class="v">AndroidX WebKit Multi-Profile</span></li>
-        <li><span class="k" data-en="Separated" data-id="Terpisah">Separated</span><span class="v">Cookies · LocalStorage · IndexedDB · cache</span></li>
-        <li><span class="k" data-en="Requires" data-id="Butuh">Requires</span><span class="v">WebView 113+</span></li>
-        <li><span class="k" data-en="Passwords" data-id="Password">Passwords</span><span class="v" data-en="Never requested or stored" data-id="Tidak pernah diminta/disimpan">Never requested or stored</span></li>
-      </ul>
-    </div>
-
-    <div class="feat">
-      <div class="feat-num"><b>02</b> / <span data-en="NOTIFICATIONS" data-id="NOTIFIKASI">NOTIFICATIONS</span></div>
-      <div>
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span data-en="One notification center" data-id="Satu pusat notifikasi">One notification center</span></h3>
-        <p data-en-html="Two honest mechanisms: an <strong>in-page Notification API bridge</strong> that forwards site notifications while the page is open, and optional <strong>badge polling</strong> per account that notices when a site's unread count grows. History is grouped by website and account; tapping opens the exact account and page." data-id-html="Dua mekanisme yang jujur: <strong>bridge Notification API di dalam halaman</strong> yang meneruskan notifikasi situs saat halaman terbuka, dan <strong>badge polling</strong> opsional per akun yang mendeteksi saat jumlah belum terbaca bertambah. Riwayat dikelompokkan per website dan akun; tap membuka akun dan halaman yang tepat.">Two honest mechanisms: an <strong>in-page Notification API bridge</strong> that forwards site notifications while the page is open, and optional <strong>badge polling</strong> per account that notices when a site's unread count grows. History is grouped by website and account; tapping opens the exact account and page.</p>
-      </div>
-      <ul class="spec-list">
-        <li><span class="k" data-en="While open" data-id="Saat terbuka">While open</span><span class="v">Notification API bridge</span></li>
-        <li><span class="k" data-en="While closed" data-id="Saat tertutup">While closed</span><span class="v" data-en="Badge polling, 15 min minimum" data-id="Badge polling, minimum 15 menit">Badge polling, 15 min minimum</span></li>
-        <li><span class="k" data-en="Controls" data-id="Kontrol">Controls</span><span class="v" data-en="Global · per website · per account" data-id="Global · per website · per akun">Global · per website · per account</span></li>
-        <li><span class="k" data-en="History" data-id="Riwayat">History</span><span class="v" data-en="Stored locally, capped at 500" data-id="Disimpan lokal, maks 500">Stored locally, capped at 500</span></li>
-      </ul>
-    </div>
-
-    <div class="feat">
-      <div class="feat-num"><b>03</b> / <span data-en="VIEWER" data-id="VIEWER">VIEWER</span></div>
-      <div>
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg><span data-en="Link preview, not tab chaos" data-id="Link preview, bukan tab berantakan">Link preview, not tab chaos</span></h3>
-        <p data-en-html="Cross-site links open in a <strong>preview panel inside the same account session</strong> — expand to full page, copy, share, or close and stay where you were. A separate Browser tab covers ordinary browsing with its own profile, history, and address bar." data-id-html="Link lintas situs terbuka di <strong>panel preview dalam sesi akun yang sama</strong> — perbesar ke halaman penuh, salin, bagikan, atau tutup dan tetap di tempatmu. Tab Browser terpisah untuk browsing biasa dengan profil, riwayat, dan address bar sendiri.">Cross-site links open in a <strong>preview panel inside the same account session</strong> — expand to full page, copy, share, or close and stay where you were. A separate Browser tab covers ordinary browsing with its own profile, history, and address bar.</p>
-      </div>
-      <ul class="spec-list">
-        <li><span class="k" data-en="Preview" data-id="Preview">Preview</span><span class="v" data-en="Same account session" data-id="Sesi akun yang sama">Same account session</span></li>
-        <li><span class="k" data-en="Uploads" data-id="Upload">Uploads</span><span class="v" data-en="System file picker, multi-select" data-id="File picker sistem, multi-select">System file picker, multi-select</span></li>
-        <li><span class="k" data-en="Downloads" data-id="Download">Downloads</span><span class="v" data-en="DownloadManager, with session cookies" data-id="DownloadManager, dengan cookie sesi">DownloadManager, with session cookies</span></li>
-        <li><span class="k" data-en="SSL errors" data-id="Error SSL">SSL errors</span><span class="v" data-en="Always blocked, never bypassed" data-id="Selalu diblokir, tidak pernah dilewati">Always blocked, never bypassed</span></li>
-      </ul>
-    </div>
-
-    <div class="feat">
-      <div class="feat-num"><b>04</b> / <span data-en="DISPLAY" data-id="TAMPILAN">DISPLAY</span></div>
-      <div>
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span data-en="Fullscreen and picture-in-picture" data-id="Fullscreen dan picture-in-picture">Fullscreen and picture-in-picture</span></h3>
-        <p data-en-html="Fullscreen hides all Shanev UI and leaves only the website, with a <strong>soft-black edge pill</strong> that tucks against the screen edge — tap to reveal controls, drag to move it, double-tap to exit. PiP keeps the page floating with only web content visible, and can trigger automatically when you leave the app." data-id-html="Fullscreen menyembunyikan semua UI Shanev dan menyisakan website saja, dengan <strong>pill hitam lembut di tepi layar</strong> — tap untuk memunculkan kontrol, seret untuk memindahkannya, double-tap untuk keluar. PiP membuat halaman melayang dengan hanya konten web yang terlihat, dan bisa aktif otomatis saat kamu keluar aplikasi.">Fullscreen hides all Shanev UI and leaves only the website, with a <strong>soft-black edge pill</strong> that tucks against the screen edge — tap to reveal controls, drag to move it, double-tap to exit. PiP keeps the page floating with only web content visible, and can trigger automatically when you leave the app.</p>
-      </div>
-      <ul class="spec-list">
-        <li><span class="k" data-en="Fullscreen" data-id="Fullscreen">Fullscreen</span><span class="v" data-en="Web content only, status bar stays" data-id="Konten web saja, status bar tetap">Web content only, status bar stays</span></li>
-        <li><span class="k" data-en="Edge pill" data-id="Pill tepi">Edge pill</span><span class="v" data-en="Tap · drag · double-tap exit" data-id="Tap · seret · double-tap keluar">Tap · drag · double-tap exit</span></li>
-        <li><span class="k">PiP</span><span class="v" data-en="Manual or auto on leave" data-id="Manual atau otomatis saat keluar">Manual or auto on leave</span></li>
-        <li><span class="k" data-en="Page scale" data-id="Skala halaman">Page scale</span><span class="v" data-en="Adapts to the PiP window" data-id="Menyesuaikan jendela PiP">Adapts to the PiP window</span></li>
-      </ul>
-    </div>
-
-    <div class="feat">
-      <div class="feat-num"><b>05</b> / DEVTOOLS</div>
-      <div>
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span data-en="Desktop-grade debugging on the phone" data-id="Debugging sekelas desktop di HP">Desktop-grade debugging on the phone</span></h3>
-        <p data-en-html="Built-in DevTools with <strong>preserved console and network logs</strong> across page changes, per-request detail, <strong>Copy as cURL / fetch</strong>, Copy all as cURL, and <strong>HAR export</strong> to Downloads. Eruda overlay is bundled and re-injected on every navigation, including SPA route changes." data-id-html="DevTools bawaan dengan <strong>log console dan network yang dipertahankan</strong> antar pergantian halaman, detail per request, <strong>Copy as cURL / fetch</strong>, Copy all as cURL, dan <strong>ekspor HAR</strong> ke Downloads. Overlay Eruda sudah termasuk dan di-inject ulang setiap navigasi, termasuk pergantian route SPA.">Built-in DevTools with <strong>preserved console and network logs</strong> across page changes, per-request detail, <strong>Copy as cURL / fetch</strong>, Copy all as cURL, and <strong>HAR export</strong> to Downloads. Eruda overlay is bundled and re-injected on every navigation, including SPA route changes.</p>
-      </div>
-      <ul class="spec-list">
-        <li><span class="k" data-en="Tabs" data-id="Tab">Tabs</span><span class="v">Console · Network · Source · Info</span></li>
-        <li><span class="k" data-en="Export" data-id="Ekspor">Export</span><span class="v">cURL · fetch · HAR 1.2 · .log · .html</span></li>
-        <li><span class="k" data-en="Log cap" data-id="Batas log">Log cap</span><span class="v" data-en="500 entries per session" data-id="500 entri per sesi">500 entries per session</span></li>
-        <li><span class="k">Eruda</span><span class="v" data-en="Bundled, survives navigation" data-id="Termasuk, tahan navigasi">Bundled, survives navigation</span></li>
-      </ul>
-    </div>
-
-    <div class="feat">
-      <div class="feat-num"><b>06</b> / <span data-en="YOUR DATA" data-id="DATA KAMU">YOUR DATA</span></div>
-      <div>
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span data-en="Backup, app lock, in-app updates" data-id="Backup, kunci aplikasi, update dalam aplikasi">Backup, app lock, in-app updates</span></h3>
-        <p data-en-html="Export a <strong>single backup file</strong> with your websites, accounts, bookmarks, and session cookies; import it on a new phone instead of setting everything up again. Optional <strong>PIN + biometric app lock</strong>, and updates that download and install from inside the app." data-id-html="Ekspor <strong>satu file backup</strong> berisi website, akun, bookmark, dan cookie sesimu; import di HP baru tanpa setup ulang. <strong>Kunci aplikasi PIN + biometrik</strong> opsional, dan update yang terunduh dan terpasang dari dalam aplikasi.">Export a <strong>single backup file</strong> with your websites, accounts, bookmarks, and session cookies; import it on a new phone instead of setting everything up again. Optional <strong>PIN + biometric app lock</strong>, and updates that download and install from inside the app.</p>
-      </div>
-      <ul class="spec-list">
-        <li><span class="k" data-en="Backup" data-id="Backup">Backup</span><span class="v" data-en="One JSON file, you choose where" data-id="Satu file JSON, kamu pilih lokasinya">One JSON file, you choose where</span></li>
-        <li><span class="k" data-en="App lock" data-id="Kunci aplikasi">App lock</span><span class="v" data-en="PIN (Keystore-encrypted) + biometric" data-id="PIN (terenkripsi Keystore) + biometrik">PIN (Keystore-encrypted) + biometric</span></li>
-        <li><span class="k" data-en="Updates" data-id="Update">Updates</span><span class="v" data-en="From GitHub Releases, in-app" data-id="Dari GitHub Releases, dalam aplikasi">From GitHub Releases, in-app</span></li>
-        <li><span class="k" data-en="Server" data-id="Server">Server</span><span class="v" data-en="None. Everything stays on-device" data-id="Tidak ada. Semua di perangkat">None. Everything stays on-device</span></li>
-      </ul>
-    </div>
-  </div>
-</section>
-
-<section id="demo">
-  <div class="wrap">
-    <div class="sec-head"><span class="sec-num">07</span><span class="sec-label" data-en="Interactive demo" data-id="Demo interaktif">Interactive demo</span></div>
-    <h2 data-en="Try the account switcher" data-id="Coba pengalih akunnya">Try the account switcher</h2>
-    <p class="sec-intro" data-en="Three accounts of the same website, signed in at once. Click an account — notice the profile, cookies, and storage change with it. In the app this switch is instant and nothing is logged out." data-id="Tiga akun dari website yang sama, login bersamaan. Klik satu akun — perhatikan profil, cookie, dan penyimpanannya ikut berubah. Di aplikasi, perpindahan ini instan dan tidak ada yang ter-logout.">Three accounts of the same website, signed in at once. Click an account — notice the profile, cookies, and storage change with it. In the app this switch is instant and nothing is logged out.</p>
-    <div class="demo">
-      <div class="demo-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span data-en="shanev-space — account switcher (simulation)" data-id="shanev-space — pengalih akun (simulasi)">shanev-space — account switcher (simulation)</span></div>
-      <div class="demo-body">
-        <div class="demo-side">
-          <h4 data-en="chat.example — accounts" data-id="chat.example — akun">chat.example — accounts</h4>
-          <div id="demo-accounts"></div>
-        </div>
-        <div class="demo-main" id="demo-main"></div>
-      </div>
-      <p class="demo-note" data-en="Simulation with sample data. Real sessions live in each account's WebView profile on your phone and are never uploaded anywhere." data-id="Simulasi dengan data contoh. Sesi asli tersimpan di profil WebView tiap akun di HP kamu dan tidak pernah diunggah ke mana pun.">Simulation with sample data. Real sessions live in each account's WebView profile on your phone and are never uploaded anywhere.</p>
-    </div>
-  </div>
-</section>
-
-<section id="screenshots">
-  <div class="wrap">
-    <div class="sec-head"><span class="sec-num">08</span><span class="sec-label" data-en="Screenshots" data-id="Screenshot">Screenshots</span></div>
-    <h2 data-en="The actual app" data-id="Aplikasinya langsung">The actual app</h2>
-    <p class="sec-intro" data-en="Taken on a real phone. Account names replaced with neutral examples; the interface is unedited." data-id="Diambil di HP asli. Nama akun diganti contoh netral; antarmukanya tidak diedit.">Taken on a real phone. Account names replaced with neutral examples; the interface is unedited.</p>
-    <div class="gallery">
-      <figure class="shot"><img src="screenshots/home.jpg" alt="Shanev Space home dashboard" loading="lazy"><figcaption><span class="cap-num">01</span><span class="cap-name">Home</span><span class="cap-desc" data-en="Totals, recently accessed accounts, shortcuts." data-id="Total, akun terakhir diakses, pintasan.">Totals, recently accessed accounts, shortcuts.</span></figcaption></figure>
-      <figure class="shot"><img src="screenshots/websites.jpg" alt="Websites list" loading="lazy"><figcaption><span class="cap-num">02</span><span class="cap-name">Websites</span><span class="cap-desc" data-en="Every site is a workspace with its own accounts." data-id="Setiap situs adalah workspace dengan akunnya sendiri.">Every site is a workspace with its own accounts.</span></figcaption></figure>
-      <figure class="shot"><img src="screenshots/add-website.jpg" alt="Add website sheet" loading="lazy"><figcaption><span class="cap-num">03</span><span class="cap-name" data-en="Add website" data-id="Tambah website">Add website</span><span class="cap-desc" data-en="Name, URL, automatic favicon." data-id="Nama, URL, favicon otomatis.">Name, URL, automatic favicon.</span></figcaption></figure>
-      <figure class="shot"><img src="screenshots/settings.jpg" alt="Settings screen" loading="lazy"><figcaption><span class="cap-num">04</span><span class="cap-name">Settings</span><span class="cap-desc" data-en="Theme, accent, browser, notifications, backup." data-id="Tema, aksen, browser, notifikasi, backup.">Theme, accent, browser, notifications, backup.</span></figcaption></figure>
-      <figure class="shot"><img src="screenshots/lock.jpg" alt="App lock screen" loading="lazy"><figcaption><span class="cap-num">05</span><span class="cap-name" data-en="App lock" data-id="Kunci aplikasi">App lock</span><span class="cap-desc" data-en="PIN pad with biometric unlock." data-id="Pad PIN dengan buka kunci biometrik.">PIN pad with biometric unlock.</span></figcaption></figure>
-    </div>
-  </div>
-</section>
-
-<section id="privacy">
-  <div class="wrap">
-    <div class="sec-head"><span class="sec-num">09</span><span class="sec-label" data-en="Privacy" data-id="Privasi">Privacy</span></div>
-    <h2 data-en="No server to trust" data-id="Tidak ada server yang perlu dipercaya">No server to trust</h2>
-    <p class="sec-intro" data-en="Shanev Space has no backend, no analytics, and no account system. These are verifiable in the public source, not marketing lines." data-id="Shanev Space tidak punya backend, tidak ada analitik, dan tidak ada sistem akun. Ini bisa diverifikasi di kode sumber publik, bukan kalimat pemasaran.">Shanev Space has no backend, no analytics, and no account system. These are verifiable in the public source, not marketing lines.</p>
-    <div class="facts">
-      <div class="fact">
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg><span data-en="Sessions stay on the phone" data-id="Sesi tetap di HP">Sessions stay on the phone</span></h3>
-        <p data-en="Cookies and site storage live in app-private WebView profiles. Nothing is uploaded, synced, or backed up to a cloud — the backup file exists only where you save it." data-id="Cookie dan penyimpanan situs berada di profil WebView privat aplikasi. Tidak ada yang diunggah, disinkronkan, atau dibackup ke cloud — file backup hanya ada di tempat kamu menyimpannya.">Cookies and site storage live in app-private WebView profiles. Nothing is uploaded, synced, or backed up to a cloud — the backup file exists only where you save it.</p>
-      </div>
-      <div class="fact">
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg><span data-en="Passwords are never touched" data-id="Password tidak pernah disentuh">Passwords are never touched</span></h3>
-        <p data-en="You sign in on the website itself. The app never asks for, reads, or stores your website passwords, and cookies are never written to logs." data-id="Kamu login di websitenya langsung. Aplikasi tidak pernah meminta, membaca, atau menyimpan password websitemu, dan cookie tidak pernah ditulis ke log.">You sign in on the website itself. The app never asks for, reads, or stores your website passwords, and cookies are never written to logs.</p>
-      </div>
-      <div class="fact">
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><line x1="3" y1="3" x2="21" y2="21"/></svg><span data-en="No tracking, no ads" data-id="Tanpa pelacakan, tanpa iklan">No tracking, no ads</span></h3>
-        <p data-en="No analytics SDKs, no ad networks, no telemetry. The only network calls are the websites you open, favicon fetching from the site itself, and the update check to GitHub." data-id="Tanpa SDK analitik, tanpa jaringan iklan, tanpa telemetri. Satu-satunya panggilan jaringan adalah website yang kamu buka, pengambilan favicon dari situsnya langsung, dan cek update ke GitHub.">No analytics SDKs, no ad networks, no telemetry. The only network calls are the websites you open, favicon fetching from the site itself, and the update check to GitHub.</p>
-      </div>
-      <div class="fact">
-        <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span data-en="Open source, MIT" data-id="Open source, MIT">Open source, MIT</span></h3>
-        <p data-en-html="Full Kotlin source, build workflow, and release history are public. Read the code, build it yourself, or verify that the APK matches the source. <a href=&quot;https://github.com/xshanev/shanev-workspace&quot;>github.com/xshanev/shanev-workspace</a>" data-id-html="Kode sumber Kotlin lengkap, workflow build, dan riwayat rilis semuanya publik. Baca kodenya, build sendiri, atau verifikasi APK-nya cocok dengan sumber. <a href=&quot;https://github.com/xshanev/shanev-workspace&quot;>github.com/xshanev/shanev-workspace</a>">Full Kotlin source, build workflow, and release history are public. Read the code, build it yourself, or verify that the APK matches the source. <a href="https://github.com/xshanev/shanev-workspace">github.com/xshanev/shanev-workspace</a></p>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section id="install">
-  <div class="wrap">
-    <div class="sec-head"><span class="sec-num">10</span><span class="sec-label" data-en="Install" data-id="Instalasi">Install</span></div>
-    <h2 data-en="Three steps, about a minute" data-id="Tiga langkah, sekitar semenit">Three steps, about a minute</h2>
-    <ol class="steps">
-      <li>
-        <strong data-en="Download the APK" data-id="Unduh APK-nya">Download the APK</strong>
-        <span data-en-html="Get <code>shanev-space-v1.0.13.apk</code> (3.6 MB) from GitHub Releases — the only official source, along with this page." data-id-html="Ambil <code>shanev-space-v1.0.13.apk</code> (3,6 MB) dari GitHub Releases — satu-satunya sumber resmi, bersama halaman ini.">Get <code>shanev-space-v1.0.13.apk</code> (3.6 MB) from GitHub Releases — the only official source, along with this page.</span>
-      </li>
-      <li>
-        <strong data-en="Allow the install" data-id="Izinkan instalasinya">Allow the install</strong>
-        <span data-en="Android will ask whether your browser or file manager may install apps. Allow it once for Shanev Space; no root or special permissions needed." data-id="Android akan bertanya apakah browser atau file manager boleh menginstal aplikasi. Izinkan sekali untuk Shanev Space; tanpa root atau izin khusus.">Android will ask whether your browser or file manager may install apps. Allow it once for Shanev Space; no root or special permissions needed.</span>
-      </li>
-      <li>
-        <strong data-en="Add a website and sign in" data-id="Tambahkan website dan login">Add a website and sign in</strong>
-        <span data-en="The guided tour walks you through it. Add the same website again for a second account — it starts with a clean, separate session." data-id="Tutorial akan memandumu. Tambahkan website yang sama lagi untuk akun kedua — dimulai dengan sesi bersih yang terpisah.">The guided tour walks you through it. Add the same website again for a second account — it starts with a clean, separate session.</span>
-      </li>
-    </ol>
-    <p style="margin-top:34px"><a class="btn btn-solid" href="https://github.com/xshanev/shanev-workspace/releases/latest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span data-en="Download Shanev Space v1.0.13" data-id="Unduh Shanev Space v1.0.13">Download Shanev Space v1.0.13</span></a></p>
-  </div>
-</section>
-
-<section id="faq">
-  <div class="wrap">
-    <div class="sec-head"><span class="sec-num">11</span><span class="sec-label">FAQ</span></div>
-    <h2 data-en="Questions, answered plainly" data-id="Pertanyaan, dijawab apa adanya">Questions, answered plainly</h2>
-    <div class="faq">
-      <details>
-        <summary><span data-en="Is Shanev Space a browser?" data-id="Apakah Shanev Space itu browser?">Is Shanev Space a browser?</span><span class="plus">+</span></summary>
-        <p class="a" data-en="Not primarily. It is a workspace for websites you use with multiple accounts — each account stays signed in inside its own profile. There is a Browser tab for ordinary browsing, but the point of the app is account isolation, not tabs." data-id="Bukan utamanya. Ini workspace untuk website yang kamu pakai dengan banyak akun — setiap akun tetap login di profilnya sendiri. Ada tab Browser untuk browsing biasa, tapi inti aplikasinya adalah isolasi akun, bukan tab.">Not primarily. It is a workspace for websites you use with multiple accounts — each account stays signed in inside its own profile. There is a Browser tab for ordinary browsing, but the point of the app is account isolation, not tabs.</p>
-      </details>
-      <details>
-        <summary><span data-en="Does it store my passwords?" data-id="Apakah password saya disimpan?">Does it store my passwords?</span><span class="plus">+</span></summary>
-        <p class="a" data-en="No. You type your password into the website itself, exactly like in a browser. Shanev Space never requests, reads, or stores website passwords. What it keeps is the resulting session — cookies and site storage — inside that account's private profile." data-id="Tidak. Kamu mengetik password di websitenya langsung, persis seperti di browser. Shanev Space tidak pernah meminta, membaca, atau menyimpan password website. Yang disimpan adalah sesi hasilnya — cookie dan penyimpanan situs — di dalam profil privat akun tersebut.">No. You type your password into the website itself, exactly like in a browser. Shanev Space never requests, reads, or stores website passwords. What it keeps is the resulting session — cookies and site storage — inside that account's private profile.</p>
-      </details>
-      <details>
-        <summary><span data-en="Why don't notifications arrive when the app is closed?" data-id="Kenapa notifikasi tidak masuk saat aplikasi tertutup?">Why don't notifications arrive when the app is closed?</span><span class="plus">+</span></summary>
-        <p class="a" data-en="Android WebView does not support service-worker push, and Shanev Space has no server to relay messages through. While a page is open, site notifications are forwarded immediately. For closed-app awareness, optional badge polling checks unread counts at most every 15 minutes — useful, but not real-time, and the app says so." data-id="WebView Android tidak mendukung service-worker push, dan Shanev Space tidak punya server untuk meneruskan pesan. Saat halaman terbuka, notifikasi situs diteruskan seketika. Untuk kesadaran saat aplikasi tertutup, badge polling opsional memeriksa jumlah belum terbaca paling cepat tiap 15 menit — berguna, tapi tidak real-time, dan aplikasinya mengatakannya apa adanya.">Android WebView does not support service-worker push, and Shanev Space has no server to relay messages through. While a page is open, site notifications are forwarded immediately. For closed-app awareness, optional badge polling checks unread counts at most every 15 minutes — useful, but not real-time, and the app says so.</p>
-      </details>
-      <details>
-        <summary><span data-en="Which Android version do I need?" data-id="Butuh Android versi berapa?">Which Android version do I need?</span><span class="plus">+</span></summary>
-        <p class="a" data-en="Android 8.0 (API 26) or newer. True session isolation additionally needs Android System WebView 113 or newer, which most phones already have through Play Store updates. On older WebView the app warns you plainly instead of pretending accounts are isolated." data-id="Android 8.0 (API 26) atau lebih baru. Isolasi sesi yang sebenarnya juga butuh Android System WebView 113 atau lebih baru, yang kebanyakan HP sudah punya lewat update Play Store. Di WebView lama, aplikasi memperingatkan apa adanya, bukan pura-pura akun terisolasi.">Android 8.0 (API 26) or newer. True session isolation additionally needs Android System WebView 113 or newer, which most phones already have through Play Store updates. On older WebView the app warns you plainly instead of pretending accounts are isolated.</p>
-      </details>
-      <details>
-        <summary><span data-en="Is it free? Is it really open source?" data-id="Gratis? Benar-benar open source?">Is it free? Is it really open source?</span><span class="plus">+</span></summary>
-        <p class="a" data-en-html="Yes and yes. No paid tier, no ads. The full Kotlin source is on GitHub under the MIT license, releases are built by GitHub Actions from that source, and the bundled Eruda DevTools overlay keeps its own MIT license, listed in the app." data-id-html="Ya dan ya. Tanpa tier berbayar, tanpa iklan. Kode sumber Kotlin lengkap ada di GitHub dengan lisensi MIT, rilis dibangun GitHub Actions dari sumber itu, dan overlay Eruda DevTools yang termasuk mempertahankan lisensi MIT-nya sendiri, tercantum di aplikasi.">Yes and yes. No paid tier, no ads. The full Kotlin source is on GitHub under the MIT license, releases are built by GitHub Actions from that source, and the bundled Eruda DevTools overlay keeps its own MIT license, listed in the app.</p>
-      </details>
-      <details>
-        <summary><span data-en="How do updates work without the Play Store?" data-id="Bagaimana update tanpa Play Store?">How do updates work without the Play Store?</span><span class="plus">+</span></summary>
-        <p class="a" data-en="The app checks GitHub Releases on launch. When a newer version exists you get a dialog — Update, Later, or Don't show this version again. Updating downloads the signed APK and installs it over the current version; your websites, accounts, and sessions stay intact." data-id="Aplikasi memeriksa GitHub Releases saat dibuka. Kalau ada versi lebih baru, muncul dialog — Update, Later, atau Don't show this version again. Update mengunduh APK bertanda tangan dan memasangnya menimpa versi sekarang; website, akun, dan sesimu tetap utuh.">The app checks GitHub Releases on launch. When a newer version exists you get a dialog — Update, Later, or Don't show this version again. Updating downloads the signed APK and installs it over the current version; your websites, accounts, and sessions stay intact.</p>
-      </details>
-    </div>
-  </div>
-</section>
-</main>
-
-<footer>
-  <div class="wrap">
-    <div class="foot-grid">
-      <div class="foot-brand">
-        <img src="logo.png" alt="Shanev Space logo">
-        <div>
-          <strong style="font-family:var(--display)">Shanev Space</strong>
-          <p data-en="Multiple websites. Multiple accounts. One app. Created by xshanev." data-id="Banyak website. Banyak akun. Satu aplikasi. Dibuat oleh xshanev.">Multiple websites. Multiple accounts. One app. Created by xshanev.</p>
-        </div>
-      </div>
-      <div class="foot-col">
-        <h4 data-en="Project" data-id="Proyek">Project</h4>
+        <h4 data-en="New and fixed" data-id="Baru dan diperbaiki">New and fixed</h4>
         <ul>
-          <li><a href="https://github.com/xshanev/shanev-workspace">GitHub repository</a></li>
-          <li><a href="https://github.com/xshanev/shanev-workspace/releases" data-en="Releases" data-id="Rilis">Releases</a></li>
-          <li><a href="https://github.com/xshanev">github.com/xshanev</a></li>
+          <li data-en-html="<b>Streaming fixed</b> — AI chat responses no longer stall; the network thread is no longer blocked per request and the renderer stays prioritized."
+              data-id-html="<b>Streaming diperbaiki</b> — respons AI chat tidak lagi tertahan; thread jaringan tidak lagi diblokir per request dan renderer tetap diprioritaskan."><b>Streaming fixed</b> — AI chat responses no longer stall.</li>
+          <li data-en-html="<b>Blob downloads work</b> — “save image” buttons generated inside the page now save straight to Downloads, like a real browser."
+              data-id-html="<b>Download blob bekerja</b> — tombol “simpan gambar” yang dibuat di dalam halaman sekarang langsung tersimpan ke Downloads, seperti browser asli."><b>Blob downloads work</b> — save-image buttons now save to Downloads.</li>
+          <li data-en-html="<b>New logo</b> — the bat-S with its ringed planet is now the launcher icon and in-app mark."
+              data-id-html="<b>Logo baru</b> — bat-S dengan planet bercincin sekarang jadi ikon launcher dan tanda di dalam aplikasi."><b>New logo</b> — bat-S with ringed planet.</li>
+          <li data-en-html="<b>Splash animation</b> — “Shanev Space” rises letter by letter like a staircase, under a second, never blocking the app."
+              data-id-html="<b>Animasi splash</b> — “Shanev Space” naik huruf demi huruf seperti anak tangga, di bawah sedetik, tidak pernah menahan aplikasi."><b>Splash animation</b> — letters rise like a staircase.</li>
+          <li data-en-html="<b>Guided tour + update dialog</b> from v1.0.13: first-launch tour (replay in Settings) and Update / Later / Don’t-show-again prompt."
+              data-id-html="<b>Guided tour + dialog update</b> dari v1.0.13: tutorial pertama kali (putar ulang di Settings) dan prompt Update / Later / Don’t show again."><b>Guided tour + update dialog</b> from v1.0.13.</li>
         </ul>
       </div>
-      <div class="foot-col">
-        <h4 data-en="Updates" data-id="Update">Updates</h4>
+      <div>
+        <h4 data-en="Known limitations" data-id="Keterbatasan yang diketahui">Known limitations</h4>
         <ul>
-          <li><a href="https://whatsapp.com/channel/0029VbB4Kw8EFeXfeExaXc3Q" data-en="WhatsApp channel" data-id="Channel WhatsApp">WhatsApp channel</a></li>
-          <li><a href="#changelog">Changelog v1.0.13</a></li>
-          <li><a href="#faq">FAQ</a></li>
+          <li data-en="No service-worker push while the app is closed — Android WebView does not support it. Notifications work while a page is open, plus optional badge polling."
+              data-id="Tidak ada push service-worker saat aplikasi tertutup — WebView Android tidak mendukungnya. Notifikasi bekerja saat halaman terbuka, plus polling badge opsional.">No service-worker push while the app is closed.</li>
+          <li data-en="Badge polling runs at most every 15 minutes (WorkManager minimum); it is not real-time."
+              data-id="Polling badge berjalan paling cepat setiap 15 menit (minimum WorkManager); ini bukan real-time.">Badge polling: minimum 15 minutes, not real-time.</li>
+          <li data-en="Backup export carries cookies, not LocalStorage/IndexedDB — some sites may ask you to sign in once after import."
+              data-id="Ekspor backup membawa cookie, bukan LocalStorage/IndexedDB — sebagian situs mungkin meminta login sekali setelah impor.">Backup carries cookies, not LocalStorage/IndexedDB.</li>
+          <li data-en="Chrome extensions cannot run inside Android WebView. DevTools are provided via Eruda instead."
+              data-id="Ekstensi Chrome tidak bisa berjalan di WebView Android. Sebagai gantinya ada DevTools lewat Eruda.">Chrome extensions cannot run in WebView.</li>
+          <li data-en="True session isolation needs WebView 113+; on older WebViews the app warns instead of pretending."
+              data-id="Isolasi sesi sejati butuh WebView 113+; di WebView lama aplikasi memberi peringatan, bukan berpura-pura.">True isolation needs WebView 113+.</li>
         </ul>
       </div>
     </div>
-    <div class="foot-base">
-      <span>© 2026 xshanev</span>
-      <span data-en="MIT License" data-id="Lisensi MIT">MIT License</span>
-      <span>id.web.shanev.space</span>
-      <span>shanevspace.pages.dev</span>
+  </div>
+</div></section>
+
+<section id="features"><div class="wrap">
+  <div class="sec-head reveal">
+    <div class="sec-num">01 — 06 / FEATURES</div>
+    <h2 data-en="Built like an app, not a browser" data-id="Dibangun seperti aplikasi, bukan browser">Built like an app, not a browser</h2>
+    <p data-en="Every feature below is real and shipped — including the honest limits. No placeholders, no fake isolation."
+       data-id="Setiap fitur di bawah ini nyata dan sudah dirilis — termasuk batas jujurnya. Tanpa placeholder, tanpa isolasi palsu.">Every feature below is real and shipped — including the honest limits.</p>
+  </div>
+  <div class="grid">
+    <article class="card glass reveal tilt">
+      <div class="num">01 / ISOLATION</div>
+      <div class="icon-orb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+      <h3 data-en="Genuinely isolated sessions" data-id="Sesi benar-benar terisolasi">Genuinely isolated sessions</h3>
+      <p data-en="Each account gets its own AndroidX WebKit profile: separate cookies, LocalStorage, IndexedDB, cache and permissions. Two accounts of the same site never see each other — and your passwords are never requested or stored."
+         data-id="Setiap akun mendapat profil AndroidX WebKit sendiri: cookie, LocalStorage, IndexedDB, cache, dan izin terpisah. Dua akun di situs yang sama tidak pernah saling melihat — dan password kamu tidak pernah diminta atau disimpan.">Each account gets its own AndroidX WebKit profile.</p>
+      <div class="specs"><div><span data-en="Mechanism" data-id="Mekanisme">Mechanism</span><b>WebKit Multi-Profile</b></div>
+      <div><span data-en="Requires" data-id="Butuh">Requires</span><b>WebView 113+</b></div>
+      <div><span>Passwords</span><b data-en="Never stored" data-id="Tidak disimpan">Never stored</b></div></div>
+    </article>
+    <article class="card glass reveal d1 tilt">
+      <div class="num">02 / ACCOUNTS</div>
+      <div class="icon-orb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></div>
+      <h3 data-en="Switch in one tap" data-id="Berpindah dalam satu ketukan">Switch in one tap</h3>
+      <p data-en="Add any website, sign in normally inside the app, and the account is saved with its session. The switcher shows only accounts of the current workspace, and recent accounts are one tap from Home."
+         data-id="Tambahkan website apa pun, masuk seperti biasa di dalam aplikasi, dan akun tersimpan beserta sesinya. Switcher hanya menampilkan akun di workspace saat ini, dan akun terakhir satu ketukan dari Home.">Add any website and switch accounts in one tap.</p>
+      <div class="specs"><div><span data-en="Websites" data-id="Website">Websites</span><b data-en="Unlimited" data-id="Tanpa batas">Unlimited</b></div>
+      <div><span data-en="Accounts" data-id="Akun">Accounts</span><b data-en="Per website" data-id="Per website">Per website</b></div>
+      <div><span data-en="Kept in memory" data-id="Di memori">Kept in memory</span><b>4 WebViews</b></div></div>
+    </article>
+    <article class="card glass reveal d2 tilt">
+      <div class="num">03 / NOTIFICATIONS</div>
+      <div class="icon-orb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></div>
+      <h3 data-en="One notification center" data-id="Satu pusat notifikasi">One notification center</h3>
+      <p data-en="In-page notifications are captured per account into one grouped center; tapping one opens the exact account and page. Optional badge polling checks for growth in the background."
+         data-id="Notifikasi di dalam halaman ditangkap per akun ke satu pusat terkelompok; mengetuknya membuka akun dan halaman yang tepat. Polling badge opsional memeriksa pertambahan di latar belakang.">Notifications captured per account, one center.</p>
+      <div class="specs"><div><span data-en="History cap" data-id="Batas riwayat">History cap</span><b>500</b></div>
+      <div><span>Polling</span><b>15 / 30 / 60 / 180 min</b></div>
+      <div><span>Push</span><b data-en="While page open" data-id="Saat halaman terbuka">While page open</b></div></div>
+    </article>
+    <article class="card glass reveal tilt">
+      <div class="num">04 / VIEWER</div>
+      <div class="icon-orb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg></div>
+      <h3 data-en="Preview, fullscreen, PiP" data-id="Preview, fullscreen, PiP">Preview, fullscreen, PiP</h3>
+      <p data-en="Cross-site links open in a preview panel instead of replacing your page. Fullscreen hides Shanev UI behind a soft edge pill you can drag; picture-in-picture keeps the page floating, scaled to fit."
+         data-id="Link lintas situs terbuka di panel preview, bukan menggantikan halamanmu. Fullscreen menyembunyikan UI Shanev di balik pill tepi lembut yang bisa digeser; picture-in-picture membuat halaman melayang dengan skala pas.">Link preview, fullscreen edge pill, PiP.</p>
+      <div class="specs"><div><span>Preview</span><b data-en="Same profile" data-id="Profil sama">Same profile</b></div>
+      <div><span>Fullscreen</span><b data-en="Edge pill" data-id="Pill tepi">Edge pill</b></div>
+      <div><span>PiP</span><b data-en="Auto or manual" data-id="Otomatis / manual">Auto or manual</b></div></div>
+    </article>
+    <article class="card glass reveal d1 tilt">
+      <div class="num">05 / DEVTOOLS</div>
+      <div class="icon-orb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
+      <h3 data-en="Desktop-grade DevTools" data-id="DevTools sekelas desktop">Desktop-grade DevTools</h3>
+      <p data-en="Eruda overlay re-injected on every page change, preserved console and network logs, Copy as cURL / fetch, Copy all as cURL, and HAR export — with your session cookie included, so treat exports as credentials."
+         data-id="Overlay Eruda disuntikkan ulang di setiap pergantian halaman, log console dan network yang ter-preserve, Copy as cURL / fetch, Copy all as cURL, dan ekspor HAR — termasuk cookie sesimu, jadi perlakukan ekspor sebagai kredensial.">Eruda, preserved logs, cURL and HAR export.</p>
+      <div class="specs"><div><span>Console / Network</span><b>500 entries</b></div>
+      <div><span data-en="Preserve log" data-id="Preserve log">Preserve log</span><b data-en="Default on" data-id="Default aktif">Default on</b></div>
+      <div><span>Export</span><b>cURL · fetch · HAR</b></div></div>
+    </article>
+    <article class="card glass reveal d2 tilt">
+      <div class="num">06 / YOUR DATA</div>
+      <div class="icon-orb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+      <h3 data-en="Backup, lock, updates" data-id="Backup, kunci, update">Backup, lock, updates</h3>
+      <p data-en="Export a backup file with your websites, accounts and cookies; protect the app with PIN or biometrics; and update in-app from GitHub Releases with an Update / Later / Don’t-show-again prompt."
+         data-id="Ekspor file backup berisi website, akun, dan cookie kamu; lindungi aplikasi dengan PIN atau biometrik; dan update di dalam aplikasi dari GitHub Releases dengan prompt Update / Later / Don’t show again.">Backup file, app lock, in-app updates.</p>
+      <div class="specs"><div><span>Backup</span><b>JSON + cookies</b></div>
+      <div><span data-en="App lock" data-id="Kunci aplikasi">App lock</span><b>PIN + biometric</b></div>
+      <div><span>Updates</span><b>GitHub Releases</b></div></div>
+    </article>
+  </div>
+</div></section>
+
+<section id="demo"><div class="wrap">
+  <div class="sec-head reveal">
+    <div class="sec-num">07 / INTERACTIVE DEMO</div>
+    <h2 data-en="Try the account switcher" data-id="Coba switcher akunnya">Try the account switcher</h2>
+    <p data-en="Three accounts of the same site. Tap one — notice each keeps its own profile, cookies and storage. That separation is the whole point."
+       data-id="Tiga akun di situs yang sama. Ketuk salah satu — perhatikan masing-masing punya profil, cookie, dan storage sendiri. Pemisahan itulah intinya.">Three accounts of the same site, each fully separate.</p>
+  </div>
+  <div class="demo glass reveal">
+    <div>
+      <h3>chat.example</h3>
+      <p data-en="In the app, switching is instant because sessions stay alive in memory. Here, the panel shows what each isolated profile holds."
+         data-id="Di aplikasi, berpindah terasa instan karena sesi tetap hidup di memori. Di sini, panel menunjukkan isi setiap profil terisolasi.">Switching is instant; sessions stay alive.</p>
+      <div class="acct-chips" id="acctChips"></div>
+    </div>
+    <div class="session glass" id="sessionPanel"></div>
+  </div>
+</div></section>
+
+<section id="screenshots"><div class="wrap">
+  <div class="sec-head reveal">
+    <div class="sec-num">08 / SCREENSHOTS</div>
+    <h2 data-en="The real interface" data-id="Antarmuka aslinya">The real interface</h2>
+    <p data-en="Captured from the app itself — deep black, charcoal surfaces, electric amethyst, liquid glass navigation."
+       data-id="Diambil dari aplikasinya langsung — deep black, permukaan charcoal, amethyst elektrik, navigasi liquid glass.">Captured from the app itself.</p>
+  </div>
+  <div class="gallery">
+    <figure class="shot reveal"><div class="frame"><img src="screenshots/home.jpg" alt="Home"></div><figcaption><b>01</b> · Home</figcaption></figure>
+    <figure class="shot reveal d1"><div class="frame"><img src="screenshots/websites.jpg" alt="Websites"></div><figcaption><b>02</b> · Websites</figcaption></figure>
+    <figure class="shot reveal d2"><div class="frame"><img src="screenshots/add-website.jpg" alt="Add website"></div><figcaption><b>03</b> · <span data-en="Add website" data-id="Tambah website">Add website</span></figcaption></figure>
+    <figure class="shot reveal d1"><div class="frame"><img src="screenshots/settings.jpg" alt="Settings"></div><figcaption><b>04</b> · Settings</figcaption></figure>
+    <figure class="shot reveal d2"><div class="frame"><img src="screenshots/lock.jpg" alt="App lock"></div><figcaption><b>05</b> · <span data-en="App lock" data-id="Kunci aplikasi">App lock</span></figcaption></figure>
+  </div>
+</div></section>
+
+<section id="privacy"><div class="wrap">
+  <div class="sec-head reveal">
+    <div class="sec-num">09 / PRIVACY</div>
+    <h2 data-en="Nothing leaves your phone" data-id="Tidak ada yang keluar dari HP kamu">Nothing leaves your phone</h2>
+    <p data-en="No Shanev account, no server, no analytics. The app talks to the websites you add — and to GitHub only when checking for updates."
+       data-id="Tanpa akun Shanev, tanpa server, tanpa analitik. Aplikasi hanya berbicara dengan website yang kamu tambahkan — dan ke GitHub hanya saat memeriksa update.">No account, no server, no analytics.</p>
+  </div>
+  <div class="privacy">
+    <div class="pv glass reveal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <h3 data-en="No account" data-id="Tanpa akun">No account</h3>
+      <p data-en="Install and use it. There is nothing to register and nobody to register with."
+         data-id="Pasang dan pakai. Tidak ada yang perlu didaftarkan, dan tidak ada tempat mendaftar.">Install and use it.</p></div>
+    <div class="pv glass reveal d1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+      <h3 data-en="No server" data-id="Tanpa server">No server</h3>
+      <p data-en="Sessions, notifications and settings live in app-private storage on your device only."
+         data-id="Sesi, notifikasi, dan pengaturan hidup di penyimpanan privat aplikasi di perangkatmu saja.">Everything stays on-device.</p></div>
+    <div class="pv glass reveal d2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+      <h3 data-en="No tracking" data-id="Tanpa pelacakan">No tracking</h3>
+      <p data-en="No analytics SDKs, no ads, no telemetry. Cookies are never logged or uploaded."
+         data-id="Tanpa SDK analitik, tanpa iklan, tanpa telemetri. Cookie tidak pernah dicatat atau diunggah.">No analytics, ads or telemetry.</p></div>
+    <div class="pv glass reveal d3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+      <h3 data-en="Open source" data-id="Open source">Open source</h3>
+      <p data-en="Full Kotlin source under MIT. Read it, build it, audit the isolation yourself."
+         data-id="Source Kotlin lengkap berlisensi MIT. Baca, build, dan audit isolasinya sendiri.">Full source under MIT.</p></div>
+  </div>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <div class="sec-head reveal">
+    <div class="sec-num">10 / INSTALL</div>
+    <h2 data-en="Running in under a minute" data-id="Jalan dalam waktu kurang dari semenit">Running in under a minute</h2>
+  </div>
+  <div class="steps">
+    <div class="step glass reveal"><div class="big">01</div>
+      <h3 data-en="Download the APK" data-id="Unduh APK-nya">Download the APK</h3>
+      <p data-en="Grab the latest signed release from GitHub — about 3.6 MB, Android 8.0 or newer."
+         data-id="Ambil rilis signed terbaru dari GitHub — sekitar 3,6 MB, Android 8.0 atau lebih baru.">Latest signed release, 3.6 MB.</p></div>
+    <div class="step glass reveal d1"><div class="big">02</div>
+      <h3 data-en="Allow the install" data-id="Izinkan instalasi">Allow the install</h3>
+      <p data-en="Android will ask permission to install from your browser or file manager. That is normal for apps outside the Play Store."
+         data-id="Android akan meminta izin memasang dari browser atau file manager. Itu normal untuk aplikasi di luar Play Store.">Normal for non-Play-Store apps.</p></div>
+    <div class="step glass reveal d2"><div class="big">03</div>
+      <h3 data-en="Add your first website" data-id="Tambahkan website pertamamu">Add your first website</h3>
+      <p data-en="Follow the guided tour, add a site, sign in, then add a second account and watch them stay separate."
+         data-id="Ikuti guided tour, tambahkan situs, masuk, lalu tambahkan akun kedua dan lihat keduanya tetap terpisah.">Add a site, sign in, add account two.</p></div>
+  </div>
+  <div class="dl-panel glass reveal">
+    <img src="logo.png" alt="Shanev Space logo">
+    <div>
+      <h3>Shanev Space v1.0.14</h3>
+      <p data-en="Free and open source · MIT · updates arrive in-app after this install."
+         data-id="Gratis dan open source · MIT · update berikutnya datang di dalam aplikasi.">Free and open source · MIT</p>
+    </div>
+    <a class="btn btn-primary magnetic" href="https://github.com/xshanev/shanev-workspace/releases/latest">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span data-en="Download APK" data-id="Unduh APK">Download APK</span></a>
+  </div>
+</div></section>
+
+<section id="faq"><div class="wrap">
+  <div class="sec-head reveal">
+    <div class="sec-num">11 / FAQ</div>
+    <h2 data-en="Questions, answered straight" data-id="Pertanyaan, dijawab apa adanya">Questions, answered straight</h2>
+  </div>
+  <div class="faq" id="faqList"></div>
+</div></section>
+
+<footer><div class="wrap">
+  <div class="foot">
+    <div>
+      <a class="brand" href="#"><img src="logo.png" alt="">Shanev&nbsp;Space</a>
+      <p data-en="A native Android multi-account website workspace with genuinely isolated sessions. Created by xshanev."
+         data-id="Workspace website multi-akun Android native dengan sesi yang benar-benar terisolasi. Dibuat oleh xshanev.">A native Android multi-account website workspace. Created by xshanev.</p>
+    </div>
+    <div class="foot-links">
+      <div><h5 data-en="Project" data-id="Proyek">Project</h5>
+        <a href="https://github.com/xshanev/shanev-workspace">GitHub repository</a>
+        <a href="https://github.com/xshanev/shanev-workspace/releases">Releases</a>
+        <a href="https://github.com/xshanev">github.com/xshanev</a></div>
+      <div><h5 data-en="Community" data-id="Komunitas">Community</h5>
+        <a href="https://whatsapp.com/channel/0029VbB4Kw8EFeXfeExaXc3Q">WhatsApp channel</a>
+        <a href="#faq">FAQ</a>
+        <a href="#release" data-en="Release notes" data-id="Catatan rilis">Release notes</a></div>
     </div>
   </div>
-</footer>
+  <div class="foot-base">
+    <span>© 2026 xshanev · MIT License</span>
+    <span>id.web.shanev.space · v1.0.14</span>
+  </div>
+</div></footer>
 
 <script>
-(function(){
-  "use strict";
-  /* ---------- language toggle ---------- */
-  var lang = localStorage.getItem("shanev-lang");
-  if (lang !== "en" && lang !== "id") {
-    lang = (navigator.language || "en").toLowerCase().indexOf("id") === 0 ? "id" : "en";
-  }
-  function applyLang(next){
-    lang = next;
-    localStorage.setItem("shanev-lang", lang);
-    document.documentElement.lang = lang;
-    document.querySelectorAll("[data-en]").forEach(function(el){
-      el.textContent = el.getAttribute("data-" + lang);
-    });
-    document.querySelectorAll("[data-en-html]").forEach(function(el){
-      el.innerHTML = el.getAttribute("data-" + lang + "-html");
-    });
-    document.getElementById("lang-en").classList.toggle("on", lang === "en");
-    document.getElementById("lang-id").classList.toggle("on", lang === "id");
-    renderDemo(false);
-  }
-  document.getElementById("lang-en").addEventListener("click", function(){ applyLang("en"); });
-  document.getElementById("lang-id").addEventListener("click", function(){ applyLang("id"); });
+"use strict";
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const finePointer = matchMedia("(pointer: fine)").matches;
+let lang = localStorage.getItem("shanev-lang") || (navigator.language || "en").slice(0,2);
+if (lang !== "id") lang = "en";
 
-  /* ---------- account switcher demo ---------- */
-  var ACCOUNTS = [
-    {
-      id: "alex-personal", name: "alex — personal", initial: "A", color: "#b26bff",
-      profile: "shanev_8f3ka91c", cookies: "14 cookies", storage: "2.1 MB",
-      unread: { en: "3 unread", id: "3 belum terbaca" },
-      last: { en: "just now", id: "baru saja" },
-      state: { en: "Signed in", id: "Sudah login" }
-    },
-    {
-      id: "alex-work", name: "alex — work", initial: "A", color: "#7dd3fc",
-      profile: "shanev_2md77q0e", cookies: "11 cookies", storage: "1.4 MB",
-      unread: { en: "12 unread", id: "12 belum terbaca" },
-      last: { en: "9 min ago", id: "9 menit lalu" },
-      state: { en: "Signed in", id: "Sudah login" }
-    },
-    {
-      id: "sam", name: "sam", initial: "S", color: "#fbbf24",
-      profile: "shanev_x51pb8rd", cookies: "9 cookies", storage: "860 KB",
-      unread: { en: "0 unread", id: "0 belum terbaca" },
-      last: { en: "yesterday", id: "kemarin" },
-      state: { en: "Signed in", id: "Sudah login" }
-    }
-  ];
-  var LABELS = {
-    en: { profile: "WebView profile", cookies: "Cookies", storage: "Site storage",
-          state: "Session", unread: "Unread", last: "Last accessed",
-          isolated: "Isolated from the other accounts" },
-    id: { profile: "Profil WebView", cookies: "Cookie", storage: "Penyimpanan situs",
-          state: "Sesi", unread: "Belum terbaca", last: "Terakhir diakses",
-          isolated: "Terisolasi dari akun lainnya" }
-  };
-  var active = 0;
-  var listEl = document.getElementById("demo-accounts");
-  var mainEl = document.getElementById("demo-main");
+/* ---------- i18n ---------- */
+function applyLang(){
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-en]").forEach(el => { el.textContent = el.dataset[lang]; });
+  document.querySelectorAll("[data-en-html]").forEach(el => { el.innerHTML = el.dataset[lang + "Html"]; });
+  document.getElementById("lang-en").classList.toggle("on", lang === "en");
+  document.getElementById("lang-id").classList.toggle("on", lang === "id");
+  renderDemo(false); renderFaq(); buildMarquee();
+}
+document.getElementById("lang-en").onclick = () => { lang = "en"; localStorage.setItem("shanev-lang", lang); applyLang(); };
+document.getElementById("lang-id").onclick = () => { lang = "id"; localStorage.setItem("shanev-lang", lang); applyLang(); };
 
-  function renderDemo(animate){
-    var L = LABELS[lang];
-    listEl.innerHTML = "";
-    ACCOUNTS.forEach(function(acct, i){
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "acct" + (i === active ? " on" : "");
-      btn.setAttribute("aria-pressed", i === active ? "true" : "false");
-      btn.innerHTML =
-        '<span class="ava" style="background:' + acct.color + '">' + acct.initial + "</span>" +
-        '<span><span class="nm">' + acct.name + '</span><br>' +
-        '<span class="sub">' + acct.profile + "</span></span>";
-      btn.addEventListener("click", function(){ active = i; renderDemo(true); });
-      listEl.appendChild(btn);
+/* ---------- marquee ---------- */
+const MQ = {
+  en:["Isolated sessions","Multi-account","Liquid glass","Picture in picture","DevTools + cURL","HAR export","App lock","In-app updates","Open source"],
+  id:["Sesi terisolasi","Multi-akun","Liquid glass","Picture in picture","DevTools + cURL","Ekspor HAR","Kunci aplikasi","Update di aplikasi","Open source"]
+};
+function buildMarquee(){
+  const items = MQ[lang].map(t => "<span>" + t + '</span><span class="mq-dot"></span>').join("");
+  document.getElementById("mq").innerHTML = items + items;
+}
+
+/* ---------- demo ---------- */
+const ACCOUNTS = [
+  {name:"alex — personal", initial:"A", profile:"shanev_9f2c…a41b", cookies:23, storage:"4.1 MB", unread:3,
+   last:{en:"2 minutes ago", id:"2 menit lalu"}},
+  {name:"alex — work", initial:"A", profile:"shanev_77d0…c902", cookies:31, storage:"6.8 MB", unread:12,
+   last:{en:"1 hour ago", id:"1 jam lalu"}},
+  {name:"sam", initial:"S", profile:"shanev_b318…5e77", cookies:17, storage:"2.4 MB", unread:0,
+   last:{en:"Yesterday", id:"Kemarin"}}
+];
+let activeAcct = 0;
+const L = {
+  profile:{en:"WebView profile", id:"Profil WebView"},
+  cookies:{en:"Cookies (own jar)", id:"Cookie (jar sendiri)"},
+  storage:{en:"Local storage", id:"Penyimpanan lokal"},
+  unread:{en:"Unread notifications", id:"Notifikasi belum dibaca"},
+  last:{en:"Last accessed", id:"Terakhir diakses"},
+  isolated:{en:"Isolated from other accounts", id:"Terisolasi dari akun lain"},
+  yes:{en:"Yes — separate profile", id:"Ya — profil terpisah"}
+};
+function renderDemo(animate = true){
+  const chips = document.getElementById("acctChips");
+  chips.innerHTML = ACCOUNTS.map((a,i) =>
+    '<button class="acct' + (i===activeAcct ? " on" : "") + '" data-i="' + i + '"><i>' + a.initial + "</i>" + a.name + "</button>").join("");
+  chips.querySelectorAll(".acct").forEach(b => b.onclick = () => { activeAcct = +b.dataset.i; renderDemo(); });
+  const a = ACCOUNTS[activeAcct];
+  const panel = document.getElementById("sessionPanel");
+  panel.innerHTML =
+    '<div class="who"><i>' + a.initial + "</i><div><b>" + a.name + "</b><span>chat.example</span></div></div>" +
+    '<div class="kv">' +
+    "<div><span>" + L.profile[lang] + "</span><b>" + a.profile + "</b></div>" +
+    "<div><span>" + L.cookies[lang] + "</span><b>" + a.cookies + "</b></div>" +
+    "<div><span>" + L.storage[lang] + "</span><b>" + a.storage + "</b></div>" +
+    "<div><span>" + L.unread[lang] + "</span><b>" + a.unread + "</b></div>" +
+    "<div><span>" + L.last[lang] + "</span><b>" + a.last[lang] + "</b></div>" +
+    "<div><span>" + L.isolated[lang] + "</span><b>" + L.yes[lang] + "</b></div></div>";
+  if (animate && !reduced){ panel.classList.remove("fade-swap"); void panel.offsetWidth; panel.classList.add("fade-swap"); }
+}
+
+/* ---------- FAQ ---------- */
+const FAQ = [
+ {q:{en:"Is Shanev Space a browser?", id:"Apakah Shanev Space itu browser?"},
+  a:{en:"No. It is a workspace for websites you use as apps. There is a Browser tab for quick lookups, but the core is per-website, per-account sessions that stay signed in and separate.",
+     id:"Bukan. Ini workspace untuk website yang kamu pakai seperti aplikasi. Ada tab Browser untuk pencarian cepat, tapi intinya adalah sesi per website dan per akun yang tetap masuk dan terpisah."}},
+ {q:{en:"Does it store my passwords?", id:"Apakah password saya disimpan?"},
+  a:{en:"Never. You sign in on the website itself, inside its isolated WebView profile. Shanev Space stores the resulting session — cookies and site storage — on your device only.",
+     id:"Tidak pernah. Kamu masuk di websitenya langsung, di dalam profil WebView terisolasi. Shanev Space menyimpan sesi hasilnya — cookie dan storage situs — hanya di perangkatmu."}},
+ {q:{en:"Why don't notifications arrive when the app is closed?", id:"Kenapa notifikasi tidak datang saat aplikasi tertutup?"},
+  a:{en:"Android WebView has no service-worker push, so no app built on it can receive real push while closed. Shanev Space captures notifications while a page is open and can poll unread badges every 15 minutes or more. It will not pretend otherwise.",
+     id:"WebView Android tidak punya push service-worker, jadi aplikasi apa pun di atasnya tidak bisa menerima push asli saat tertutup. Shanev Space menangkap notifikasi saat halaman terbuka dan bisa polling badge belum dibaca setiap 15 menit atau lebih. Ia tidak akan berpura-pura sebaliknya."}},
+ {q:{en:"Which Android version do I need?", id:"Butuh Android versi berapa?"},
+  a:{en:"Android 8.0 (API 26) or newer. Genuine per-account isolation additionally needs a WebView of version 113 or newer, which most updated phones already have; the app warns you if yours is older.",
+     id:"Android 8.0 (API 26) atau lebih baru. Isolasi per akun yang sejati juga butuh WebView versi 113 atau lebih baru, yang umumnya sudah ada di HP yang ter-update; aplikasi akan memperingatkan jika WebView kamu lebih lama."}},
+ {q:{en:"Is it really free and open source?", id:"Benarkah gratis dan open source?"},
+  a:{en:"Yes — MIT licensed, full Kotlin source on GitHub, no ads, no tracking, no paid tier. Download only from shanevspace.pages.dev or the official GitHub Releases.",
+     id:"Ya — berlisensi MIT, source Kotlin lengkap di GitHub, tanpa iklan, tanpa pelacakan, tanpa versi berbayar. Unduh hanya dari shanevspace.pages.dev atau GitHub Releases resmi."}},
+ {q:{en:"How do updates work?", id:"Bagaimana cara update-nya?"},
+  a:{en:"The app checks GitHub Releases on launch. When a new version exists you get an Update / Later / Don't-show-this-version prompt, and the APK downloads and installs in place — your websites, accounts and sessions stay intact.",
+     id:"Aplikasi memeriksa GitHub Releases saat dibuka. Kalau ada versi baru, muncul prompt Update / Later / Don't show this version, dan APK terunduh serta terpasang di tempat — website, akun, dan sesimu tetap utuh."}}
+];
+function renderFaq(){
+  const list = document.getElementById("faqList");
+  list.innerHTML = FAQ.map((f,i) =>
+    '<div class="qa glass"><button data-i="' + i + '"><span>' + f.q[lang] + "</span>" +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>' +
+    '<div class="ans"><p>' + f.a[lang] + "</p></div></div>").join("");
+  list.querySelectorAll(".qa button").forEach(btn => btn.onclick = () => {
+    const qa = btn.parentElement, ans = qa.querySelector(".ans"), open = qa.classList.contains("open");
+    list.querySelectorAll(".qa").forEach(o => { o.classList.remove("open"); o.querySelector(".ans").style.maxHeight = "0"; });
+    if (!open){ qa.classList.add("open"); ans.style.maxHeight = ans.scrollHeight + "px"; }
+  });
+}
+
+/* ---------- reveal + counters ---------- */
+const io = new IntersectionObserver(es => es.forEach(e => {
+  if (!e.isIntersecting) return;
+  e.target.classList.add("in"); io.unobserve(e.target);
+  e.target.querySelectorAll(".count").forEach(runCount);
+}), {threshold:.16});
+document.querySelectorAll(".reveal").forEach(el => io.observe(el));
+document.querySelectorAll(".spec-strip").forEach(el => io.observe(el));
+function runCount(el){
+  if (el.dataset.done) return; el.dataset.done = 1;
+  const to = parseFloat(el.dataset.to), dec = +(el.dataset.dec || 0);
+  if (reduced){ el.textContent = to.toFixed(dec).replace(".", lang === "id" ? "," : "."); return; }
+  const t0 = performance.now(), dur = 1400;
+  (function tick(t){
+    const p = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - p, 3);
+    el.textContent = (to * e).toFixed(dec).replace(".", lang === "id" ? "," : ".");
+    if (p < 1) requestAnimationFrame(tick);
+  })(t0);
+}
+
+/* ---------- scroll progress ---------- */
+addEventListener("scroll", () => {
+  const h = document.documentElement;
+  document.getElementById("progress").style.width =
+    (h.scrollTop / (h.scrollHeight - h.clientHeight) * 100) + "%";
+}, {passive:true});
+
+/* ---------- 3D tilt: hero trio + cards + magnetic ---------- */
+if (finePointer && !reduced){
+  const stage = document.getElementById("stage"), trio = document.getElementById("trio");
+  let tx = 0, ty = 0, cx = 0, cy = 0;
+  stage.addEventListener("pointermove", e => {
+    const r = stage.getBoundingClientRect();
+    tx = ((e.clientX - r.left) / r.width - .5) * 14;
+    ty = -((e.clientY - r.top) / r.height - .5) * 10;
+  });
+  stage.addEventListener("pointerleave", () => { tx = 0; ty = 0; });
+  (function loop(){
+    cx += (tx - cx) * .06; cy += (ty - cy) * .06;
+    trio.style.transform = "rotateY(" + cx.toFixed(2) + "deg) rotateX(" + cy.toFixed(2) + "deg)";
+    requestAnimationFrame(loop);
+  })();
+  document.querySelectorAll(".tilt").forEach(card => {
+    card.addEventListener("pointermove", e => {
+      const r = card.getBoundingClientRect();
+      const px = (e.clientX - r.left) / r.width, py = (e.clientY - r.top) / r.height;
+      card.style.setProperty("--mx", px * 100 + "%");
+      card.style.setProperty("--my", py * 100 + "%");
+      card.style.transform = "perspective(900px) rotateY(" + ((px - .5) * 7) + "deg) rotateX(" + (-(py - .5) * 7) + "deg) translateY(-4px)";
     });
-    var a = ACCOUNTS[active];
-    mainEl.innerHTML =
-      '<div class="' + (animate ? "fade-swap" : "") + '">' +
-      '<div class="site-row"><span class="fav">C</span>' +
-      '<span><span class="site-name">chat.example</span><br>' +
-      '<span class="url">https://chat.example — ' + a.name + "</span></span></div>" +
-      '<div class="session-grid">' +
-      "<div><span class=\"k\">" + L.profile + '</span><span class="v mono">' + a.profile + "</span></div>" +
-      "<div><span class=\"k\">" + L.state + '</span><span class="v">' + a.state[lang] + "</span></div>" +
-      "<div><span class=\"k\">" + L.cookies + '</span><span class="v">' + a.cookies + "</span></div>" +
-      "<div><span class=\"k\">" + L.storage + '</span><span class="v">' + a.storage + "</span></div>" +
-      "<div><span class=\"k\">" + L.unread + '</span><span class="v">' + a.unread[lang] + "</span></div>" +
-      "<div><span class=\"k\">" + L.last + '</span><span class="v">' + a.last[lang] + "</span></div>" +
-      "</div>" +
-      '<p style="margin-top:16px;font-family:var(--mono);font-size:12px;color:var(--accent)">' +
-      L.isolated + " — " + a.profile + "</p>" +
-      "</div>";
-  }
-
-  applyLang(lang);
-})();
+    card.addEventListener("pointerleave", () => { card.style.transform = ""; });
+  });
+  document.querySelectorAll(".magnetic").forEach(btn => {
+    btn.addEventListener("pointermove", e => {
+      const r = btn.getBoundingClientRect();
+      btn.style.transform = "translate(" + ((e.clientX - r.left - r.width/2) * .14) + "px," +
+        ((e.clientY - r.top - r.height/2) * .22 - 2) + "px)";
+    });
+    btn.addEventListener("pointerleave", () => { btn.style.transform = ""; });
+  });
+}
+applyLang();
 </script>
 </body>
 </html>

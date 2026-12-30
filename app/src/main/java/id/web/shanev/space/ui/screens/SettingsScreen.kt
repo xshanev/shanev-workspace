@@ -602,7 +602,10 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                         value = null,
                         onClick = {
                             viewModel.updateSettings {
-                                it.copy(onboardingDone = false)
+                                it.copy(
+                                    onboardingDone = false,
+                                    spotlightTourDone = false
+                                )
                             }
                         }
                     )

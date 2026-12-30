@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,9 @@ import id.web.shanev.space.R
 import id.web.shanev.space.notification.NotificationPoster
 import id.web.shanev.space.data.database.AccountEntity
 import id.web.shanev.space.ui.SpaceViewModel
+import id.web.shanev.space.ui.SpotlightKeys
+import id.web.shanev.space.ui.SpotlightTargets
+import id.web.shanev.space.ui.spotlightTarget
 import id.web.shanev.space.ui.components.AccountCard
 import id.web.shanev.space.ui.components.CardDivider
 import id.web.shanev.space.ui.components.EmptyState
@@ -129,6 +133,7 @@ fun HomeScreen(
                     resId = R.drawable.ic_plus,
                     contentDescription = "Add website",
                     onClick = onAddWebsite,
+                    modifier = Modifier.spotlightTarget(SpotlightKeys.HOME_ADD),
                     background = palette.accent,
                     tint = Color.White
                 )
@@ -440,6 +445,9 @@ private fun NotificationReminderBanner(visible: Boolean) {
     var granted by remember {
         mutableStateOf(NotificationPoster.canPost(context))
     }
+    DisposableEffect(Unit) {
+        onDispose { SpotlightTargets.bounds.remove(SpotlightKeys.HOME_BANNER) }
+    }
     if (!visible || dismissed || granted ||
         Build.VERSION.SDK_INT < 33
     ) {
@@ -449,6 +457,7 @@ private fun NotificationReminderBanner(visible: Boolean) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .spotlightTarget(SpotlightKeys.HOME_BANNER)
             .clip(RoundedCornerShape(16.dp))
             .background(palette.accent.copy(alpha = 0.14f))
             .border(

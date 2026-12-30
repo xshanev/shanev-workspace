@@ -42,6 +42,9 @@ data class AppSettings(
     /** Keystore-encrypted PIN verifier; never the PIN itself. */
     val encryptedPinVerifier: String? = null,
     val onboardingDone: Boolean = false,
+    /** Spotlight onboarding tour shown (separate so existing users,
+        who saw the old card tour, still get the spotlight once). */
+    val spotlightTourDone: Boolean = false,
     /** Update version the user chose not to be reminded about. */
     val dismissedUpdateVersion: String = ""
 )
@@ -73,6 +76,7 @@ class SettingsStore(private val context: Context) {
         val appLock = booleanPreferencesKey("app_lock_enabled")
         val pinVerifier = stringPreferencesKey("pin_verifier_encrypted")
         val onboarding = booleanPreferencesKey("onboarding_done")
+        val spotlightTour = booleanPreferencesKey("spotlight_tour_done")
         val dismissedUpdate = stringPreferencesKey("dismissed_update_version")
     }
 
@@ -102,6 +106,7 @@ class SettingsStore(private val context: Context) {
             appLockEnabled = prefs[Keys.appLock] ?: false,
             encryptedPinVerifier = prefs[Keys.pinVerifier],
             onboardingDone = prefs[Keys.onboarding] ?: false,
+            spotlightTourDone = prefs[Keys.spotlightTour] ?: false,
             dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: ""
         )
     }
@@ -135,6 +140,7 @@ class SettingsStore(private val context: Context) {
                 appLockEnabled = prefs[Keys.appLock] ?: false,
                 encryptedPinVerifier = prefs[Keys.pinVerifier],
                 onboardingDone = prefs[Keys.onboarding] ?: false,
+                spotlightTourDone = prefs[Keys.spotlightTour] ?: false,
                 dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: ""
             )
             val next = transform(current)
@@ -162,6 +168,7 @@ class SettingsStore(private val context: Context) {
                 prefs[Keys.pinVerifier] = next.encryptedPinVerifier
             }
             prefs[Keys.onboarding] = next.onboardingDone
+            prefs[Keys.spotlightTour] = next.spotlightTourDone
             prefs[Keys.dismissedUpdate] = next.dismissedUpdateVersion
         }
     }
