@@ -20,6 +20,10 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateBottomPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -109,7 +113,8 @@ fun BrowserScreen(
     viewModel: SpaceViewModel,
     initialUrl: String?,
     onInitialUrlConsumed: () -> Unit,
-    onAddAsWebsite: (String, String) -> Unit
+    onAddAsWebsite: (String, String) -> Unit,
+    onExitBrowser: () -> Unit = {}
 ) {
     val palette = LocalShanevPalette.current
     val context = LocalContext.current
@@ -213,6 +218,9 @@ fun BrowserScreen(
     }
     BackHandler(enabled = !editingAddress && canGoBack) {
         webView?.goBack()
+    }
+    BackHandler(enabled = !editingAddress && !canGoBack) {
+        onExitBrowser()
     }
 
     Column(
@@ -1026,6 +1034,10 @@ fun BrowserScreen(
                         )
                     } else {
                         GlassCircleButton(
+                            R.drawable.ic_layout_grid,
+                            "Back to Shanev Space", true
+                        ) { onExitBrowser() }
+                        GlassCircleButton(
                             R.drawable.ic_layers, "History", true
                         ) { showHistory = true }
                         GlassCircleButton(
@@ -1035,8 +1047,15 @@ fun BrowserScreen(
                 }
             }
         }
-        // Reserve the app bottom-navigation space below the browser bar.
-        Spacer(Modifier.height(82.dp))
+        // App bottom nav is hidden in Browser; only system bar inset.
+        Spacer(
+            Modifier.height(
+                androidx.compose.foundation.layout.WindowInsets
+                    .navigationBars
+                    .asPaddingValues()
+                    .calculateBottomPadding()
+            )
+        )
     }
 
     if (showAddShortcut) {

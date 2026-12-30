@@ -50,7 +50,7 @@ class ShanevApp : Application() {
                 this@ShanevApp,
                 settings.pollingIntervalMinutes
             )
-            // Background update check every 6h: one system
+            // Background update check every 15 min: one system
             // notification per version, app open or not.
             UpdateCheckWorker.schedule(this@ShanevApp)
             // Start the proxy as early as possible when the user left

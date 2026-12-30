@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 /**
- * Periodic background update check (every 6 hours, network
+ * Periodic background update check (every 15 minutes (WorkManager minimum), network
  * required). Posts one system notification per new version even
  * when the app is closed or the user is inside a website, so an
  * update is never only visible after reopening the app. The
@@ -54,18 +54,19 @@ class UpdateCheckWorker(
         fun schedule(context: Context) {
             val request =
                 PeriodicWorkRequestBuilder<UpdateCheckWorker>(
-                    6, TimeUnit.HOURS
+                    15, TimeUnit.MINUTES
                 )
                     .setConstraints(
                         Constraints.Builder()
                             .setRequiredNetworkType(NetworkType.CONNECTED)
                             .build()
                     )
+                    .setInitialDelay(15, TimeUnit.MINUTES)
                     .build()
             WorkManager.getInstance(context)
                 .enqueueUniquePeriodicWork(
                     PERIODIC_WORK,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     request
                 )
         }

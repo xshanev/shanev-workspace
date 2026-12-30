@@ -1,7 +1,14 @@
 package id.web.shanev.space.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -285,7 +292,19 @@ private fun MainContent(
                 // whole screen (including glass components themselves and
                 // WebViews) is heavy and can crash the render thread.
                 // Glass components refract only the ambient glow above.
-                when (tab) {
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = {
+                        val direction =
+                            if (targetState.ordinal > initialState.ordinal) 1 else -1
+                        (slideInHorizontally(tween(280)) { it / 6 * direction } +
+                            fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(tween(280)) { -it / 6 * direction } +
+                                fadeOut(tween(180)))
+                    },
+                    label = "tabTransition"
+                ) { currentTab ->
+                when (currentTab) {
                     MainTab.HOME -> HomeScreen(
                         viewModel = viewModel,
                         onOpenWebsite = { route = Route.WebsiteDetail(it) },
@@ -316,7 +335,8 @@ private fun MainContent(
                             prefillUrl = url
                             addWebsiteKey++
                             showAddWebsite = true
-                        }
+                        },
+                        onExitBrowser = { tab = MainTab.HOME }
                     )
                     MainTab.NOTIFICATIONS -> NotificationsScreen(
                         viewModel = viewModel,
@@ -329,6 +349,13 @@ private fun MainContent(
                         onOpenVpnStatus = { showVpnStatus = true }
                     )
                 }
+                }
+                AnimatedVisibility(
+                    visible = tab != MainTab.BROWSER,
+                    enter = slideInVertically(tween(260)) { it } + fadeIn(tween(200)),
+                    exit = slideOutVertically(tween(260)) { it } + fadeOut(tween(180)),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -360,6 +387,7 @@ private fun MainContent(
                         onSelect = { tab = MainTab.entries[it] },
                         backdrop = backdrop
                     )
+                }
                 }
                 if (tourReady) {
                     SpotlightTour(viewModel = viewModel) { index ->
@@ -457,7 +485,11 @@ private fun MainContent(
         }
     }
 
-    if (showVpnStatus) {
+    AnimatedVisibility(
+        visible = showVpnStatus,
+        enter = slideInVertically(tween(300)) { it / 4 } + fadeIn(tween(220)),
+        exit = slideOutVertically(tween(260)) { it / 4 } + fadeOut(tween(180))
+    ) {
         VpnStatusScreen(
             viewModel = viewModel,
             onBack = { showVpnStatus = false }

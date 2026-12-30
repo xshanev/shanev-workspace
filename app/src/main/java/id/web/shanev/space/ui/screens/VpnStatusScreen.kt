@@ -1,7 +1,11 @@
 package id.web.shanev.space.ui.screens
 
+import android.net.TrafficStats
+import android.os.Process
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -87,6 +91,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
     val error by ProxyCoreController.error.collectAsState()
     val statusText by ProxyCoreController.statusText.collectAsState()
     val notice by ProxyCoreController.notice.collectAsState()
+    val verifyingExit by ProxyCoreController.verifyingExit.collectAsState()
     val location = runCatching {
         ProxyLocation.valueOf(settings.proxyLocation)
     }.getOrDefault(ProxyLocation.SINGAPORE)
@@ -136,6 +141,8 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build()
+        var baseDown = -1L
+        var baseUp = -1L
         var previousDown: Long? = null
         var previousUp: Long? = null
         var previousAt = 0L
@@ -161,15 +168,28 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                         val json = JSONObject(
                             response.body?.string().orEmpty()
                         )
-                        json.optLong("downloadTotal") to
-                            json.optLong("uploadTotal")
+                        (if (json.has("downloadTotal"))
+                            json.optLong("downloadTotal")
+                        else json.optLong("download")) to
+                            (if (json.has("uploadTotal"))
+                                json.optLong("uploadTotal")
+                            else json.optLong("upload"))
                     }
                 }.getOrNull()
             }
-            if (totals != null) {
+            // Fallback: controller unreachable (e.g. cleartext
+            // blocked pre-fix) -> app-UID TrafficStats diff.
+            val effective = totals ?: run {
+                val rx = TrafficStats.getUidRxBytes(Process.myUid())
+                val tx = TrafficStats.getUidTxBytes(Process.myUid())
+                if (rx >= 0 && tx >= 0) rx to tx else null
+            }
+            if (effective != null) {
+                val totals = effective
                 val (downTotal, upTotal) = totals
-                totalDown = downTotal
-                totalUp = upTotal
+                if (baseDown < 0) { baseDown = downTotal; baseUp = upTotal }
+                totalDown = (downTotal - baseDown).coerceAtLeast(0)
+                totalUp = (upTotal - baseUp).coerceAtLeast(0)
                 val nowMs = System.currentTimeMillis()
                 val prevDown = previousDown
                 val prevUp = previousUp
@@ -238,7 +258,9 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                     Text(
                         when (state) {
                             ProxyCoreController.State.ON ->
-                                "Connected · ${location.label}"
+                                if (verifyingExit && exit == null)
+                                    "Connected, verifying exit IP…"
+                                else "Connected · ${location.label}"
                             ProxyCoreController.State.STARTING ->
                                 statusText ?: "Connecting…"
                             ProxyCoreController.State.ERROR ->
@@ -281,7 +303,9 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                 Text(
                     when (state) {
                         ProxyCoreController.State.ON ->
-                            "Traffic via VPN" +
+                            if (verifyingExit && exit == null)
+                                "Connected, verifying exit IP…"
+                            else "Traffic via VPN" +
                                 (exit?.ip?.let { " · exit $it" } ?: "")
                         ProxyCoreController.State.STARTING ->
                             statusText ?: "Connecting to VPN…"
@@ -497,19 +521,26 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
             ) {
                 for (option in ProxyLocation.entries) {
                     val selected = option == location
+                    val chipBg by animateColorAsState(
+                        targetValue = if (selected)
+                            palette.accent.copy(alpha = 0.22f)
+                        else palette.surfaceRaised,
+                        animationSpec = tween(240),
+                        label = "vpnChipBg"
+                    )
+                    val chipBorder by animateColorAsState(
+                        targetValue = if (selected) palette.accent
+                        else palette.border,
+                        animationSpec = tween(240),
+                        label = "vpnChipBorder"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                if (selected) {
-                                    palette.accent.copy(alpha = 0.22f)
-                                } else palette.surfaceRaised
-                            )
+                            .background(chipBg)
                             .border(
-                                1.dp,
-                                if (selected) palette.accent
-                                else palette.border,
+                                1.dp, chipBorder,
                                 RoundedCornerShape(14.dp)
                             )
                             .clickable {

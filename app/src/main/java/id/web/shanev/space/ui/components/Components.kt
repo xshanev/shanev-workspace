@@ -3,6 +3,11 @@ package id.web.shanev.space.ui.components
 import android.graphics.BitmapFactory
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.remember
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -82,6 +87,21 @@ fun ShanevIcon(
     )
 }
 
+
+/** Smooth press scale (0.96) for tappable surfaces. */
+@Composable
+fun Modifier.pressScale(
+    interactionSource: MutableInteractionSource
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(stiffness = 600f),
+        label = "pressScale"
+    )
+    return this.graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
 @Composable
 fun IconCircleButton(
     @DrawableRes resId: Int,
@@ -93,12 +113,18 @@ fun IconCircleButton(
     background: Color? = null
 ) {
     val palette = LocalShanevPalette.current
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .pressScale(interaction)
             .size(40.dp)
             .clip(CircleShape)
             .background(background ?: palette.surfaceRaised)
-            .clickable(enabled = enabled) { onClick() },
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled
+            ) { onClick() },
         contentAlignment = Alignment.Center
     ) {
         ShanevIcon(
@@ -558,14 +584,20 @@ fun PrimaryButton(
     @DrawableRes iconRes: Int? = null
 ) {
     val palette = LocalShanevPalette.current
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
+            .pressScale(interaction)
             .liquidGlass(
                 shape = RoundedCornerShape(16.dp),
                 tint = if (enabled) palette.accent else palette.surfaceRaised,
                 tintAlpha = if (enabled) 0.62f else 0.8f
             )
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled
+            ) { onClick() }
             .padding(horizontal = 22.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -824,9 +856,17 @@ fun CustomBottomNavigation(
                     targetValue = if (selected) 18.dp else 0.dp,
                     label = "navIndicator"
                 )
+                val itemScale by animateFloatAsState(
+                    targetValue = if (selected) 1.06f else 1f,
+                    animationSpec = spring(stiffness = 500f),
+                    label = "navScale"
+                )
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .graphicsLayer {
+                            scaleX = itemScale; scaleY = itemScale
+                        }
                         .then(
                             item.spotlightKey?.let {
                                 Modifier.spotlightTarget(it)

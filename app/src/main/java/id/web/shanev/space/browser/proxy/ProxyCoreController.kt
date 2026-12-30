@@ -70,6 +70,10 @@ object ProxyCoreController {
     val realIp: StateFlow<String?> = _realIp
 
     /** One-shot honest notice for the UI (e.g. country mismatch). */
+    /** True while exit IP still being verified after ON. */
+    private val _verifyingExit = MutableStateFlow(false)
+    val verifyingExit: StateFlow<Boolean> = _verifyingExit
+
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice
 
@@ -163,42 +167,65 @@ object ProxyCoreController {
             _exitInfo.value = null
             _exitDetails.value = null
             _connectedSince.value = null
+            _verifyingExit.value = false
             withContext(Dispatchers.Main) { onDone() }
         }
     }
 
     private data class TraceResult(val ip: String, val loc: String?)
 
-    /** Cloudflare trace through the local proxy; null on failure. */
-    private fun traceThroughProxy(timeoutSec: Long = 10): TraceResult? =
-        runCatching {
-            val proxy = Proxy(
-                Proxy.Type.HTTP,
-                InetSocketAddress("127.0.0.1", ProxyFetcher.MIXED_PORT)
-            )
-            val client = OkHttpClient.Builder()
-                .proxy(proxy)
-                .connectTimeout(timeoutSec, TimeUnit.SECONDS)
-                .readTimeout(timeoutSec, TimeUnit.SECONDS)
-                .build()
-            val text = client.newCall(
-                Request.Builder()
-                    .url("https://www.cloudflare.com/cdn-cgi/trace")
-                    .build()
-            ).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching null
-                response.body?.string().orEmpty()
-            }
-            val fields = text.lineSequence()
-                .mapNotNull { line ->
-                    val parts = line.split("=", limit = 2)
-                    if (parts.size == 2) parts[0] to parts[1] else null
+    /**
+     * Exit IP through local proxy, trying several endpoints
+     * (slow free nodes often time out on one). Country only from
+     * Cloudflare trace / ip-api; ipify gives IP only.
+     */
+    private fun traceThroughProxy(timeoutSec: Long = 15): TraceResult? {
+        val proxy = Proxy(
+            Proxy.Type.HTTP,
+            InetSocketAddress("127.0.0.1", ProxyFetcher.MIXED_PORT)
+        )
+        val client = OkHttpClient.Builder()
+            .proxy(proxy)
+            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, TimeUnit.SECONDS)
+            .callTimeout(timeoutSec + 5, TimeUnit.SECONDS)
+            .build()
+        fun get(url: String): String? = runCatching {
+            client.newCall(Request.Builder().url(url).build())
+                .execute().use { r ->
+                    if (!r.isSuccessful) null
+                    else r.body?.string()?.takeIf { it.isNotBlank() }
                 }
-                .toMap()
-            val ip = fields["ip"]?.takeIf { it.isNotBlank() }
-                ?: return@runCatching null
-            TraceResult(ip, fields["loc"])
         }.getOrNull()
+        get("https://www.cloudflare.com/cdn-cgi/trace")?.let { text ->
+            val fields = text.lineSequence().mapNotNull { line ->
+                val parts = line.split("=", limit = 2)
+                if (parts.size == 2) parts[0] to parts[1] else null
+            }.toMap()
+            fields["ip"]?.takeIf { it.isNotBlank() }?.let {
+                return TraceResult(it, fields["loc"])
+            }
+        }
+        get("https://ipapi.co/json/")
+            ?.let { body ->
+                runCatching {
+                    val json = JSONObject(body)
+                    val ip = json.optString("ip")
+                    if (ip.isNotBlank()) return TraceResult(
+                        ip,
+                        json.optString("country_code")
+                            .takeIf { it.isNotBlank() }
+                    )
+                }
+            }
+        get("https://api.ipify.org?format=json")?.let { body ->
+            runCatching {
+                val ip = JSONObject(body).optString("ip")
+                if (ip.isNotBlank()) return TraceResult(ip, null)
+            }
+        }
+        return null
+    }
 
     private fun controllerClient(): OkHttpClient =
         OkHttpClient.Builder()
@@ -261,7 +288,7 @@ object ProxyCoreController {
     /**
      * Free lists mislabel countries (a "Japan" node exiting in
      * Singapore). Pins nodes fastest-first, checking the real exit
-     * country via trace, up to 6 attempts; keeps the first match.
+     * country via trace, up to 10 attempts; keeps the first match.
      * If none match, keeps the fastest working node and posts an
      * honest notice instead of pretending.
      */
@@ -278,10 +305,13 @@ object ProxyCoreController {
         val delays = nodeDelays(context)
         val ordered = nodes.sortedBy { delays[it.name] ?: Int.MAX_VALUE }
         var fastestWorking: Pair<ProxyNode, TraceResult>? = null
-        val attempts = ordered.take(6)
+        val attempts = ordered
+            .filter { delays.isEmpty() || delays.containsKey(it.name) }
+            .take(10)
+            .ifEmpty { ordered.take(10) }
         for (node in attempts) {
             if (!selectNode(context, node.name)) continue
-            val trace = traceThroughProxy(timeoutSec = 8) ?: continue
+            val trace = traceThroughProxy(timeoutSec = 15) ?: continue
             if (fastestWorking == null) fastestWorking = node to trace
             if (expected == null ||
                 trace.loc.equals(expected, ignoreCase = true)
@@ -304,9 +334,10 @@ object ProxyCoreController {
             // No node answered trace; keep the fastest by delay and
             // let refreshExitInfo retry. State stays honest (no IP).
             ordered.firstOrNull()?.let { selectNode(context, it.name) }
-            _notice.value =
-                "Could not verify the exit IP yet; " +
-                    "servers may be slow or dead."
+            // Stay ON, keep verifying in background; no failure
+            // toast for what is usually just a slow node.
+            _verifyingExit.value = true
+            scope.launch { retryExitVerification(context) }
         }
     }
 
@@ -325,13 +356,53 @@ object ProxyCoreController {
         )
         _exitInfo.value =
             listOfNotNull(trace.ip, trace.loc).joinToString(" · ")
+        _verifyingExit.value = false
+    }
+
+    /** Background exit-IP retry for ~3 minutes after ON. */
+    private suspend fun retryExitVerification(context: Context) {
+        repeat(12) {
+            if (_state.value != State.ON &&
+                _state.value != State.STARTING
+            ) {
+                _verifyingExit.value = false
+                return
+            }
+            if (_exitDetails.value != null) {
+                _verifyingExit.value = false
+                return
+            }
+            kotlinx.coroutines.delay(10_000)
+            val trace = traceThroughProxy(timeoutSec = 15)
+            if (trace != null) {
+                val node = currentNodes.firstOrNull {
+                    it.name == fastestNodeName(context)
+                } ?: currentNodes.firstOrNull()
+                if (node != null) publishExit(context, node, trace)
+                else {
+                    _exitDetails.value = ExitDetails(
+                        trace.ip, trace.loc, null, null, null
+                    )
+                    _verifyingExit.value = false
+                }
+                refreshExitInfo(context)
+                return
+            }
+        }
+        _verifyingExit.value = false
     }
 
     /** Exit IP/country/city through the proxy + fastest node name. */
     fun refreshExitInfo(context: Context) {
         val appContext = context.applicationContext
         scope.launch {
-            val trace = traceThroughProxy() ?: return@launch
+            val trace = traceThroughProxy() ?: run {
+                if (_exitDetails.value == null) {
+                    _verifyingExit.value = true
+                    retryExitVerification(appContext)
+                }
+                return@launch
+            }
             val proxy = Proxy(
                 Proxy.Type.HTTP,
                 InetSocketAddress("127.0.0.1", ProxyFetcher.MIXED_PORT)
