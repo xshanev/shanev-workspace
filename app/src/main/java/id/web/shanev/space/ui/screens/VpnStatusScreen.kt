@@ -469,9 +469,10 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                     CardDivider()
                     DetailRow("ISP", isp)
                 }
-                if (exit?.org != null && exit.org != exit.isp) {
+                val exitOrg = exit?.org
+                if (exitOrg != null && exitOrg != exit?.isp) {
                     CardDivider()
-                    DetailRow("Organization", exit.org!!)
+                    DetailRow("Organization", exitOrg)
                 }
                 exit?.asn?.let { asn ->
                     CardDivider()
