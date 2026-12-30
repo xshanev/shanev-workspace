@@ -73,7 +73,7 @@ jobs:
             maestro test .maestro/preview.yaml || true
             find . -name "*.png" -newer app/build/outputs/apk/debug/app-debug.apk | head -20
             find ~/.maestro -name "*.png" 2>/dev/null | head -20
-            for f in $(find . ~/.maestro -maxdepth 4 -name "0*.png" 2>/dev/null); do cp "$f" screenshots/ 2>/dev/null || true; done
+            find ~/.maestro -name "0*.png" -exec cp {} screenshots/ \; 2>/dev/null || true
             ls -lh screenshots/
             sleep 2
             kill $RECORD_PID || true
