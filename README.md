@@ -18,7 +18,7 @@ stays on your phone: no server, no Shanev account, no analytics.
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 [![Website](https://img.shields.io/badge/Website-shanevspace.pages.dev-8b5cf6?style=for-the-badge)](https://shanevspace.pages.dev)
 
-> Android 8.0+ · ~4 MB APK · MIT licensed · Created by [xshanev](https://github.com/xshanev)
+> Android 8.0+ · arm64 (64-bit) devices only · ~28 MB APK (includes the bundled Mihomo proxy core) · MIT licensed · Created by [xshanev](https://github.com/xshanev)
 
 > **Official source only.** Shanev Space is distributed only through
 > [shanevspace.pages.dev](https://shanevspace.pages.dev) and the official

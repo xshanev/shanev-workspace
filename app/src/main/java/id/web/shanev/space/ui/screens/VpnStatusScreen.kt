@@ -490,8 +490,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "Routes web traffic in Shanev Space through a " +
-                        "free ${location.label} server. The Mihomo " +
-                        "core downloads once (~24 MB). No system VPN " +
+                        "free ${location.label} server. No system VPN " +
                         "permission needed.",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary

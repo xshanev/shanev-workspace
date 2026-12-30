@@ -36,8 +36,8 @@ android {
         applicationId = "id.web.shanev.space"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.0.15"
+        versionCode = 17
+        versionName = "1.0.16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -87,6 +87,20 @@ android {
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Extract libmihomo.so to nativeLibraryDir at install time.
+        // That directory is executable under SELinux on targetSdk 36;
+        // filesDir is not (W^X, error=13 Permission denied).
+        jniLibs.useLegacyPackaging = true
+    }
+    // Bundled Mihomo core is arm64-only; ship a single arm64 APK.
+    // 32-bit devices are not supported.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
+        }
     }
 }
 

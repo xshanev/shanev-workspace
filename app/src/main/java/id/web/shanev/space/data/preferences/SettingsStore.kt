@@ -49,12 +49,14 @@ data class AppSettings(
     val dismissedUpdateVersion: String = "",
     /** Last update version already announced via system notification. */
     val lastNotifiedUpdateVersion: String = "",
-    /** In-app proxy (on-demand Mihomo) enabled. */
+    /** In-app proxy (bundled Mihomo) enabled. */
     val proxyEnabled: Boolean = false,
     /** Proxy location: SINGAPORE, JAPAN or CUSTOM (ProxyLocation). */
     val proxyLocation: String = "SINGAPORE",
     /** User-imported proxy links (vless/trojan/ss/vmess, one per line). */
-    val proxyCustomConfig: String = ""
+    val proxyCustomConfig: String = "",
+    /** Per-website auto-allow flags, encoded by AiSiteConfig. */
+    val siteAutoAllow: String = ""
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
@@ -90,6 +92,7 @@ class SettingsStore(private val context: Context) {
         val proxyEnabled = booleanPreferencesKey("proxy_enabled")
         val proxyLocation = stringPreferencesKey("proxy_location")
         val proxyCustom = stringPreferencesKey("proxy_custom_config")
+        val siteAutoAllow = stringPreferencesKey("site_auto_allow")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -123,7 +126,8 @@ class SettingsStore(private val context: Context) {
             lastNotifiedUpdateVersion = prefs[Keys.lastNotifiedUpdate] ?: "",
             proxyEnabled = prefs[Keys.proxyEnabled] ?: false,
             proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
-            proxyCustomConfig = prefs[Keys.proxyCustom] ?: ""
+            proxyCustomConfig = prefs[Keys.proxyCustom] ?: "",
+            siteAutoAllow = prefs[Keys.siteAutoAllow] ?: ""
         )
     }
 
@@ -161,7 +165,8 @@ class SettingsStore(private val context: Context) {
                 lastNotifiedUpdateVersion = prefs[Keys.lastNotifiedUpdate] ?: "",
                 proxyEnabled = prefs[Keys.proxyEnabled] ?: false,
                 proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
-                proxyCustomConfig = prefs[Keys.proxyCustom] ?: ""
+                proxyCustomConfig = prefs[Keys.proxyCustom] ?: "",
+                siteAutoAllow = prefs[Keys.siteAutoAllow] ?: ""
             )
             val next = transform(current)
             prefs[Keys.themeMode] = next.themeMode.name
@@ -194,6 +199,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxyEnabled] = next.proxyEnabled
             prefs[Keys.proxyLocation] = next.proxyLocation
             prefs[Keys.proxyCustom] = next.proxyCustomConfig
+            prefs[Keys.siteAutoAllow] = next.siteAutoAllow
         }
     }
 }

@@ -7,14 +7,15 @@ import java.net.Socket
 import java.security.SecureRandom
 
 /**
- * Runs the on-demand Mihomo core (downloaded to filesDir by
- * [CoreDownloader]) as a child process.
+ * Runs the bundled Mihomo core as a child process.
  *
- * Note: Android 10+ W^X policy can block executing binaries from
- * app-private storage on some devices/OEMs for targetSdk 29+ apps.
- * When that happens ProcessBuilder.start() throws or the process
- * dies instantly; [start] surfaces that as an honest error instead
- * of pretending the proxy is on.
+ * The binary ships in the APK as jniLibs/arm64-v8a/libmihomo.so
+ * (fetched in CI by scripts/fetch-mihomo.py) and Android extracts it
+ * to nativeLibraryDir at install time (useLegacyPackaging +
+ * extractNativeLibs). nativeLibraryDir is executable under SELinux
+ * on targetSdk 36; filesDir is not — running a downloaded binary
+ * from app storage fails with error=13 Permission denied (W^X).
+ * Only the config/log live in filesDir/mihomo.
  */
 object MihomoProcessManager {
 
@@ -59,9 +60,13 @@ object MihomoProcessManager {
     fun start(context: Context, timeoutMs: Long = 20_000) {
         if (isRunning && healthCheck()) return
         stop()
-        val binary = CoreDownloader.binaryFile(context)
-        check(binary.exists()) { "Mihomo core is not downloaded yet" }
-        binary.setExecutable(true, false)
+        val binary = File(
+            context.applicationInfo.nativeLibraryDir, "libmihomo.so"
+        )
+        check(binary.exists()) {
+            "Mihomo core is missing from this build " +
+                "(nativeLibraryDir/libmihomo.so not found)"
+        }
         val dir = workDir(context)
         val logFile = File(dir, "mihomo.log")
         if (logFile.exists() && logFile.length() > 512 * 1024) {
@@ -79,18 +84,16 @@ object MihomoProcessManager {
                 .start()
         } catch (failure: Exception) {
             throw IllegalStateException(
-                "Could not execute the downloaded Mihomo core. " +
-                    "Some Android versions block running binaries from " +
-                    "app storage (W^X). (${failure.message})"
+                "Could not execute the bundled Mihomo core. " +
+                    "(${failure.message})"
             )
         }
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (process?.isAlive != true) {
                 throw IllegalStateException(
-                    "Mihomo core exited immediately. This device may " +
-                        "block executing downloaded binaries, or the " +
-                        "proxy config was rejected."
+                    "Mihomo core exited immediately; the proxy " +
+                        "config may have been rejected."
                 )
             }
             if (healthCheck()) return

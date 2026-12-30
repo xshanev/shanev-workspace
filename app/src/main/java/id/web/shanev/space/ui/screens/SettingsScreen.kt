@@ -165,8 +165,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                                 proxyError ?: "Could not start"
                             ProxyCoreController.State.OFF ->
                                 "Route web traffic through a free " +
-                                    "Singapore/Japan server. Core " +
-                                    "downloads once (~24 MB). No system " +
+                                    "Singapore/Japan server. No system " +
                                     "VPN needed."
                         },
                         checked = settings.proxyEnabled,

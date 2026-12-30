@@ -19,7 +19,7 @@ akun Shanev, tidak ada analytics.
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 [![Website](https://img.shields.io/badge/Website-shanevspace.pages.dev-8b5cf6?style=for-the-badge)](https://shanevspace.pages.dev)
 
-> Android 8.0+ · APK ~4 MB · Lisensi MIT · Dibuat oleh [xshanev](https://github.com/xshanev)
+> Android 8.0+ · hanya perangkat arm64 (64-bit) · APK ~28 MB (termasuk core proxy Mihomo bawaan) · Lisensi MIT · Dibuat oleh [xshanev](https://github.com/xshanev)
 
 > **Hanya dari sumber resmi.** Shanev Space hanya didistribusikan lewat
 > [shanevspace.pages.dev](https://shanevspace.pages.dev) dan

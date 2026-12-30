@@ -22,8 +22,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
- * Orchestrates the in-app proxy: download Mihomo core on first use ->
- * fetch free SG/JP nodes (or parse custom import) -> write config ->
+ * Orchestrates the in-app proxy: fetch free SG/JP nodes (or parse
+ * custom import) -> write config ->
  * start core -> health-check -> only then route WebView traffic
  * through 127.0.0.1:10809, so the real IP is not leaked to pages
  * loaded after enabling. No system VpnService involved.
@@ -40,7 +40,7 @@ object ProxyCoreController {
     private val _state = MutableStateFlow(State.OFF)
     val state: StateFlow<State> = _state
 
-    /** Human-readable progress while starting, e.g. download percent. */
+    /** Human-readable progress while starting. */
     private val _statusText = MutableStateFlow<String?>(null)
     val statusText: StateFlow<String?> = _statusText
 
@@ -97,25 +97,6 @@ object ProxyCoreController {
         val appContext = context.applicationContext
         scope.launch {
             val ok = runCatching {
-                if (!CoreDownloader.isDownloaded(appContext)) {
-                    _statusText.value = "Downloading Mihomo core…"
-                    val progressJob = launch {
-                        CoreDownloader.progress.collect { progress ->
-                            if (progress != null) {
-                                _statusText.value =
-                                    "Downloading Mihomo core " +
-                                        "${progress.percent}% " +
-                                        "(${formatMb(progress.downloadedBytes)}" +
-                                        " / ${formatMb(progress.totalBytes)})"
-                            }
-                        }
-                    }
-                    try {
-                        CoreDownloader.ensureCore(appContext)
-                    } finally {
-                        progressJob.cancel()
-                    }
-                }
                 _statusText.value = when (location) {
                     ProxyLocation.CUSTOM -> "Reading imported nodes…"
                     else -> "Finding ${location.label} servers…"
@@ -263,9 +244,6 @@ object ProxyCoreController {
         }
     }
 
-    private fun formatMb(bytes: Long): String =
-        if (bytes <= 0) "?"
-        else String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
 
     private suspend fun setProxyOverride() {
         val config = ProxyConfig.Builder()

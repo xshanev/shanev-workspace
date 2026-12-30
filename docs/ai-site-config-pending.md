@@ -1,6 +1,11 @@
 # AI site special configuration — pending research
 
-Status: PENDING (research only, checked 2026-12-30). No implementation yet.
+Status: MVP IMPLEMENTED 2026-12-30 (unreleased): per-website auto-allow toggles
+(mic/camera/location/in-page notifications) in viewer More menu, Usage/limits
+opens official page in preview panel for known AI hosts, optional default-OFF
+auto-approve in-page prompts (known hosts, exact-match, dialog-only,
+danger-word exclusion, toast per click). Badge (Option B) still pending
+on-device verification.
 User request: per-AI-site config in viewer More menu (three-dot) for claude.ai,
 grok.com, muse.ai, chatgpt.com, etc. — auto-allow permission/question prompts,
 and show remaining tokens/context. Checked one by one; unverified items marked.

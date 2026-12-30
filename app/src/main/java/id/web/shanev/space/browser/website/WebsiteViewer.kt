@@ -108,6 +108,9 @@ import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.database.AccountEntity
 import id.web.shanev.space.data.database.WebsiteEntity
+import id.web.shanev.space.domain.AiSiteConfig
+import id.web.shanev.space.domain.AutoApproveBridge
+import id.web.shanev.space.domain.SiteAutoAllow
 import id.web.shanev.space.domain.UrlResult
 import id.web.shanev.space.domain.UrlValidator
 import id.web.shanev.space.domain.UsernameDetector
@@ -305,6 +308,30 @@ fun WebsiteViewerScreen(
     val latestAccount by rememberUpdatedState(account)
     val latestWebsite by rememberUpdatedState(website)
     val latestSettings by rememberUpdatedState(settings)
+
+    // Per-website auto-allow (AI sites ask for mic/camera repeatedly).
+    val siteAutoAllow = AiSiteConfig.decode(settings.siteAutoAllow, website.id)
+    val latestAutoAllow by rememberUpdatedState(siteAutoAllow)
+    fun setSiteAutoAllow(value: SiteAutoAllow) {
+        viewModel.updateSettings {
+            it.copy(
+                siteAutoAllow = AiSiteConfig.encode(
+                    it.siteAutoAllow, website.id, value
+                )
+            )
+        }
+    }
+    fun applyAutoApprove(view: WebView?) {
+        val host = UrlValidator.hostOf(webView?.url ?: currentUrl)
+            ?: UrlValidator.hostOf(website.url)
+        if (latestAutoAllow.autoApprovePrompts &&
+            AiSiteConfig.isKnownAiHost(host)
+        ) {
+            view?.evaluateJavascript(AutoApproveBridge.START_SCRIPT, null)
+        } else {
+            view?.evaluateJavascript(AutoApproveBridge.STOP_SCRIPT, null)
+        }
+    }
 
     // -- File upload --------------------------------------------------------
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -573,10 +600,12 @@ fun WebsiteViewerScreen(
                 if (s.notificationsEnabled &&
                     latestWebsite.notificationEnabled &&
                     latestAccount.notificationEnabled &&
+                    latestAutoAllow.notifications &&
                     s.javaScriptEnabled
                 ) {
                     view.evaluateJavascript(WebNotificationBridge.SHIM_SCRIPT, null)
                 }
+                if (s.javaScriptEnabled) applyAutoApprove(view)
             }
 
             override fun doUpdateVisitedHistory(
@@ -747,8 +776,37 @@ fun WebsiteViewerScreen(
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
-                // Ask the user first; never grant camera/mic silently.
-                permissionRequest = request
+                // Auto-allow only when the user enabled it for this website
+                // and every requested resource is covered. Android runtime
+                // permission is still requested once if missing; it cannot
+                // and should not be bypassed.
+                val resources = request.resources.toList()
+                val auto = latestAutoAllow
+                val covered = resources.isNotEmpty() && resources.all { resource ->
+                    when (resource) {
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> auto.camera
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> auto.microphone
+                        else -> false
+                    }
+                }
+                if (covered) {
+                    val runtimePermissions = buildList {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in resources) {
+                            add(Manifest.permission.CAMERA)
+                        }
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in resources) {
+                            add(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                    requestRuntimePermissions(
+                        runtimePermissions,
+                        onGranted = { request.grant(request.resources) },
+                        onDenied = { request.deny() }
+                    )
+                } else {
+                    // Ask the user first; never grant camera/mic silently.
+                    permissionRequest = request
+                }
             }
 
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
@@ -759,7 +817,15 @@ fun WebsiteViewerScreen(
                 origin: String,
                 callback: GeolocationPermissions.Callback
             ) {
-                geoRequest = GeoRequest(origin, callback)
+                if (latestAutoAllow.location) {
+                    requestRuntimePermissions(
+                        listOf(Manifest.permission.ACCESS_FINE_LOCATION),
+                        onGranted = { callback.invoke(origin, true, true) },
+                        onDenied = { callback.invoke(origin, false, false) }
+                    )
+                } else {
+                    geoRequest = GeoRequest(origin, callback)
+                }
             }
 
             override fun onJsAlert(
@@ -888,7 +954,8 @@ fun WebsiteViewerScreen(
                 isEnabled = {
                     latestSettings.notificationsEnabled &&
                         latestWebsite.notificationEnabled &&
-                        latestAccount.notificationEnabled
+                        latestAccount.notificationEnabled &&
+                        latestAutoAllow.notifications
                 },
                 onNotification = { notification ->
                     viewModel.recordNotification(
@@ -899,6 +966,20 @@ fun WebsiteViewerScreen(
                 }
             ),
             WebNotificationBridge.BRIDGE_NAME
+        )
+        view.removeJavascriptInterface(AutoApproveBridge.BRIDGE_NAME)
+        view.addJavascriptInterface(
+            AutoApproveBridge { label ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(
+                        context,
+                        "Auto-approved in-page prompt" +
+                            if (label.isBlank()) "" else " ($label)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            AutoApproveBridge.BRIDGE_NAME
         )
     }
 
@@ -1526,6 +1607,119 @@ fun WebsiteViewerScreen(
                 MenuRow(R.drawable.ic_activity, "VPN status") {
                     showMore = false
                     onOpenVpnStatus()
+                }
+                // -- AI site / auto-allow -----------------------------------
+                run {
+                    val host = UrlValidator.hostOf(currentUrl)
+                        ?: UrlValidator.hostOf(website.url)
+                    val knownAi = AiSiteConfig.isKnownAiHost(host)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        if (knownAi) {
+                            "AI site · auto-allow for ${website.name}"
+                        } else {
+                            "Auto-allow for ${website.name}"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.accent
+                    )
+                    Text(
+                        "Skip Shanev's permission dialog for this website. " +
+                            "Android may still ask once for the system permission.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    MenuRow(
+                        R.drawable.ic_mic, "Auto-allow microphone",
+                        trailing = if (siteAutoAllow.microphone) "On" else "Off"
+                    ) {
+                        setSiteAutoAllow(
+                            siteAutoAllow.copy(
+                                microphone = !siteAutoAllow.microphone
+                            )
+                        )
+                    }
+                    MenuRow(
+                        R.drawable.ic_video, "Auto-allow camera",
+                        trailing = if (siteAutoAllow.camera) "On" else "Off"
+                    ) {
+                        setSiteAutoAllow(
+                            siteAutoAllow.copy(camera = !siteAutoAllow.camera)
+                        )
+                    }
+                    MenuRow(
+                        R.drawable.ic_map_pin, "Auto-allow location",
+                        trailing = if (siteAutoAllow.location) "On" else "Off"
+                    ) {
+                        setSiteAutoAllow(
+                            siteAutoAllow.copy(
+                                location = !siteAutoAllow.location
+                            )
+                        )
+                    }
+                    MenuRow(
+                        R.drawable.ic_bell, "In-page notifications",
+                        trailing = if (siteAutoAllow.notifications) "On" else "Off"
+                    ) {
+                        setSiteAutoAllow(
+                            siteAutoAllow.copy(
+                                notifications = !siteAutoAllow.notifications
+                            )
+                        )
+                    }
+                    if (knownAi) {
+                        MenuRow(
+                            R.drawable.ic_check,
+                            "Auto-approve in-page prompts",
+                            trailing = if (siteAutoAllow.autoApprovePrompts) {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        ) {
+                            val next = !siteAutoAllow.autoApprovePrompts
+                            setSiteAutoAllow(
+                                siteAutoAllow.copy(autoApprovePrompts = next)
+                            )
+                            if (next) {
+                                Toast.makeText(
+                                    context,
+                                    "Warning: Shanev will click Approve/Allow/" +
+                                        "Setuju buttons in approval dialogs " +
+                                        "for you. Turn this off if unsure.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                webView?.evaluateJavascript(
+                                    AutoApproveBridge.START_SCRIPT, null
+                                )
+                            } else {
+                                webView?.evaluateJavascript(
+                                    AutoApproveBridge.STOP_SCRIPT, null
+                                )
+                            }
+                        }
+                        val usageUrl = AiSiteConfig.usageUrlFor(host)
+                        if (usageUrl != null) {
+                            MenuRow(R.drawable.ic_gauge, "Usage / limits") {
+                                showMore = false
+                                AiSiteConfig.usageHintFor(host)?.let { hint ->
+                                    Toast.makeText(
+                                        context, hint, Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                                previewUrl = usageUrl
+                            }
+                            Text(
+                                "Official usage page for this account. AI sites " +
+                                    "show % used and reset time, not exact " +
+                                    "remaining tokens.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                 }
                 MenuRow(
                     R.drawable.ic_trash_2, "Clear account data",
