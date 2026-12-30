@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shanev Space — Multiple websites. Multiple accounts. One app.</title>
+<meta name="description" content="Shanev Space is a free, open-source Android multi-account website workspace. Genuine session isolation, centralized notifications, no server, no passwords stored.">
+<style>
+:root{--bg:#050507;--surface:#101014;--surface2:#17171d;--text:#f4f4f7;--muted:#a7a7b3;--accent:#a855f7;--accent2:#7c3aed;--border:#26262f}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.6;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0;background:radial-gradient(700px 420px at 50% -80px,rgba(168,85,247,.28),transparent 65%);pointer-events:none}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px;position:relative}
+header{display:flex;justify-content:space-between;align-items:center;padding:20px 0}
+.logo{display:flex;gap:12px;align-items:center;font-weight:800;font-size:20px}
+.logo-mark{width:40px;height:40px;border-radius:12px;background:linear-gradient(145deg,#c084fc,#7c3aed);display:grid;place-items:center;font-size:20px;color:#fff}
+.lang{display:flex;border:1px solid var(--border);border-radius:999px;overflow:hidden}
+.lang button{background:transparent;color:var(--muted);border:0;padding:7px 16px;font:inherit;font-weight:600;cursor:pointer}
+.lang button.active{background:var(--accent2);color:#fff}
+.hero{text-align:center;padding:56px 0 30px}
+.badge{display:inline-block;border:1px solid rgba(168,85,247,.5);color:#d8b4fe;border-radius:999px;padding:5px 14px;font-size:13px;font-weight:600;margin-bottom:20px}
+h1{font-size:clamp(38px,7vw,64px);line-height:1.08;letter-spacing:-.02em}
+h1 .grad{background:linear-gradient(90deg,#c084fc,#818cf8);-webkit-background-clip:text;background-clip:text;color:transparent}
+.tagline{color:var(--muted);font-size:clamp(16px,2.6vw,20px);max-width:680px;margin:20px auto 30px}
+.cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:9px;padding:14px 28px;border-radius:999px;font-weight:700;text-decoration:none;font-size:16px;transition:transform .15s,box-shadow .15s}
+.btn:hover{transform:translateY(-2px)}
+.btn-primary{background:linear-gradient(135deg,#a855f7,#7c3aed);color:#fff;box-shadow:0 10px 32px rgba(139,92,246,.4)}
+.btn-ghost{border:1px solid var(--border);color:var(--text);background:rgba(255,255,255,.03)}
+.meta{color:var(--muted);font-size:14px;margin-top:16px}
+.phones{display:flex;gap:26px;justify-content:center;align-items:flex-end;padding:44px 0 10px;flex-wrap:wrap}
+.phone{width:238px;border:3px solid #2c2c35;border-radius:40px;padding:9px;background:#000;box-shadow:0 30px 70px rgba(0,0,0,.65),0 0 0 1px #000;position:relative;flex:none}
+.phone::before{content:"";position:absolute;top:20px;left:50%;transform:translateX(-50%);width:13px;height:13px;border-radius:50%;background:#111;border:2px solid #26262f;z-index:2}
+.phone img{width:100%;display:block;border-radius:32px}
+.phone.main{width:272px}
+section{padding:56px 0 8px}
+h2{font-size:clamp(26px,4.5vw,36px);letter-spacing:-.01em;text-align:center;margin-bottom:12px}
+.sub{color:var(--muted);text-align:center;max-width:640px;margin:0 auto 36px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:16px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:24px}
+.card .ic{width:44px;height:44px;border-radius:13px;background:rgba(168,85,247,.16);display:grid;place-items:center;margin-bottom:14px}
+.card .ic svg{width:22px;height:22px;stroke:#c084fc;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.card h3{font-size:18px;margin-bottom:7px}
+.card p{color:var(--muted);font-size:15px}
+.gallery{display:flex;gap:22px;overflow-x:auto;padding:10px 4px 26px;scroll-snap-type:x mandatory}
+.gallery figure{scroll-snap-align:center;text-align:center;flex:none}
+.gallery figcaption{color:var(--muted);font-size:14px;margin-top:14px;font-weight:600}
+.privacy{background:var(--surface);border:1px solid var(--border);border-radius:24px;padding:34px;max-width:760px;margin:0 auto}
+.privacy ul{list-style:none}
+.privacy li{padding:9px 0 9px 30px;position:relative;color:var(--muted)}
+.privacy li::before{content:"✓";position:absolute;left:2px;color:var(--accent);font-weight:800}
+.privacy li b{color:var(--text)}
+footer{text-align:center;color:var(--muted);padding:56px 0 40px;font-size:15px}
+footer a{color:#c084fc;text-decoration:none}
+@media(max-width:640px){.phone.main{width:238px}.privacy{padding:24px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="logo"><div class="logo-mark">▦</div>Shanev Space</div>
+  <div class="lang"><button id="btn-en" class="active" onclick="setLang('en')">EN</button><button id="btn-id" onclick="setLang('id')">ID</button></div>
+</header>
+
+<div class="hero">
+  <div class="badge" data-en="Open source · MIT license · Free" data-id="Open source · Lisensi MIT · Gratis">Open source · MIT license · Free</div>
+  <h1 data-en='Multiple websites.<br>Multiple accounts.<br><span class="grad">One space.</span>' data-id='Banyak website.<br>Banyak akun.<br><span class="grad">Satu space.</span>'>Multiple websites.<br>Multiple accounts.<br><span class="grad">One space.</span></h1>
+  <p class="tagline" data-en="Shanev Space is an Android workspace for all your website accounts. Every account keeps its own isolated login session, notifications land in one center, and everything stays on your phone — no server, no passwords stored." data-id="Shanev Space adalah workspace Android untuk semua akun websitemu. Tiap akun punya sesi login terpisah, notifikasi masuk ke satu pusat, dan semuanya tetap di HP kamu — tanpa server, tanpa menyimpan password.">Shanev Space is an Android workspace for all your website accounts. Every account keeps its own isolated login session, notifications land in one center, and everything stays on your phone — no server, no passwords stored.</p>
+  <div class="cta">
+    <a class="btn btn-primary" href="https://github.com/xshanev/shanev-workspace/releases/latest">⬇ <span data-en="Download APK" data-id="Download APK">Download APK</span></a>
+    <a class="btn btn-ghost" href="https://github.com/xshanev/shanev-workspace">GitHub</a>
+  </div>
+  <p class="meta" data-en="v1.0.12 · Android 8.0+ · ~3.5 MB · Updates install from inside the app" data-id="v1.0.12 · Android 8.0+ · ~3,5 MB · Update bisa dipasang dari dalam aplikasi">v1.0.12 · Android 8.0+ · ~3.5 MB · Updates install from inside the app</p>
+  <div class="phones">
+    <div class="phone"><img src="screenshots/websites.png" alt="Website workspaces"></div>
+    <div class="phone main"><img src="screenshots/home.png" alt="Shanev Space home"></div>
+    <div class="phone"><img src="screenshots/settings.png" alt="Settings"></div>
+  </div>
+</div>
+
+<section>
+  <h2 data-en="Built for many accounts" data-id="Dibuat untuk banyak akun">Built for many accounts</h2>
+  <p class="sub" data-en="Not a browser clone — a workspace manager with real per-account isolation." data-id="Bukan kloningan browser — manajer workspace dengan isolasi per akun yang sungguhan.">Not a browser clone — a workspace manager with real per-account isolation.</p>
+  <div class="grid">
+    <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/></svg></div>
+      <h3 data-en="Genuine session isolation" data-id="Isolasi sesi sungguhan">Genuine session isolation</h3>
+      <p data-en="Each account runs in its own AndroidX WebKit profile — separate cookies, local storage, IndexedDB and cache. Switching never mixes logins." data-id="Tiap akun jalan di profil AndroidX WebKit sendiri — cookie, local storage, IndexedDB, dan cache terpisah. Pindah akun tidak mencampur login.">Each account runs in its own AndroidX WebKit profile — separate cookies, local storage, IndexedDB and cache. Switching never mixes logins.</p></div>
+    <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></div>
+      <h3 data-en="Centralized notifications" data-id="Notifikasi terpusat">Centralized notifications</h3>
+      <p data-en="One center grouped by website and account. In-page notifications plus optional badge polling — honestly periodic, never fake real-time push." data-id="Satu pusat dikelompokkan per website dan akun. Notifikasi dalam halaman plus badge polling opsional — jujur berkala, tidak pura-pura push real-time.">One center grouped by website and account. In-page notifications plus optional badge polling — honestly periodic, never fake real-time push.</p></div>
+    <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 15h18"/></svg></div>
+      <h3 data-en="Link preview panel" data-id="Panel pratinjau link">Link preview panel</h3>
+      <p data-en="Cross-site links open as a preview sheet with a full-page button, so you never lose your place." data-id="Link ke situs lain terbuka sebagai panel pratinjau dengan tombol halaman penuh, jadi kamu tidak kehilangan posisi.">Cross-site links open as a preview sheet with a full-page button, so you never lose your place.</p></div>
+    <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg></div>
+      <h3 data-en="Fullscreen &amp; picture-in-picture" data-id="Fullscreen &amp; picture-in-picture">Fullscreen &amp; picture-in-picture</h3>
+      <p data-en="Hide the app UI and use the site like a native app, with an edge assistive pill to bring controls back — or shrink it to a floating window." data-id="Sembunyikan UI aplikasi dan pakai situs seperti aplikasi native, dengan pill tepi untuk memunculkan kontrol lagi — atau kecilkan jadi jendela melayang.">Hide the app UI and use the site like a native app, with an edge assistive pill to bring controls back — or shrink it to a floating window.</p></div>
+    <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></div>
+      <h3 data-en="Developer tools" data-id="Developer tools">Developer tools</h3>
+      <p data-en="Eruda overlay that survives page changes, preserved console &amp; network logs, copy as cURL, and HAR export — desktop habits, on your phone." data-id="Overlay Eruda yang tidak hilang saat ganti halaman, log console &amp; network tersimpan, copy as cURL, dan ekspor HAR — kebiasaan desktop, di HP kamu.">Eruda overlay that survives page changes, preserved console &amp; network logs, copy as cURL, and HAR export — desktop habits, on your phone.</p></div>
+    <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+      <h3 data-en="App lock &amp; backup" data-id="Kunci aplikasi &amp; backup">App lock &amp; backup</h3>
+      <p data-en="PIN plus biometrics guard your sessions. Export a backup file and import it on another phone — no re-setup, no re-login for most sites." data-id="PIN plus biometrik menjaga sesimu. Ekspor file backup dan impor di HP lain — tanpa setup ulang, tanpa login ulang untuk kebanyakan situs.">PIN plus biometrics guard your sessions. Export a backup file and import it on another phone — no re-setup, no re-login for most sites.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2 data-en="A look inside" data-id="Lihat dalamnya">A look inside</h2>
+  <p class="sub" data-en="Deep black, amethyst accent, liquid-glass navigation — premium, but lightweight." data-id="Hitam pekat, aksen amethyst, navigasi liquid glass — premium, tapi ringan.">Deep black, amethyst accent, liquid-glass navigation — premium, but lightweight.</p>
+  <div class="gallery">
+    <figure><div class="phone"><img src="screenshots/home.png" alt="Home"></div><figcaption data-en="Home dashboard" data-id="Dashboard Home">Home dashboard</figcaption></figure>
+    <figure><div class="phone"><img src="screenshots/websites.png" alt="Websites"></div><figcaption data-en="Website workspaces" data-id="Workspace website">Website workspaces</figcaption></figure>
+    <figure><div class="phone"><img src="screenshots/add-website.png" alt="Add website"></div><figcaption data-en="Add any website" data-id="Tambah website apa saja">Add any website</figcaption></figure>
+    <figure><div class="phone"><img src="screenshots/settings.png" alt="Settings"></div><figcaption data-en="Settings" data-id="Pengaturan">Settings</figcaption></figure>
+    <figure><div class="phone"><img src="screenshots/lock.png" alt="App lock"></div><figcaption data-en="App lock" data-id="Kunci aplikasi">App lock</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2 data-en="Private by design" data-id="Privat sejak desain">Private by design</h2>
+  <p class="sub" data-en="Your accounts are yours. Shanev Space has nothing to collect." data-id="Akunmu milikmu. Shanev Space tidak punya apa-apa untuk dikumpulkan.">Your accounts are yours. Shanev Space has nothing to collect.</p>
+  <div class="privacy"><ul>
+    <li data-en="<b>No server, no analytics.</b> Everything stays on your device." data-id="<b>Tanpa server, tanpa analytics.</b> Semuanya tetap di perangkatmu."><b>No server, no analytics.</b> Everything stays on your device.</li>
+    <li data-en="<b>No passwords stored.</b> You sign in on the website itself." data-id="<b>Password tidak disimpan.</b> Kamu login di websitenya langsung."><b>No passwords stored.</b> You sign in on the website itself.</li>
+    <li data-en="<b>Sessions are app-private</b> and excluded from Android backup." data-id="<b>Sesi bersifat privat aplikasi</b> dan dikecualikan dari backup Android."><b>Sessions are app-private</b> and excluded from Android backup.</li>
+    <li data-en="<b>Open source (MIT).</b> Read every line on GitHub." data-id="<b>Open source (MIT).</b> Baca semua barisnya di GitHub."><b>Open source (MIT).</b> Read every line on GitHub.</li>
+  </ul></div>
+</section>
+
+<footer>
+  <p><span data-en="Created by" data-id="Dibuat oleh">Created by</span> <a href="https://github.com/xshanev">xshanev</a> · <a href="https://github.com/xshanev/shanev-workspace">github.com/xshanev/shanev-workspace</a></p>
+  <p style="margin-top:8px" data-en="Shanev Space is an Android app. Session isolation requires Android System WebView 113+." data-id="Shanev Space adalah aplikasi Android. Isolasi sesi butuh Android System WebView 113+.">Shanev Space is an Android app. Session isolation requires Android System WebView 113+.</p>
+</footer>
+</div>
+<script>
+function setLang(l){
+  document.documentElement.lang=l;
+  document.querySelectorAll('[data-en]').forEach(function(el){el.innerHTML=el.getAttribute('data-'+l);});
+  document.getElementById('btn-en').classList.toggle('active',l==='en');
+  document.getElementById('btn-id').classList.toggle('active',l==='id');
+  try{localStorage.setItem('shanev-lang',l);}catch(e){}
+}
+try{var saved=localStorage.getItem('shanev-lang');if(saved)setLang(saved);}catch(e){}
+</script>
+</body>
+</html>
