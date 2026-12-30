@@ -108,6 +108,44 @@ class SpaceRepository(private val context: Context) {
 
     suspend fun updateAccount(account: AccountEntity) = db.accountDao().update(account)
 
+    /** Imports a backup file; returns websites/accounts created. */
+    suspend fun importBackup(
+        imported: List<id.web.shanev.space.util.BackupManager.ImportedWebsite>
+    ): Pair<Int, Int> {
+        var siteCount = 0
+        var accountCount = 0
+        imported.forEach { site ->
+            val websiteId = addWebsite(
+                site.name, site.url, site.description, site.customIcon
+            )
+            siteCount++
+            site.accounts.forEach { account ->
+                val accountId = addAccount(websiteId, account.name)
+                accountCount++
+                val created = db.accountDao().getById(accountId)
+                if (created != null) {
+                    db.accountDao().update(
+                        created.copy(
+                            customIcon = account.customIcon,
+                            lastVisitedUrl = account.lastVisitedUrl,
+                            notificationEnabled = account.notificationEnabled
+                        )
+                    )
+                    withContext(Dispatchers.Main) {
+                        id.web.shanev.space.util.BackupManager
+                            .restoreCookies(
+                                created.profileId, site.url, account.cookies
+                            )
+                    }
+                }
+                account.bookmarks.forEach { (title, url) ->
+                    addBookmark(websiteId, accountId, title, url)
+                }
+            }
+        }
+        return siteCount to accountCount
+    }
+
     suspend fun renameAccount(account: AccountEntity, newName: String) =
         db.accountDao().update(account.copy(accountName = newName))
 

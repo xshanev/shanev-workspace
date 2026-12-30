@@ -95,6 +95,54 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
         mutableStateOf<id.web.shanev.space.util.AppUpdate?>(null)
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val exportLauncher = androidx.activity.compose
+        .rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts
+                .CreateDocument("application/json")
+        ) { uri ->
+            if (uri != null) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(
+                            viewModel.exportBackup()
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                    }
+                }.onSuccess {
+                    android.widget.Toast.makeText(
+                        context, "Backup exported", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }.onFailure {
+                    android.widget.Toast.makeText(
+                        context, "Export failed", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    val importLauncher = androidx.activity.compose
+        .rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts
+                .OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                val json = runCatching {
+                    context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.readText()
+                }.getOrNull()
+                if (json == null) {
+                    android.widget.Toast.makeText(
+                        context, "Could not read file",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    viewModel.importBackup(json) { message ->
+                        android.widget.Toast.makeText(
+                            context, message, android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
     var showLicenses by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
 
@@ -392,6 +440,28 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
             item { SectionHeader("Application") }
             item {
                 GroupCard {
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_download,
+                        title = "Export backup file",
+                        value = null,
+                        onClick = {
+                            exportLauncher.launch(
+                                "shanev-space-backup.json"
+                            )
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_upload,
+                        title = "Import backup file",
+                        value = null,
+                        onClick = {
+                            importLauncher.launch(
+                                arrayOf("application/json", "text/plain")
+                            )
+                        }
+                    )
+                    CardDivider()
                     SettingsNavRow(
                         iconRes = R.drawable.ic_refresh_ccw,
                         title = "Check for updates",

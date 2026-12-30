@@ -16,6 +16,19 @@ class ShanevApp : Application() {
     override fun onCreate() {
         super.onCreate()
 
+        // Record the last crash so it can be shown in Settings instead of
+        // the user only seeing "app stopped".
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                java.io.File(filesDir, "last-crash.txt").writeText(
+                    java.util.Date().toString() + "\n" +
+                        android.util.Log.getStackTraceString(error)
+                )
+            }
+            previousHandler?.uncaughtException(thread, error)
+        }
+
         // Enable Safe Browsing for all WebViews in the app.
         runCatching {
             WebViewCompat.startSafeBrowsing(this) { }

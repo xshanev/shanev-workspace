@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
@@ -197,8 +198,10 @@ fun WebsiteViewerScreen(
         val controller = androidx.core.view.WindowCompat
             .getInsetsController(window, window.decorView)
         if (fullscreen) {
+            // Fullscreen hides our UI and the navigation bar, but the
+            // status bar (clock/battery) stays, like a native app.
             controller.hide(
-                androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                androidx.core.view.WindowInsetsCompat.Type.navigationBars()
             )
             controller.systemBarsBehavior =
                 androidx.core.view.WindowInsetsControllerCompat
@@ -636,6 +639,12 @@ fun WebsiteViewerScreen(
                             else -> "*/*"
                         }
                     }
+                    .map { it.lowercase() }
+                    .filter {
+                        it.matches(
+                            Regex("[a-z0-9.+-]+/[a-z0-9.+-]+|\\*/\\*|[a-z]+/\\*")
+                        )
+                    }
                     .distinct()
                     .ifEmpty { listOf("*/*") }
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -891,12 +900,6 @@ fun WebsiteViewerScreen(
                 contentDescription = "Switch account",
                 onClick = { showSwitcher = true }
             )
-            Spacer(Modifier.width(8.dp))
-            IconCircleButton(
-                resId = R.drawable.ic_ellipsis,
-                contentDescription = "More options",
-                onClick = { showMore = true }
-            )
         }
 
         if (!ProfileManager.isSupported) {
@@ -1026,7 +1029,7 @@ fun WebsiteViewerScreen(
         }
 
         // -- New-account save bar ---------------------------------------------
-        if (isNewAccount && (!fullscreen || showChrome)) {
+        if (isNewAccount && (!fullscreen || showChrome) && !inPip) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1108,44 +1111,117 @@ fun WebsiteViewerScreen(
         }
     }
 
-    // -- AssistiveTouch-style floating button (fullscreen only) ----------------
-    if (fullscreen) {
+    // -- Edge assistive pill (fullscreen only) --------------------------------
+    // Soft-black elongated pill tucked against the screen edge, mostly
+    // transparent. Tap: expands and shows Shanev controls. Long-press
+    // (hold) then drag to move; on release it stays clear for 2 seconds,
+    // then smoothly tucks back to the nearest edge.
+    if (fullscreen && !inPip) {
+        var expanded by remember { mutableStateOf(false) }
+        var dragging by remember { mutableStateOf(false) }
+        var pillY by remember { mutableStateOf(420f) }
+        var pillX by remember { mutableStateOf(0f) }
+        var onLeftEdge by remember { mutableStateOf(true) }
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val screenWidthPx = with(density) {
+            androidx.compose.ui.platform.LocalConfiguration.current
+                .screenWidthDp.dp.toPx()
+        }
+        val pillWidthPx = with(density) { 54.dp.toPx() }
+        LaunchedEffect(expanded, dragging) {
+            if (expanded && !dragging) {
+                kotlinx.coroutines.delay(2000)
+                expanded = false
+                showChrome = false
+            }
+        }
+        val targetX = when {
+            dragging -> pillX
+            expanded -> if (onLeftEdge) 10f else screenWidthPx - pillWidthPx - 10f
+            else -> if (onLeftEdge) -pillWidthPx * 0.45f
+                    else screenWidthPx - pillWidthPx * 0.55f
+        }
+        val animatedX by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = targetX,
+            animationSpec = androidx.compose.animation.core.spring(
+                dampingRatio = androidx.compose.animation.core.Spring
+                    .DampingRatioMediumBouncy,
+                stiffness = androidx.compose.animation.core.Spring
+                    .StiffnessMediumLow
+            ),
+            label = "assistiveX"
+        )
+        val animatedY by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = pillY,
+            animationSpec = androidx.compose.animation.core.spring(
+                dampingRatio = androidx.compose.animation.core.Spring
+                    .DampingRatioNoBouncy,
+                stiffness = androidx.compose.animation.core.Spring
+                    .StiffnessMedium
+            ),
+            label = "assistiveY"
+        )
+        val pillAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (expanded || dragging) 0.92f else 0.38f,
+            label = "assistiveAlpha"
+        )
         Box(
             modifier = Modifier
-                .offset { assistiveOffset }
-                .size(52.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(palette.surface.copy(alpha = 0.72f))
+                .offset {
+                    androidx.compose.ui.unit.IntOffset(
+                        animatedX.toInt(), animatedY.toInt()
+                    )
+                }
+                .size(width = 54.dp, height = 34.dp)
+                .clip(RoundedCornerShape(17.dp))
+                .background(
+                    androidx.compose.ui.graphics.Color(0xFF111114)
+                        .copy(alpha = pillAlpha)
+                )
                 .border(
                     1.dp,
-                    palette.accent.copy(alpha = 0.65f),
-                    androidx.compose.foundation.shape.CircleShape
+                    androidx.compose.ui.graphics.Color.White
+                        .copy(alpha = 0.18f),
+                    RoundedCornerShape(17.dp)
                 )
                 .pointerInput(Unit) {
-                    detectDragGestures {
-                        change, dragAmount ->
-                        change.consume()
-                        assistiveOffset = androidx.compose.ui.unit.IntOffset(
-                            (assistiveOffset.x + dragAmount.x.toInt())
-                                .coerceAtLeast(0),
-                            (assistiveOffset.y + dragAmount.y.toInt())
-                                .coerceAtLeast(0)
-                        )
-                    }
+                    detectTapGestures(
+                        onTap = {
+                            expanded = !expanded
+                            showChrome = expanded
+                        },
+                        onDoubleTap = { fullscreen = false }
+                    )
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { showChrome = !showChrome },
-                        onLongPress = { fullscreen = false }
-                    )
+                    detectDragGesturesAfterLongPress(
+                            onDragStart = { offset ->
+                                dragging = true
+                                expanded = true
+                                pillX = animatedX
+                            },
+                            onDragEnd = {
+                                dragging = false
+                                onLeftEdge =
+                                    pillX + pillWidthPx / 2 < screenWidthPx / 2
+                                expanded = true
+                            },
+                            onDragCancel = { dragging = false }
+                        ) { change, dragAmount ->
+                            change.consume()
+                            pillX = (pillX + dragAmount.x)
+                                .coerceIn(0f, screenWidthPx - pillWidthPx)
+                            pillY = (pillY + dragAmount.y).coerceAtLeast(0f)
+                        }
                 },
             contentAlignment = Alignment.Center
         ) {
             ShanevIcon(
-                R.drawable.ic_layers,
+                R.drawable.ic_arrow_left,
                 "Shanev Space controls",
-                tint = palette.accent,
-                size = 24.dp
+                tint = androidx.compose.ui.graphics.Color.White
+                    .copy(alpha = if (expanded) 0.95f else 0.6f),
+                size = 18.dp
             )
         }
     }

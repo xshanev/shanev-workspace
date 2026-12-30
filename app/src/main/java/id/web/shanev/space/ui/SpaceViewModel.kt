@@ -164,6 +164,23 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
 
     // -- Settings ----------------------------------------------------------
 
+    fun exportBackup(): String =
+        id.web.shanev.space.util.BackupManager.export(
+            websites.value, accounts.value, bookmarks.value
+        )
+
+    fun importBackup(json: String, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val message = runCatching {
+                val imported =
+                    id.web.shanev.space.util.BackupManager.parse(json)
+                val (sites, accountsCount) = repository.importBackup(imported)
+                "Imported $sites websites and $accountsCount accounts"
+            }.getOrElse { "Import failed: ${it.message}" }
+            onDone(message)
+        }
+    }
+
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {
             settingsStore.update(transform)
