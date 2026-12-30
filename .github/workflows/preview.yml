@@ -66,6 +66,7 @@ jobs:
           script: |
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell wm size 1080x2400
+            mkdir -p screenshots
             adb shell screenrecord --time-limit 120 /sdcard/preview.mp4 &
             RECORD_PID=$!
             maestro test .maestro/preview.yaml || true
@@ -73,6 +74,13 @@ jobs:
             kill $RECORD_PID || true
             sleep 3
             adb pull /sdcard/preview.mp4 preview-video.mp4 || true
+            echo "== PNG files in workspace =="
+            find . -name "*.png" -not -path "*/build/*" | head -50
+            echo "== Maestro output dirs =="
+            ls -la ~/.maestro/tests/ 2>/dev/null || true
+            find ~/.maestro -name "*.png" 2>/dev/null | head -50
+            find . -name "*.png" -not -path "./screenshots/*" -not -path "*/build/*" -exec cp {} screenshots/ \; || true
+            find ~/.maestro -name "*.png" -exec cp {} screenshots/ \; 2>/dev/null || true
             ls -lh screenshots/ || true
 
       - name: Upload preview screenshots
