@@ -589,6 +589,7 @@ fun WebsiteViewerScreen(
                     )
                 }
                 refreshNavState(view)
+                WebViewSetup.flushCookies(account.profileId)
                 if (url != null) {
                     viewModel.touchAccount(account.id, url)
                 }

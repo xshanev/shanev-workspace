@@ -56,6 +56,14 @@ object WebViewSetup {
         }
     }
 
+    /** Persist cookies to disk so a login survives process death. */
+    fun flushCookies(profileId: String?) {
+        runCatching {
+            if (profileId != null) ProfileManager.cookieManagerFor(profileId).flush()
+            android.webkit.CookieManager.getInstance().flush()
+        }
+    }
+
     fun configure(
         view: WebView,
         settings: AppSettings,
@@ -99,13 +107,27 @@ object WebViewSetup {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)
         }
-        val cookieManager = if (profileId != null) {
-            ProfileManager.cookieManagerFor(profileId)
-        } else {
-            android.webkit.CookieManager.getInstance()
+        // Auth flows (muse.ai GatewayWS token, Claude/ChatGPT sign-in)
+        // fetch tokens cross-site with credentials; if third-party cookies
+        // are off for THIS WebView's profile the token request arrives
+        // unauthenticated and the page logs "Failed to get auth token".
+        // Apply to both the profile manager and the global manager: with
+        // multi-profile the profile manager owns the jar, but some WebView
+        // builds consult the global instance for the accept flags.
+        val managers = buildList {
+            if (profileId != null) add(ProfileManager.cookieManagerFor(profileId))
+            add(android.webkit.CookieManager.getInstance())
+        }.distinct()
+        managers.forEach { manager ->
+            manager.setAcceptCookie(true)
+            manager.setAcceptThirdPartyCookies(view, settings.thirdPartyCookies)
         }
-        cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(view, settings.thirdPartyCookies)
+        // Allow service workers (many AI app shells register one for the
+        // session/token refresh); default client = network passthrough.
+        runCatching {
+            android.webkit.ServiceWorkerController.getInstance()
+                .setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() {})
+        }
     }
 }
 

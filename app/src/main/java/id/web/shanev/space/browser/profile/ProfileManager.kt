@@ -68,7 +68,7 @@ object ProfileManager {
     fun cookieManagerFor(profileId: String): CookieManager {
         if (isSupported) {
             val profile = runCatching {
-                ProfileStore.getInstance().getProfile(profileId)
+                ProfileStore.getInstance().getOrCreateProfile(profileId)
             }.getOrNull()
             if (profile != null) return profile.cookieManager
         }
