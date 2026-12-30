@@ -1277,9 +1277,13 @@ fun WebsiteViewerScreen(
                 Text(
                     currentUrl,
                     style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
+                    color = palette.accent,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable {
+                        showMore = false
+                        showOpenUrl = true
+                    }
                 )
                 Spacer(Modifier.height(14.dp))
 
@@ -1289,7 +1293,7 @@ fun WebsiteViewerScreen(
                     Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
                     showMore = false
                 }
-                MenuRow(R.drawable.ic_link, "Open URL") {
+                MenuRow(R.drawable.ic_pencil, "Edit URL") {
                     showMore = false
                     showOpenUrl = true
                 }
@@ -1609,7 +1613,9 @@ fun WebsiteViewerScreen(
     }
 
     if (showOpenUrl) {
-        var urlInput by remember { mutableStateOf("") }
+        // Prefilled with the current address so it can be edited in
+        // place instead of typed from scratch.
+        var urlInput by remember { mutableStateOf(currentUrl) }
         var urlError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showOpenUrl = false },
@@ -1617,7 +1623,7 @@ fun WebsiteViewerScreen(
             shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
-                    "Open URL",
+                    "Edit URL",
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.textPrimary
                 )
