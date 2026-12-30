@@ -24,7 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -87,6 +86,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
     val connectedSince by ProxyCoreController.connectedSince.collectAsState()
     val error by ProxyCoreController.error.collectAsState()
     val statusText by ProxyCoreController.statusText.collectAsState()
+    val notice by ProxyCoreController.notice.collectAsState()
     val location = runCatching {
         ProxyLocation.valueOf(settings.proxyLocation)
     }.getOrDefault(ProxyLocation.SINGAPORE)
@@ -97,6 +97,12 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
     val samples = remember { mutableStateListOf<Pair<Long, Long>>() }
 
     BackHandler { onBack() }
+
+    LaunchedEffect(notice) {
+        val message = notice ?: return@LaunchedEffect
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        ProxyCoreController.consumeNotice()
+    }
 
     LaunchedEffect(Unit) {
         ProxyCoreController.refreshRealIp()
@@ -111,49 +117,78 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
         }
     }
 
-    // Poll Mihomo /traffic only while this screen is visible and proxy on.
-    val trafficCall = remember { arrayOfNulls<okhttp3.Call>(1) }
-    DisposableEffect(Unit) {
-        onDispose { trafficCall[0]?.cancel() }
-    }
+    // Live speeds from Mihomo's /connections totals, diffed once a
+    // second. The /traffic stream proved unreliable here (stuck at
+    // 0 B/s on device: the chunked stream was not delivering lines
+    // to readUtf8Line), while /connections always answers with
+    // cumulative downloadTotal/uploadTotal counters.
+    var totalDown by remember { mutableLongStateOf(0L) }
+    var totalUp by remember { mutableLongStateOf(0L) }
     LaunchedEffect(state) {
         if (state != ProxyCoreController.State.ON) {
             samples.clear()
+            totalDown = 0L
+            totalUp = 0L
             return@LaunchedEffect
         }
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(0, TimeUnit.SECONDS)
-                    .build()
-                val request = Request.Builder()
-                    .url(
-                        "http://127.0.0.1:" +
-                            "${ProxyFetcher.CONTROLLER_PORT}/traffic"
-                    )
-                    .header(
-                        "Authorization",
-                        "Bearer ${MihomoProcessManager.controllerSecret(context)}"
-                    )
-                    .build()
-                val call = client.newCall(request)
-                trafficCall[0] = call
-                call.execute().use { response ->
-                    val source = response.body?.source() ?: return@use
-                    while (isActive && !source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        val json = runCatching { JSONObject(line) }.getOrNull()
-                            ?: continue
-                        val down = json.optLong("down")
-                        val up = json.optLong("up")
-                        withContext(Dispatchers.Main) {
-                            samples.add(down to up)
-                            while (samples.size > 60) samples.removeAt(0)
+        val client = OkHttpClient.Builder()
+            .proxy(java.net.Proxy.NO_PROXY)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        var previousDown: Long? = null
+        var previousUp: Long? = null
+        var previousAt = 0L
+        while (isActive) {
+            val totals = withContext(Dispatchers.IO) {
+                runCatching {
+                    val request = Request.Builder()
+                        .url(
+                            "http://127.0.0.1:" +
+                                "${ProxyFetcher.CONTROLLER_PORT}/connections"
+                        )
+                        .header(
+                            "Authorization",
+                            "Bearer " +
+                                MihomoProcessManager
+                                    .controllerSecret(context)
+                        )
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            return@runCatching null
                         }
+                        val json = JSONObject(
+                            response.body?.string().orEmpty()
+                        )
+                        json.optLong("downloadTotal") to
+                            json.optLong("uploadTotal")
                     }
-                }
+                }.getOrNull()
             }
+            if (totals != null) {
+                val (downTotal, upTotal) = totals
+                totalDown = downTotal
+                totalUp = upTotal
+                val nowMs = System.currentTimeMillis()
+                val prevDown = previousDown
+                val prevUp = previousUp
+                if (prevDown != null && prevUp != null &&
+                    nowMs > previousAt
+                ) {
+                    val elapsedSec = (nowMs - previousAt) / 1000.0
+                    val downRate = ((downTotal - prevDown)
+                        .coerceAtLeast(0) / elapsedSec).toLong()
+                    val upRate = ((upTotal - prevUp)
+                        .coerceAtLeast(0) / elapsedSec).toLong()
+                    samples.add(downRate to upRate)
+                    while (samples.size > 60) samples.removeAt(0)
+                }
+                previousDown = downTotal
+                previousUp = upTotal
+                previousAt = nowMs
+            }
+            delay(1000)
         }
     }
 
@@ -216,6 +251,53 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                 }
             }
 
+            Spacer(Modifier.height(16.dp))
+            val viaVpn = state == ProxyCoreController.State.ON
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (viaVpn) {
+                            DownColor.copy(alpha = 0.14f)
+                        } else palette.surfaceRaised
+                    )
+                    .border(
+                        1.dp,
+                        if (viaVpn) DownColor.copy(alpha = 0.55f)
+                        else palette.border,
+                        RoundedCornerShape(14.dp)
+                    )
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ShanevIcon(
+                    R.drawable.ic_shield_check, null,
+                    tint = if (viaVpn) DownColor
+                    else palette.textSecondary,
+                    size = 20.dp
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    when (state) {
+                        ProxyCoreController.State.ON ->
+                            "Traffic via VPN" +
+                                (exit?.ip?.let { " · exit $it" } ?: "")
+                        ProxyCoreController.State.STARTING ->
+                            statusText ?: "Connecting to VPN…"
+                        ProxyCoreController.State.ERROR ->
+                            "Direct connection · VPN failed to start"
+                        ProxyCoreController.State.OFF ->
+                            "Direct connection" +
+                                (realIp?.let { " · your IP $it" } ?: "")
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (viaVpn) DownColor
+                    else palette.textSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
             SectionHeader("IP address")
             GroupCard {
                 Row(
@@ -254,7 +336,9 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = palette.textPrimary,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     ShanevIcon(
@@ -280,7 +364,9 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                                 exit?.ip ?: "—",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = palette.textPrimary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -330,7 +416,9 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                             .height(150.dp)
                     )
                     Text(
-                        "Speed per second, last 60 seconds",
+                        "Speed per second, last 60 seconds · " +
+                            "total ↓ ${formatBytes(totalDown)} " +
+                            "↑ ${formatBytes(totalUp)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary
                     )
@@ -576,8 +664,18 @@ private fun SpeedGraph(
 }
 
 private fun maskIp(ip: String): String =
-    if (ip.contains(":")) "****:****:****:****"
+    if (ip.contains(":")) "****:****:****"
     else "*.***.***.**"
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 ->
+        String.format(Locale.US, "%.2f GB", bytes / 1073741824.0)
+    bytes >= 1024L * 1024 ->
+        String.format(Locale.US, "%.1f MB", bytes / 1048576.0)
+    bytes >= 1024L ->
+        String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
 
 private fun formatSpeed(bytesPerSec: Long): String = when {
     bytesPerSec >= 1024 * 1024 ->

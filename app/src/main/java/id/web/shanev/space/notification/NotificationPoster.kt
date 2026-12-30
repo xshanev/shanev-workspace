@@ -171,7 +171,9 @@ object NotificationPoster {
         return if (posted) PostResult.POSTED else PostResult.FAILED
     }
 
-    private const val UPDATE_CHANNEL_ID = "app_updates"
+    // v2 at HIGH importance: the v1 DEFAULT channel never produced
+    // a heads-up/status-bar alert on the user's device.
+    private const val UPDATE_CHANNEL_ID = "app_updates_v2"
     private const val UPDATE_NOTIFICATION_ID = 777_001
 
     /**
@@ -185,13 +187,15 @@ object NotificationPoster {
         }
         val manager = context.getSystemService(NotificationManager::class.java)
             ?: return PostResult.FAILED
+        runCatching { manager.deleteNotificationChannel("app_updates") }
         manager.createNotificationChannel(
             NotificationChannel(
                 UPDATE_CHANNEL_ID,
                 "App updates",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "New Shanev Space versions"
+                enableVibration(true)
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             }
         )
@@ -210,7 +214,7 @@ object NotificationPoster {
             .setSmallIcon(R.drawable.ic_stat_shanev)
             .setContentTitle("Shanev Space $versionName available")
             .setContentText("Tap to open Shanev Space and update.")
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setAutoCancel(true)

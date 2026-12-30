@@ -12,8 +12,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -67,6 +69,14 @@ object ProxyCoreController {
     private val _realIp = MutableStateFlow<String?>(null)
     val realIp: StateFlow<String?> = _realIp
 
+    /** One-shot honest notice for the UI (e.g. country mismatch). */
+    private val _notice = MutableStateFlow<String?>(null)
+    val notice: StateFlow<String?> = _notice
+
+    fun consumeNotice() {
+        _notice.value = null
+    }
+
     @Volatile
     private var currentNodes: List<ProxyNode> = emptyList()
 
@@ -114,12 +124,18 @@ object ProxyCoreController {
                             "try again or import your own"
                     }
                 }
-                currentNodes = nodes
-                MihomoProcessManager.writeConfig(appContext, nodes)
                 _statusText.value =
                     "Starting proxy (${nodes.size} servers)…"
-                MihomoProcessManager.stop()
-                MihomoProcessManager.start(appContext)
+                // Halving fallback: one bad converted node must not
+                // kill the whole location (Singapore config reject).
+                val running = MihomoProcessManager.startWithFallback(
+                    appContext, nodes
+                )
+                currentNodes = running
+                _statusText.value = "Verifying exit country…"
+                verifyExitCountry(appContext, location, running)
+                // Only route WebView traffic once a verified node is
+                // pinned, so pages never leak through a wrong exit.
                 setProxyOverride()
                 true
             }.getOrElse { failure ->
@@ -151,76 +167,216 @@ object ProxyCoreController {
         }
     }
 
+    private data class TraceResult(val ip: String, val loc: String?)
+
+    /** Cloudflare trace through the local proxy; null on failure. */
+    private fun traceThroughProxy(timeoutSec: Long = 10): TraceResult? =
+        runCatching {
+            val proxy = Proxy(
+                Proxy.Type.HTTP,
+                InetSocketAddress("127.0.0.1", ProxyFetcher.MIXED_PORT)
+            )
+            val client = OkHttpClient.Builder()
+                .proxy(proxy)
+                .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+                .readTimeout(timeoutSec, TimeUnit.SECONDS)
+                .build()
+            val text = client.newCall(
+                Request.Builder()
+                    .url("https://www.cloudflare.com/cdn-cgi/trace")
+                    .build()
+            ).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching null
+                response.body?.string().orEmpty()
+            }
+            val fields = text.lineSequence()
+                .mapNotNull { line ->
+                    val parts = line.split("=", limit = 2)
+                    if (parts.size == 2) parts[0] to parts[1] else null
+                }
+                .toMap()
+            val ip = fields["ip"]?.takeIf { it.isNotBlank() }
+                ?: return@runCatching null
+            TraceResult(ip, fields["loc"])
+        }.getOrNull()
+
+    private fun controllerClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+
+    private fun controllerRequest(
+        context: Context,
+        path: String
+    ): Request.Builder =
+        Request.Builder()
+            .url(
+                "http://127.0.0.1:${ProxyFetcher.CONTROLLER_PORT}" + path
+            )
+            .header(
+                "Authorization",
+                "Bearer " + MihomoProcessManager.controllerSecret(context)
+            )
+
+    /** Delay per node from the controller health-check API. */
+    private fun nodeDelays(context: Context): Map<String, Int> =
+        runCatching {
+            val body = controllerClient().newCall(
+                controllerRequest(
+                    context,
+                    "/group/AUTO-FASTEST/delay" +
+                        "?url=http%3A%2F%2Fwww.gstatic.com" +
+                        "%2Fgenerate_204&timeout=5000"
+                ).build()
+            ).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching emptyMap()
+                response.body?.string().orEmpty()
+            }
+            val json = JSONObject(body)
+            buildMap {
+                for (key in json.keys()) {
+                    val delay = json.optInt(key, -1)
+                    if (delay > 0) put(key, delay)
+                }
+            }
+        }.getOrDefault(emptyMap())
+
+    /** Pins AUTO-FASTEST to [nodeName] via the controller API. */
+    private fun selectNode(context: Context, nodeName: String): Boolean =
+        runCatching {
+            val payload = JSONObject().put("name", nodeName).toString()
+            controllerClient().newCall(
+                controllerRequest(context, "/proxies/AUTO-FASTEST")
+                    .put(
+                        payload.toRequestBody(
+                            "application/json".toMediaType()
+                        )
+                    )
+                    .build()
+            ).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+
+    /**
+     * Free lists mislabel countries (a "Japan" node exiting in
+     * Singapore). Pins nodes fastest-first, checking the real exit
+     * country via trace, up to 6 attempts; keeps the first match.
+     * If none match, keeps the fastest working node and posts an
+     * honest notice instead of pretending.
+     */
+    private fun verifyExitCountry(
+        context: Context,
+        location: ProxyLocation,
+        nodes: List<ProxyNode>
+    ) {
+        val expected = when (location) {
+            ProxyLocation.SINGAPORE -> "SG"
+            ProxyLocation.JAPAN -> "JP"
+            ProxyLocation.CUSTOM -> null
+        }
+        val delays = nodeDelays(context)
+        val ordered = nodes.sortedBy { delays[it.name] ?: Int.MAX_VALUE }
+        var fastestWorking: Pair<ProxyNode, TraceResult>? = null
+        val attempts = ordered.take(6)
+        for (node in attempts) {
+            if (!selectNode(context, node.name)) continue
+            val trace = traceThroughProxy(timeoutSec = 8) ?: continue
+            if (fastestWorking == null) fastestWorking = node to trace
+            if (expected == null ||
+                trace.loc.equals(expected, ignoreCase = true)
+            ) {
+                publishExit(context, node, trace)
+                return
+            }
+        }
+        val fallback = fastestWorking
+        if (fallback != null) {
+            selectNode(context, fallback.first.name)
+            publishExit(context, fallback.first, fallback.second)
+            if (expected != null) {
+                val actual = fallback.second.loc ?: "unknown"
+                _notice.value =
+                    "Servers labeled ${location.label} currently " +
+                        "exit in $actual; using the fastest one."
+            }
+        } else {
+            // No node answered trace; keep the fastest by delay and
+            // let refreshExitInfo retry. State stays honest (no IP).
+            ordered.firstOrNull()?.let { selectNode(context, it.name) }
+            _notice.value =
+                "Could not verify the exit IP yet; " +
+                    "servers may be slow or dead."
+        }
+    }
+
+    private fun publishExit(
+        context: Context,
+        node: ProxyNode,
+        trace: TraceResult
+    ) {
+        _exitDetails.value = ExitDetails(
+            ip = trace.ip,
+            countryCode = trace.loc,
+            city = _exitDetails.value?.city
+                ?.takeIf { _exitDetails.value?.ip == trace.ip },
+            nodeName = node.name,
+            nodeType = node.type
+        )
+        _exitInfo.value =
+            listOfNotNull(trace.ip, trace.loc).joinToString(" · ")
+    }
+
     /** Exit IP/country/city through the proxy + fastest node name. */
     fun refreshExitInfo(context: Context) {
         val appContext = context.applicationContext
         scope.launch {
-            _exitInfo.value = runCatching {
-                val proxy = Proxy(
-                    Proxy.Type.HTTP,
-                    InetSocketAddress("127.0.0.1", ProxyFetcher.MIXED_PORT)
-                )
+            val trace = traceThroughProxy() ?: return@launch
+            val proxy = Proxy(
+                Proxy.Type.HTTP,
+                InetSocketAddress("127.0.0.1", ProxyFetcher.MIXED_PORT)
+            )
+            val city = runCatching {
                 val client = OkHttpClient.Builder()
                     .proxy(proxy)
                     .connectTimeout(10, TimeUnit.SECONDS)
                     .readTimeout(10, TimeUnit.SECONDS)
                     .build()
-                val text = client.newCall(
+                val body = client.newCall(
                     Request.Builder()
-                        .url("https://www.cloudflare.com/cdn-cgi/trace")
+                        .url("https://ipapi.co/${trace.ip}/json/")
                         .build()
                 ).execute().use { it.body?.string().orEmpty() }
-                val fields = text.lineSequence()
-                    .mapNotNull { line ->
-                        val parts = line.split("=", limit = 2)
-                        if (parts.size == 2) parts[0] to parts[1] else null
-                    }
-                    .toMap()
-                val ip = fields["ip"] ?: return@runCatching null
-                val city = runCatching {
-                    val body = client.newCall(
-                        Request.Builder()
-                            .url("https://ipapi.co/$ip/json/")
-                            .build()
-                    ).execute().use { it.body?.string().orEmpty() }
-                    JSONObject(body).optString("city")
-                        .takeIf { it.isNotBlank() }
-                }.getOrNull()
-                val nodeName = fastestNodeName(appContext)
-                val nodeType = currentNodes
-                    .firstOrNull { it.name == nodeName }?.type
-                _exitDetails.value = ExitDetails(
-                    ip = ip,
-                    countryCode = fields["loc"],
-                    city = city,
-                    nodeName = nodeName,
-                    nodeType = nodeType
-                )
-                listOfNotNull(ip, fields["loc"]).joinToString(" · ")
+                JSONObject(body).optString("city")
+                    .takeIf { it.isNotBlank() }
             }.getOrNull()
+            val nodeName = fastestNodeName(appContext)
+                ?: _exitDetails.value?.nodeName
+            val nodeType = currentNodes
+                .firstOrNull { it.name == nodeName }?.type
+                ?: _exitDetails.value?.nodeType
+            _exitDetails.value = ExitDetails(
+                ip = trace.ip,
+                countryCode = trace.loc,
+                city = city,
+                nodeName = nodeName,
+                nodeType = nodeType
+            )
+            _exitInfo.value =
+                listOfNotNull(trace.ip, trace.loc).joinToString(" · ")
         }
     }
 
     /** Mihomo controller: which node AUTO-FASTEST currently picked. */
     private fun fastestNodeName(context: Context): String? =
         runCatching {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(5, TimeUnit.SECONDS)
-                .build()
-            val body = client.newCall(
-                Request.Builder()
-                    .url(
-                        "http://127.0.0.1:${ProxyFetcher.CONTROLLER_PORT}" +
-                            "/proxies/AUTO-FASTEST"
-                    )
-                    .header(
-                        "Authorization",
-                        "Bearer " +
-                            MihomoProcessManager.controllerSecret(context)
-                    )
+            val body = controllerClient().newCall(
+                controllerRequest(context, "/proxies/AUTO-FASTEST")
                     .build()
-            ).execute().use { it.body?.string().orEmpty() }
+            ).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching null
+                response.body?.string().orEmpty()
+            }
             JSONObject(body).optString("now").takeIf { it.isNotBlank() }
         }.getOrNull()
 

@@ -57,6 +57,7 @@ import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.preferences.FontChoice
 import id.web.shanev.space.data.preferences.ThemeMode
+import id.web.shanev.space.domain.SearchEngine
 import id.web.shanev.space.domain.UrlResult
 import id.web.shanev.space.domain.UrlValidator
 import id.web.shanev.space.notification.NotificationPoster
@@ -88,6 +89,8 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
     var showAccentPicker by remember { mutableStateOf(false) }
     var showFontPicker by remember { mutableStateOf(false) }
     var showHomepageEditor by remember { mutableStateOf(false) }
+    var showSearchEnginePicker by remember { mutableStateOf(false) }
+    var showBrowserHomepageEditor by remember { mutableStateOf(false) }
     var showPollingPicker by remember { mutableStateOf(false) }
     var showPinSetup by remember { mutableStateOf(false) }
     var showManageData by remember { mutableStateOf(false) }
@@ -312,6 +315,25 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                                 it.copy(linkPreviewEnabled = enabled)
                             }
                         }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_search,
+                        title = "Search engine",
+                        value = SearchEngine.fromName(settings.searchEngine).label,
+                        onClick = { showSearchEnginePicker = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_compass,
+                        title = "Browser homepage",
+                        value = settings.browserHomepage
+                            .removePrefix("https://")
+                            .ifBlank {
+                                SearchEngine.fromName(settings.searchEngine)
+                                    .label + " home"
+                            },
+                        onClick = { showBrowserHomepageEditor = true }
                     )
                     CardDivider()
                     SettingsNavRow(
@@ -1041,6 +1063,135 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                 Spacer(Modifier.height(22.dp))
             }
         }
+    }
+
+    if (showSearchEnginePicker) {
+        ModalBottomSheet(
+            onDismissRequest = { showSearchEnginePicker = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    "Search engine",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Used for searches and the Browser home page.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+                Spacer(Modifier.height(14.dp))
+                SearchEngine.entries.forEach { engine ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                viewModel.updateSettings {
+                                    it.copy(searchEngine = engine.name)
+                                }
+                                showSearchEnginePicker = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            engine.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (engine.name == settings.searchEngine) {
+                            ShanevIcon(
+                                R.drawable.ic_check, "Selected",
+                                tint = palette.accent, size = 20.dp
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showBrowserHomepageEditor) {
+        var homepage by remember { mutableStateOf(settings.browserHomepage) }
+        var homepageError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showBrowserHomepageEditor = false },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Browser homepage",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        "Opened by the Browser Home button. Leave empty " +
+                            "to use the search engine home page.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    FormField(
+                        value = homepage,
+                        onValueChange = { homepage = it; homepageError = null },
+                        label = "Homepage URL",
+                        placeholder = "google.com"
+                    )
+                    if (homepageError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            homepageError ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (homepage.isBlank()) {
+                            viewModel.updateSettings {
+                                it.copy(browserHomepage = "")
+                            }
+                            showBrowserHomepageEditor = false
+                        } else {
+                            when (val result = UrlValidator.normalize(homepage)) {
+                                is UrlResult.Valid -> {
+                                    viewModel.updateSettings {
+                                        it.copy(browserHomepage = result.url)
+                                    }
+                                    showBrowserHomepageEditor = false
+                                }
+                                is UrlResult.Invalid ->
+                                    homepageError = result.reason
+                            }
+                        }
+                    }
+                ) { Text("Save", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBrowserHomepageEditor = false }
+                ) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            }
+        )
     }
 
     if (showHomepageEditor) {

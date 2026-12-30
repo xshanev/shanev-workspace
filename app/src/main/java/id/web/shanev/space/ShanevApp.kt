@@ -7,6 +7,7 @@ import id.web.shanev.space.browser.proxy.ProxyCoreController
 import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.data.preferences.SettingsStore
 import id.web.shanev.space.notification.BadgePollingWorker
+import id.web.shanev.space.notification.UpdateCheckWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,6 +50,9 @@ class ShanevApp : Application() {
                 this@ShanevApp,
                 settings.pollingIntervalMinutes
             )
+            // Background update check every 6h: one system
+            // notification per version, app open or not.
+            UpdateCheckWorker.schedule(this@ShanevApp)
             // Start the proxy as early as possible when the user left
             // it on. Pages opened in the first seconds, before Mihomo is
             // ready and the proxy override is installed, can still load

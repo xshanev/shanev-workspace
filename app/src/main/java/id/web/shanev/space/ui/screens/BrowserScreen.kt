@@ -12,8 +12,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,7 +53,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -55,6 +60,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -69,16 +82,18 @@ import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.ErudaInjector
 import id.web.shanev.space.browser.WebViewSetup
 import id.web.shanev.space.browser.profile.ProfileManager
+import id.web.shanev.space.domain.BrowserDataCodec
+import id.web.shanev.space.domain.BrowserShortcut
+import id.web.shanev.space.domain.SearchEngine
 import id.web.shanev.space.domain.UrlResult
 import id.web.shanev.space.domain.UrlValidator
 import id.web.shanev.space.ui.SpaceViewModel
 import id.web.shanev.space.ui.components.DevToolsSheet
-import id.web.shanev.space.ui.components.IconCircleButton
 import id.web.shanev.space.ui.components.LinkPreviewSheet
 import id.web.shanev.space.ui.components.ShanevIcon
 import id.web.shanev.space.ui.components.WebsiteAvatar
+import id.web.shanev.space.ui.components.liquidGlass
 import id.web.shanev.space.ui.theme.LocalShanevPalette
-import java.net.URLEncoder
 
 /** Dedicated profile for browser mode, separate from every account. */
 const val BROWSER_PROFILE_ID = "shanev_browser_main"
@@ -88,7 +103,7 @@ private object BrowserHolder {
     var webView: WebView? = null
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(
     viewModel: SpaceViewModel,
@@ -102,8 +117,15 @@ fun BrowserScreen(
     val websites by viewModel.websites.collectAsState()
 
     var webView by remember { mutableStateOf<WebView?>(null) }
-    var address by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf(TextFieldValue("")) }
     var editingAddress by remember { mutableStateOf(false) }
+    var barVisible by remember { mutableStateOf(true) }
+    var showAddShortcut by remember { mutableStateOf(false) }
+    val addressFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val engine = SearchEngine.fromName(settings.searchEngine)
+    val shortcuts = BrowserDataCodec.decodeShortcuts(settings.browserShortcuts)
+    val historyEntries = BrowserDataCodec.decodeHistory(settings.browserHistory)
     var currentUrl by remember { mutableStateOf<String?>(null) }
     var pageTitle by remember { mutableStateOf("") }
     var progress by remember { mutableIntStateOf(0) }
@@ -125,7 +147,7 @@ fun BrowserScreen(
     fun refreshNav(view: WebView) {
         canGoBack = view.canGoBack()
         canGoForward = view.canGoForward()
-        if (!editingAddress) address = view.url ?: ""
+        if (!editingAddress) address = TextFieldValue(view.url ?: "")
     }
 
     fun navigate(raw: String) {
@@ -133,12 +155,42 @@ fun BrowserScreen(
         if (input.isEmpty()) return
         val target = when (val result = UrlValidator.normalize(input)) {
             is UrlResult.Valid -> result.url
-            is UrlResult.Invalid ->
-                "https://www.google.com/search?q=" +
-                    URLEncoder.encode(input, "UTF-8")
+            is UrlResult.Invalid -> engine.searchUrl(input)
         }
         editingAddress = false
+        barVisible = true
+        keyboard?.hide()
         webView?.loadUrl(target)
+    }
+
+    fun goHome() {
+        val home = settings.browserHomepage.ifBlank { engine.homeUrl }
+        editingAddress = false
+        barVisible = true
+        webView?.loadUrl(home)
+    }
+
+    fun showStartPage() {
+        webView?.loadUrl("about:blank")
+        currentUrl = null
+        address = TextFieldValue("")
+        pageTitle = ""
+        editingAddress = false
+        barVisible = true
+    }
+
+    fun startEditing() {
+        val text = currentUrl?.takeIf { it != "about:blank" } ?: ""
+        address = TextFieldValue(text, TextRange(0, text.length))
+        editingAddress = true
+        barVisible = true
+    }
+
+    LaunchedEffect(editingAddress) {
+        if (editingAddress) {
+            runCatching { addressFocus.requestFocus() }
+            keyboard?.show()
+        }
     }
 
     LaunchedEffect(initialUrl) {
@@ -154,7 +206,12 @@ fun BrowserScreen(
         }
     }
 
-    BackHandler(enabled = canGoBack) {
+    BackHandler(enabled = editingAddress) {
+        editingAddress = false
+        keyboard?.hide()
+        address = TextFieldValue(currentUrl ?: "")
+    }
+    BackHandler(enabled = !editingAddress && canGoBack) {
         webView?.goBack()
     }
 
@@ -165,93 +222,14 @@ fun BrowserScreen(
             .statusBarsPadding()
             .imePadding()
     ) {
-        // Address bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(palette.surface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ShanevIcon(
-                    if (currentUrl?.startsWith("https://") == true) {
-                        R.drawable.ic_lock
-                    } else {
-                        R.drawable.ic_globe
-                    },
-                    null,
-                    tint = if (currentUrl?.startsWith("https://") == true) {
-                        palette.success
-                    } else {
-                        palette.textSecondary
-                    },
-                    size = 16.dp
-                )
-                Spacer(Modifier.width(10.dp))
-                BasicTextField(
-                    value = address,
-                    onValueChange = {
-                        address = it
-                        editingAddress = true
-                    },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = palette.textPrimary
-                    ),
-                    cursorBrush = SolidColor(palette.accent),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Go
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onGo = { navigate(address) }
-                    ),
-                    modifier = Modifier.weight(1f),
-                    decorationBox = { inner ->
-                        if (address.isEmpty()) {
-                            Text(
-                                "Search or enter address",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.textSecondary
-                            )
-                        }
-                        inner()
-                    }
-                )
-                if (address.isNotEmpty()) {
-                    ShanevIcon(
-                        R.drawable.ic_x, "Clear",
-                        tint = palette.textSecondary, size = 16.dp,
-                        modifier = Modifier.clickable {
-                            address = ""
-                            editingAddress = true
-                        }
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            IconCircleButton(
-                resId = R.drawable.ic_ellipsis,
-                contentDescription = "Browser options",
-                onClick = { showMore = true }
-            )
-        }
-
-        if (progress in 1..99) {
+        if (progress in 1..99 && currentUrl != null) {
             LinearProgressIndicator(
                 progress = { progress / 100f },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.5.dp),
                 color = palette.accent,
-                trackColor = palette.surfaceRaised
+                trackColor = Color.Transparent
             )
         }
 
@@ -361,6 +339,18 @@ fun BrowserScreen(
                                 )
                             }
                             refreshNav(view)
+                            if (url != null) {
+                                val recorded = BrowserDataCodec.pushHistory(
+                                    latestSettings.browserHistory,
+                                    view.title ?: "",
+                                    url
+                                )
+                                if (recorded != latestSettings.browserHistory) {
+                                    viewModel.updateSettings {
+                                        it.copy(browserHistory = recorded)
+                                    }
+                                }
+                            }
                             ErudaInjector.injectIfEnabled(
                                 view, latestSettings.erudaEnabled
                             )
@@ -551,6 +541,22 @@ fun BrowserScreen(
                         }
                     }
 
+                    // Safari behaviour: hide the floating bar while
+                    // scrolling down, reveal it scrolling up / at top.
+                    var lastScrollY = view.scrollY
+                    view.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                        val delta = scrollY - lastScrollY
+                        if (!editingAddress) {
+                            when {
+                                scrollY < 40 -> barVisible = true
+                                delta > 24 -> barVisible = false
+                                delta < -24 -> barVisible = true
+                            }
+                        }
+                        if (kotlin.math.abs(delta) > 24 || scrollY < 40) {
+                            lastScrollY = scrollY
+                        }
+                    }
                     webView = view
                     currentUrl = view.url
                     if (view.url == null) {
@@ -565,30 +571,181 @@ fun BrowserScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            if (currentUrl == null) {
-                // Browser start page with workspace shortcuts.
+            if (currentUrl == null || currentUrl == "about:blank") {
+                // Safari-style start page: search, shortcuts, privacy note.
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(palette.background)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
                 ) {
                     Text(
                         "Browser",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
                         color = palette.textPrimary
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "A regular browser with its own session, separate " +
-                            "from your account workspaces. Links that open " +
-                            "new windows appear as a preview panel.",
+                        "Search with ${engine.label}, or enter an address below.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textSecondary
                     )
+                    Spacer(Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .shadow(10.dp, RoundedCornerShape(999.dp))
+                            .liquidGlass(
+                                RoundedCornerShape(999.dp),
+                                palette.surfaceRaised, 0.72f
+                            )
+                            .border(
+                                1.dp, palette.border.copy(alpha = 0.7f),
+                                RoundedCornerShape(999.dp)
+                            )
+                            .clickable { startEditing() }
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ShanevIcon(
+                            R.drawable.ic_search, null,
+                            tint = palette.textSecondary, size = 18.dp
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "Search or enter address",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.textSecondary
+                        )
+                    }
+
+                    Spacer(Modifier.height(26.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "FAVOURITES",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "Long-press to remove",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    val shortcutRows = (shortcuts + BrowserShortcut("", ""))
+                        .chunked(4)
+                    shortcutRows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowItems.forEach { shortcut ->
+                                if (shortcut.url.isEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { showAddShortcut = true }
+                                            .padding(vertical = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(
+                                                    palette.surfaceRaised
+                                                        .copy(alpha = 0.6f)
+                                                )
+                                                .border(
+                                                    1.dp, palette.border,
+                                                    RoundedCornerShape(16.dp)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ShanevIcon(
+                                                R.drawable.ic_plus, "Add shortcut",
+                                                tint = palette.accent, size = 22.dp
+                                            )
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            "Add",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.textSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .combinedClickable(
+                                                onClick = { navigate(shortcut.url) },
+                                                onLongClick = {
+                                                    val next = shortcuts - shortcut
+                                                    viewModel.updateSettings {
+                                                        it.copy(
+                                                            browserShortcuts =
+                                                                BrowserDataCodec
+                                                                    .encodeShortcuts(next)
+                                                        )
+                                                    }
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Shortcut removed",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            )
+                                            .padding(vertical = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .liquidGlass(
+                                                    RoundedCornerShape(16.dp),
+                                                    palette.surfaceRaised, 0.66f
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    palette.border.copy(alpha = 0.7f),
+                                                    RoundedCornerShape(16.dp)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                shortcut.name.take(1).uppercase(),
+                                                style = MaterialTheme.typography
+                                                    .titleLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.accent
+                                            )
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            shortcut.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            repeat(4 - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
+
                     if (websites.isNotEmpty()) {
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             "YOUR WEBSITES",
                             style = MaterialTheme.typography.labelMedium,
@@ -631,41 +788,357 @@ fun BrowserScreen(
                             Spacer(Modifier.height(8.dp))
                         }
                     }
+
+                    Spacer(Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.surface.copy(alpha = 0.7f))
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ShanevIcon(
+                            R.drawable.ic_shield_check, null,
+                            tint = palette.success, size = 20.dp
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "The Browser has its own session, separate from " +
+                                "your account workspaces. Search goes to " +
+                                "${engine.label}; change it in Settings > Browser.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }
 
-        // Browser toolbar (above the app bottom navigation)
-        Row(
+        // Safari-style floating bottom address bar. It lives in its own
+        // strip above the app navigation, so it never covers page content;
+        // scrolling down collapses it and the page reclaims the space.
+        val barStripHeight by animateDpAsState(
+            targetValue = if (barVisible || editingAddress) 64.dp else 0.dp,
+            animationSpec = tween(240),
+            label = "browserBarStrip"
+        )
+        if (editingAddress) {
+            val query = address.text.trim()
+            val matches = if (query.isEmpty()) {
+                historyEntries.take(5)
+            } else {
+                historyEntries.filter {
+                    it.first.contains(query, ignoreCase = true) ||
+                        it.second.contains(query, ignoreCase = true)
+                }.take(5)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .shadow(14.dp, RoundedCornerShape(22.dp))
+                    .liquidGlass(RoundedCornerShape(22.dp), palette.surface, 0.88f)
+                    .border(
+                        1.dp, palette.border.copy(alpha = 0.7f),
+                        RoundedCornerShape(22.dp)
+                    )
+                    .padding(vertical = 6.dp)
+            ) {
+                if (query.isNotEmpty()) {
+                    SuggestionRow(
+                        R.drawable.ic_search,
+                        "Search ${engine.label} for \"$query\"",
+                        null
+                    ) { navigate(engine.searchUrl(query)) }
+                    when (val result = UrlValidator.normalize(query)) {
+                        is UrlResult.Valid -> SuggestionRow(
+                            R.drawable.ic_globe, "Visit ${result.host}", result.url
+                        ) { navigate(result.url) }
+                        is UrlResult.Invalid -> Unit
+                    }
+                }
+                matches.forEach { (title, url) ->
+                    SuggestionRow(R.drawable.ic_history, title, url) {
+                        navigate(url)
+                    }
+                }
+                if (query.isEmpty() && matches.isEmpty()) {
+                    Text(
+                        "Type an address or search ${engine.label}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(palette.surface)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .padding(bottom = 74.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .height(barStripHeight)
+                .clip(RoundedCornerShape(0.dp))
         ) {
-            BrowserToolButton(R.drawable.ic_arrow_left, "Back", canGoBack) {
-                webView?.goBack()
-            }
-            BrowserToolButton(R.drawable.ic_arrow_right, "Forward", canGoForward) {
-                webView?.goForward()
-            }
-            BrowserToolButton(R.drawable.ic_rotate_cw, "Reload", currentUrl != null) {
-                webView?.reload()
-            }
-            BrowserToolButton(R.drawable.ic_house, "Browser home", true) {
-                webView?.loadUrl("about:blank")
-                currentUrl = null
-                address = ""
-                pageTitle = ""
-            }
-            BrowserToolButton(R.drawable.ic_history, "History", true) {
-                showHistory = true
-            }
-            BrowserToolButton(R.drawable.ic_terminal, "Developer tools", true) {
-                showDevTools = true
+            if (barVisible || editingAddress || barStripHeight > 0.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!editingAddress) {
+                        GlassCircleButton(
+                            R.drawable.ic_arrow_left, "Back", canGoBack
+                        ) { webView?.goBack() }
+                    }
+                    // Address pill
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .shadow(14.dp, RoundedCornerShape(999.dp))
+                            .liquidGlass(
+                                RoundedCornerShape(999.dp),
+                                palette.surfaceRaised, 0.72f
+                            )
+                            .border(
+                                1.dp, palette.border.copy(alpha = 0.75f),
+                                RoundedCornerShape(999.dp)
+                            )
+                            .then(
+                                if (editingAddress) Modifier
+                                else Modifier.clickable { startEditing() }
+                            )
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (editingAddress) {
+                            BasicTextField(
+                                value = address,
+                                onValueChange = { address = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium
+                                    .copy(color = palette.textPrimary),
+                                cursorBrush = SolidColor(palette.accent),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Go,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onGo = { navigate(address.text) }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(addressFocus),
+                                decorationBox = { inner ->
+                                    if (address.text.isEmpty()) {
+                                        Text(
+                                            "Search or enter address",
+                                            style = MaterialTheme.typography
+                                                .bodyMedium,
+                                            color = palette.textSecondary
+                                        )
+                                    }
+                                    inner()
+                                }
+                            )
+                            if (address.text.isNotEmpty()) {
+                                ShanevIcon(
+                                    R.drawable.ic_x, "Clear",
+                                    tint = palette.textSecondary, size = 16.dp,
+                                    modifier = Modifier.clickable {
+                                        address = TextFieldValue("")
+                                    }
+                                )
+                            }
+                        } else {
+                            ShanevIcon(
+                                if (currentUrl?.startsWith("https://") == true) {
+                                    R.drawable.ic_lock
+                                } else {
+                                    R.drawable.ic_search
+                                },
+                                null,
+                                tint = if (
+                                    currentUrl?.startsWith("https://") == true
+                                ) palette.success else palette.textSecondary,
+                                size = 15.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                when {
+                                    currentUrl == null ||
+                                        currentUrl == "about:blank" ->
+                                        "Search or enter address"
+                                    else -> UrlValidator.hostOf(currentUrl!!)
+                                        ?: currentUrl!!
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style
+                                    .TextAlign.Center,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            if (progress in 1..99) {
+                                ShanevIcon(
+                                    R.drawable.ic_x, "Stop loading",
+                                    tint = palette.textSecondary, size = 16.dp,
+                                    modifier = Modifier.clickable {
+                                        webView?.stopLoading()
+                                    }
+                                )
+                            } else if (currentUrl != null &&
+                                currentUrl != "about:blank"
+                            ) {
+                                ShanevIcon(
+                                    R.drawable.ic_rotate_cw, "Reload",
+                                    tint = palette.textSecondary, size = 16.dp,
+                                    modifier = Modifier.clickable {
+                                        webView?.reload()
+                                    }
+                                )
+                            } else {
+                                Spacer(Modifier.width(16.dp))
+                            }
+                        }
+                    }
+                    if (editingAddress) {
+                        Text(
+                            "Cancel",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    editingAddress = false
+                                    keyboard?.hide()
+                                    address = TextFieldValue(currentUrl ?: "")
+                                }
+                                .padding(horizontal = 6.dp, vertical = 10.dp)
+                        )
+                    } else {
+                        GlassCircleButton(
+                            R.drawable.ic_layers, "History", true
+                        ) { showHistory = true }
+                        GlassCircleButton(
+                            R.drawable.ic_ellipsis, "Browser options", true
+                        ) { showMore = true }
+                    }
+                }
             }
         }
+        // Reserve the app bottom-navigation space below the browser bar.
+        Spacer(Modifier.height(82.dp))
+    }
+
+    if (showAddShortcut) {
+        var shortcutName by remember { mutableStateOf("") }
+        var shortcutUrl by remember { mutableStateOf("") }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showAddShortcut = false },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Add shortcut",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    BasicTextField(
+                        value = shortcutName,
+                        onValueChange = { shortcutName = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge
+                            .copy(color = palette.textPrimary),
+                        cursorBrush = SolidColor(palette.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.surface)
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        decorationBox = { inner ->
+                            if (shortcutName.isEmpty()) {
+                                Text(
+                                    "Name",
+                                    color = palette.textSecondary,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    BasicTextField(
+                        value = shortcutUrl,
+                        onValueChange = { shortcutUrl = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge
+                            .copy(color = palette.textPrimary),
+                        cursorBrush = SolidColor(palette.accent),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.surface)
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        decorationBox = { inner ->
+                            if (shortcutUrl.isEmpty()) {
+                                Text(
+                                    "example.com",
+                                    color = palette.textSecondary,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    val normalized = UrlValidator.normalize(shortcutUrl)
+                    if (normalized is UrlResult.Valid) {
+                        val name = shortcutName.ifBlank {
+                            normalized.host
+                        }
+                        viewModel.updateSettings {
+                            it.copy(
+                                browserShortcuts = BrowserDataCodec
+                                    .encodeShortcuts(
+                                        shortcuts + BrowserShortcut(
+                                            name, normalized.url
+                                        )
+                                    )
+                            )
+                        }
+                        showAddShortcut = false
+                    } else {
+                        Toast.makeText(
+                            context, "Enter a valid address",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }) { Text("Add", color = palette.accent) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showAddShortcut = false }
+                ) { Text("Cancel", color = palette.textSecondary) }
+            }
+        )
     }
 
     if (showMore) {
@@ -695,6 +1168,22 @@ fun BrowserScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(12.dp))
+                BrowserMenuRow(R.drawable.ic_house, "Home") {
+                    showMore = false
+                    goHome()
+                }
+                BrowserMenuRow(R.drawable.ic_compass, "Start page") {
+                    showMore = false
+                    showStartPage()
+                }
+                BrowserMenuRow(R.drawable.ic_arrow_right, "Forward") {
+                    showMore = false
+                    if (canGoForward) webView?.goForward()
+                }
+                BrowserMenuRow(R.drawable.ic_history, "History") {
+                    showMore = false
+                    showHistory = true
+                }
                 BrowserMenuRow(R.drawable.ic_plus, "Add as website") {
                     val url = currentUrl
                     showMore = false
@@ -883,7 +1372,7 @@ fun BrowserScreen(
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.BrowserToolButton(
+private fun GlassCircleButton(
     iconRes: Int,
     label: String,
     enabled: Boolean,
@@ -892,17 +1381,63 @@ private fun androidx.compose.foundation.layout.RowScope.BrowserToolButton(
     val palette = LocalShanevPalette.current
     Box(
         modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled) { onClick() }
-            .padding(vertical = 10.dp),
+            .size(48.dp)
+            .shadow(12.dp, androidx.compose.foundation.shape.CircleShape)
+            .liquidGlass(
+                androidx.compose.foundation.shape.CircleShape,
+                palette.surfaceRaised, 0.72f
+            )
+            .border(
+                1.dp, palette.border.copy(alpha = 0.75f),
+                androidx.compose.foundation.shape.CircleShape
+            )
+            .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center
     ) {
         ShanevIcon(
             iconRes, label,
             tint = palette.textPrimary.copy(alpha = if (enabled) 1f else 0.3f),
-            size = 21.dp
+            size = 20.dp
         )
+    }
+}
+
+@Composable
+private fun SuggestionRow(
+    iconRes: Int,
+    title: String,
+    subtitle: String?,
+    onClick: () -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ShanevIcon(iconRes, null, tint = palette.textSecondary, size = 18.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 

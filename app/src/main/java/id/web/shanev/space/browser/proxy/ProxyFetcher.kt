@@ -20,7 +20,9 @@ data class ProxyNode(
     val server: String,
     val port: Int,
     /** YAML mapping lines (without the leading "- name:" line). */
-    val yamlFields: List<String>
+    val yamlFields: List<String>,
+    /** TLS/Reality transport; preferred over plaintext nodes. */
+    val tls: Boolean = false
 )
 
 /**
@@ -99,11 +101,13 @@ object ProxyFetcher {
                 val node = parseUri(uri, "$prefix-${found.size + 1}")
                     ?: continue
                 val dedupeKey =
-                    "${node.type}:${node.server}:${node.port}:${node.name}"
+                    "${node.type}:${node.server}:${node.port}"
                 if (seen.add(dedupeKey)) found.add(node)
             }
         }
-        return found
+        // Duplicate proxy names make Mihomo reject the whole config;
+        // public lists repeat fragment names constantly.
+        return uniqueNames(found).sortedByDescending { it.tls }
     }
 
     /** Parses user-imported text: one URI per line. */
@@ -115,7 +119,21 @@ object ProxyFetcher {
             if (uri.isEmpty()) continue
             parseUri(uri, "Custom-${nodes.size + 1}")?.let { nodes.add(it) }
         }
-        return nodes
+        return uniqueNames(nodes).sortedByDescending { it.tls }
+    }
+
+    /** Guarantees unique proxy names (Mihomo rejects duplicates). */
+    fun uniqueNames(nodes: List<ProxyNode>): List<ProxyNode> {
+        val used = mutableSetOf<String>()
+        return nodes.map { node ->
+            var name = node.name.ifBlank { "Node" }
+            if (!used.add(name)) {
+                var suffix = 2
+                while (!used.add("$name-$suffix")) suffix++
+                name = "$name-$suffix"
+            }
+            if (name == node.name) node else node.copy(name = name)
+        }
     }
 
     private fun fetchText(url: String): String {
@@ -179,7 +197,8 @@ object ProxyFetcher {
             port = hostPort.substringAfterLast(':').toIntOrNull()
                 ?: return null
         }
-        if (host.isBlank() || port !in 1..65535) return null
+        if (!isValidHost(host) || port !in 1..65535) return null
+        if (credential.isBlank() || hasControl(credential)) return null
         val query = queryString.split('&')
             .filter { it.contains('=') }
             .associate {
@@ -199,19 +218,69 @@ object ProxyFetcher {
     }
 
     private fun q(value: String): String =
-        "'" + value.replace("'", "''") + "'"
+        "'" + value.filter { !it.isISOControl() }
+            .replace("'", "''") + "'"
+
+    private fun hasControl(value: String): Boolean =
+        value.any { it.isISOControl() }
+
+    /** Hostname or IP literal only; anything else breaks YAML/Mihomo. */
+    private fun isValidHost(host: String): Boolean {
+        if (host.isBlank() || host.length > 253 || hasControl(host)) {
+            return false
+        }
+        if (host.contains(':')) {
+            // IPv6 literal (brackets already stripped).
+            return host.all { it.isDigit() || it in 'a'..'f' ||
+                it in 'A'..'F' || it == ':' || it == '.' }
+        }
+        return host.split('.').all { label ->
+            label.isNotEmpty() && label.length <= 63 &&
+                label.all { it.isLetterOrDigit() || it == '-' || it == '_' } &&
+                !label.startsWith("-") && !label.endsWith("-")
+        }
+    }
+
+    private val UUID_REGEX = Regex(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
+            "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    )
+
+    private fun isValidUuid(value: String): Boolean =
+        UUID_REGEX.matches(value.trim())
+
+    private val FINGERPRINTS = setOf(
+        "chrome", "firefox", "safari", "ios", "android", "edge",
+        "360", "qq", "random", "randomized"
+    )
+
+    private fun alpnField(raw: String?): String? {
+        val values = raw?.split(',')
+            ?.map { it.trim().lowercase() }
+            ?.filter { it in setOf("h2", "http/1.1", "h3", "h2c") }
+            .orEmpty()
+        if (values.isEmpty()) return null
+        return "alpn: [" + values.joinToString(", ") { q(it) } + "]"
+    }
+
+    /** Nodes asking to skip certificate verification are dropped:
+        through an untrusted node that is exactly how MITM happens. */
+    private fun wantsInsecure(query: Map<String, String>): Boolean =
+        listOf("allowInsecure", "insecure", "skip-cert-verify")
+            .any { query[it] == "1" || query[it]?.lowercase() == "true" }
 
     private fun transportFields(
         query: Map<String, String>,
         defaultHost: String
-    ): List<String> {
+    ): List<String>? {
         val fields = mutableListOf<String>()
         when (query["type"]?.lowercase() ?: "tcp") {
             "ws" -> {
                 fields += "network: ws"
                 fields += "ws-opts:"
                 fields += "  path: ${q(query["path"] ?: "/")}"
-                val host = query["host"] ?: defaultHost
+                val host = query["host"]
+                    ?.takeIf { isValidHost(it) } ?: defaultHost
                 fields += "  headers:"
                 fields += "    Host: ${q(host)}"
             }
@@ -225,15 +294,22 @@ object ProxyFetcher {
                 fields += "network: h2"
                 fields += "h2-opts:"
                 fields += "  path: ${q(query["path"] ?: "/")}"
-                query["host"]?.let { fields += "  host: [${q(it)}]" }
+                query["host"]?.takeIf { isValidHost(it) }
+                    ?.let { fields += "  host: [${q(it)}]" }
             }
+            "tcp", "none", "" -> Unit
+            // kcp/quic/xhttp/splithttp etc.: converting them as plain
+            // TCP produces a broken node; drop it instead.
+            else -> return null
         }
         return fields
     }
 
     private fun parseVless(uri: String, fallback: String): ProxyNode? {
         val parts = splitUri(uri, "vless://") ?: return null
+        if (!isValidUuid(parts.credential)) return null
         val query = parts.query
+        if (wantsInsecure(query)) return null
         val fields = mutableListOf(
             "type: vless",
             "server: ${q(parts.host)}",
@@ -244,33 +320,54 @@ object ProxyFetcher {
         val security = query["security"]?.lowercase()
         if (security == "tls" || security == "reality") {
             fields += "tls: true"
-            val sni = query["sni"] ?: query["host"] ?: parts.host
+            val sni = (query["sni"] ?: query["host"] ?: parts.host)
+                .takeIf { isValidHost(it) } ?: parts.host
             fields += "servername: ${q(sni)}"
-            query["fp"]?.let { fields += "client-fingerprint: ${q(it)}" }
-            query["alpn"]?.let { alpn ->
-                val list = alpn.split(',')
-                    .joinToString(", ") { q(it.trim()) }
-                fields += "alpn: [$list]"
-            }
+            query["fp"]?.lowercase()
+                ?.takeIf { it in FINGERPRINTS }
+                ?.let { fields += "client-fingerprint: ${q(it)}" }
+            alpnField(query["alpn"])?.let { fields += it }
             if (security == "reality") {
-                val pbk = query["pbk"] ?: return null
+                // Reality without a valid X25519 public key makes
+                // Mihomo reject the entire config.
+                val pbk = query["pbk"]?.trim() ?: return null
+                if (!Regex("^[A-Za-z0-9_-]{43}=?$").matches(pbk)) {
+                    return null
+                }
                 fields += "reality-opts:"
                 fields += "  public-key: ${q(pbk)}"
-                query["sid"]?.let { fields += "  short-id: ${q(it)}" }
+                query["sid"]?.trim()
+                    ?.takeIf {
+                        it.length <= 16 && it.length % 2 == 0 &&
+                            it.all { c -> c.isDigit() ||
+                                c in 'a'..'f' || c in 'A'..'F' }
+                    }
+                    ?.let { fields += "  short-id: ${q(it)}" }
             }
         }
-        query["flow"]?.takeIf { it.isNotBlank() }
-            ?.let { fields += "flow: ${q(it)}" }
-        fields += transportFields(query, parts.host)
+        val flow = query["flow"]?.trim().orEmpty()
+        if (flow.isNotEmpty()) {
+            // Unknown flow values are a config-load error in Mihomo.
+            if (flow !in setOf(
+                    "xtls-rprx-vision", "xtls-rprx-vision-udp443"
+                )
+            ) return null
+            fields += "flow: ${q(flow)}"
+        }
+        fields += transportFields(query, parts.host) ?: return null
         return ProxyNode(
             cleanName(parts.name, fallback), "vless",
-            parts.host, parts.port, fields
+            parts.host, parts.port, fields,
+            tls = security == "tls" || security == "reality"
         )
     }
 
     private fun parseTrojan(uri: String, fallback: String): ProxyNode? {
         val parts = splitUri(uri, "trojan://") ?: return null
         val query = parts.query
+        // allowInsecure nodes are dropped, never converted with
+        // skip-cert-verify (MITM through an untrusted node).
+        if (wantsInsecure(query)) return null
         val fields = mutableListOf(
             "type: trojan",
             "server: ${q(parts.host)}",
@@ -278,24 +375,23 @@ object ProxyFetcher {
             "password: ${q(parts.credential)}",
             "udp: true"
         )
-        val sni = query["sni"] ?: query["peer"] ?: query["host"]
-            ?: parts.host
+        val sni = (query["sni"] ?: query["peer"] ?: query["host"]
+            ?: parts.host).takeIf { isValidHost(it) } ?: parts.host
         fields += "sni: ${q(sni)}"
-        if (query["allowInsecure"] == "1" ||
-            query["allowInsecure"] == "true"
-        ) {
-            fields += "skip-cert-verify: true"
-        }
-        query["alpn"]?.let { alpn ->
-            val list = alpn.split(',').joinToString(", ") { q(it.trim()) }
-            fields += "alpn: [$list]"
-        }
-        fields += transportFields(query, parts.host)
+        alpnField(query["alpn"])?.let { fields += it }
+        fields += transportFields(query, parts.host) ?: return null
         return ProxyNode(
             cleanName(parts.name, fallback), "trojan",
-            parts.host, parts.port, fields
+            parts.host, parts.port, fields, tls = true
         )
     }
+
+    private val SS_CIPHERS = setOf(
+        "aes-128-gcm", "aes-192-gcm", "aes-256-gcm",
+        "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+        "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+        "2022-blake3-chacha20-poly1305", "none"
+    )
 
     private fun decodeBase64(value: String): String? = runCatching {
         val normalized = value.replace('-', '+').replace('_', '/')
@@ -347,14 +443,20 @@ object ProxyFetcher {
             port = hostPort.substringAfterLast(':').toIntOrNull()
                 ?: return null
         }
-        if (method.isBlank() || password.isBlank() || host.isBlank()) {
+        // Only ciphers Mihomo actually supports; legacy ones such as
+        // rc4-md5/aes-*-cfb in public lists reject the whole config.
+        val cipher = method.trim().lowercase()
+        if (cipher !in SS_CIPHERS || password.isBlank() ||
+            hasControl(password) || !isValidHost(host) ||
+            port !in 1..65535
+        ) {
             return null
         }
         val fields = mutableListOf(
             "type: ss",
             "server: ${q(host)}",
             "port: $port",
-            "cipher: ${q(method)}",
+            "cipher: ${q(cipher)}",
             "password: ${q(password)}",
             "udp: true"
         )
@@ -388,6 +490,7 @@ object ProxyFetcher {
                     opts["host"]?.let { fields += "  host: ${q(it)}" }
                     opts["path"]?.let { fields += "  path: ${q(it)}" }
                 }
+                pluginName.isNotBlank() -> return null
             }
         }
         return ProxyNode(
@@ -400,15 +503,27 @@ object ProxyFetcher {
             ?: return null
         val json = JSONObject(decoded)
         val host = json.optString("add").ifBlank { return null }
+        if (!isValidHost(host)) return null
         val port = json.optString("port").toIntOrNull() ?: return null
+        if (port !in 1..65535) return null
         val uuid = json.optString("id").ifBlank { return null }
+        if (!isValidUuid(uuid)) return null
+        if (json.optBoolean("allowInsecure", false)) return null
+        val cipher = json.optString("scy", "auto").ifBlank { "auto" }
+            .lowercase()
+        if (cipher !in setOf(
+                "auto", "aes-128-gcm", "chacha20-poly1305",
+                "none", "zero"
+            )
+        ) return null
+        if (json.optInt("aid", 0) < 0) return null
         val fields = mutableListOf(
             "type: vmess",
             "server: ${q(host)}",
             "port: $port",
             "uuid: ${q(uuid)}",
             "alterId: ${json.optInt("aid", 0)}",
-            "cipher: ${q(json.optString("scy", "auto").ifBlank { "auto" })}",
+            "cipher: ${q(cipher)}",
             "udp: true"
         )
         if (json.optString("tls") == "tls") {
@@ -416,6 +531,7 @@ object ProxyFetcher {
             val sni = json.optString("sni")
                 .ifBlank { json.optString("host") }
                 .ifBlank { host }
+                .takeIf { isValidHost(it) } ?: host
             fields += "servername: ${q(sni)}"
         }
         when (json.optString("net", "tcp").lowercase()) {
@@ -438,29 +554,52 @@ object ProxyFetcher {
                 fields += "h2-opts:"
                 fields += "  path: ${q(json.optString("path", "/"))}"
             }
+            "tcp", "" -> Unit
+            else -> return null
         }
         return ProxyNode(
             cleanName(json.optString("ps"), fallback), "vmess",
-            host, port, fields
+            host, port, fields,
+            tls = json.optString("tls") == "tls"
         )
     }
 
     // ---------- Mihomo config ----------
 
-    fun buildConfigYaml(nodes: List<ProxyNode>, secret: String): String {
+    fun buildConfigYaml(
+        rawNodes: List<ProxyNode>,
+        secret: String
+    ): String {
+        val nodes = uniqueNames(rawNodes)
         val builder = StringBuilder()
         builder.appendLine("mixed-port: $MIXED_PORT")
         builder.appendLine("allow-lan: false")
         builder.appendLine("mode: rule")
         builder.appendLine("log-level: warning")
         builder.appendLine("ipv6: false")
+        builder.appendLine("unified-delay: true")
+        builder.appendLine("tcp-concurrent: true")
         builder.appendLine("external-controller: 127.0.0.1:$CONTROLLER_PORT")
         builder.appendLine("secret: ${q(secret)}")
         builder.appendLine()
         builder.appendLine("dns:")
         builder.appendLine("  enable: true")
         builder.appendLine("  enhanced-mode: fake-ip")
+        builder.appendLine("  fake-ip-range: 198.18.0.1/16")
+        // Local/service names must resolve for real, never fake-ip.
+        builder.appendLine("  fake-ip-filter:")
+        builder.appendLine("    - '+.lan'")
+        builder.appendLine("    - '+.local'")
+        builder.appendLine("    - '+.home.arpa'")
+        builder.appendLine("    - '+.msftconnecttest.com'")
+        builder.appendLine("    - '+.msftncsi.com'")
+        builder.appendLine("  default-nameserver:")
+        builder.appendLine("    - 1.1.1.1")
+        builder.appendLine("    - 8.8.8.8")
         builder.appendLine("  nameserver:")
+        builder.appendLine("    - https://1.1.1.1/dns-query")
+        builder.appendLine("    - https://8.8.8.8/dns-query")
+        builder.appendLine("  proxy-server-nameserver:")
         builder.appendLine("    - 1.1.1.1")
         builder.appendLine("    - 8.8.8.8")
         builder.appendLine()
@@ -474,12 +613,17 @@ object ProxyFetcher {
         builder.appendLine()
         builder.appendLine("proxy-groups:")
         builder.appendLine("  - name: AUTO-FASTEST")
-        builder.appendLine("    type: url-test")
+        // select (not url-test) so the controller can pin the node
+        // whose verified exit country matches the user's choice;
+        // url-test would keep switching back to the fastest node
+        // even when it exits in the wrong country. Health-check
+        // url/interval still apply, and the controller picks the
+        // fastest verified node itself via the delay API.
+        builder.appendLine("    type: select")
         builder.appendLine(
             "    url: \"http://www.gstatic.com/generate_204\""
         )
         builder.appendLine("    interval: 60")
-        builder.appendLine("    tolerance: 50")
         builder.appendLine("    proxies:")
         for (node in nodes) {
             builder.appendLine("      - ${q(node.name)}")

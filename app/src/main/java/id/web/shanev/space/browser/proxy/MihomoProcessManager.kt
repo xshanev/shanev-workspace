@@ -52,6 +52,114 @@ object MihomoProcessManager {
         )
     }
 
+    fun logFile(context: Context): File =
+        File(workDir(context), "mihomo.log")
+
+    /** Last lines of the Mihomo log, for honest UI errors. */
+    fun logTail(context: Context, maxLines: Int = 6): String =
+        runCatching {
+            val file = logFile(context)
+            if (!file.exists()) return@runCatching ""
+            val text = file.readText()
+            text.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toList()
+                .takeLast(maxLines)
+                .joinToString("\n")
+                .takeLast(700)
+        }.getOrDefault("")
+
+    private fun binaryFile(context: Context): File =
+        File(context.applicationInfo.nativeLibraryDir, "libmihomo.so")
+
+    /**
+     * Validates the written config with `mihomo -t`. Returns null
+     * when valid, otherwise the tail of the test output.
+     */
+    fun testConfig(context: Context): String? {
+        val binary = binaryFile(context)
+        if (!binary.exists()) return "Mihomo core is missing from this build"
+        val dir = workDir(context)
+        val outFile = File(dir, "config-test.log")
+        return runCatching {
+            val test = ProcessBuilder(
+                binary.absolutePath,
+                "-t",
+                "-d", dir.absolutePath,
+                "-f", configFile(context).absolutePath
+            )
+                .directory(dir)
+                .redirectErrorStream(true)
+                .redirectOutput(
+                    ProcessBuilder.Redirect.to(outFile)
+                )
+                .start()
+            if (!test.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) {
+                test.destroyForcibly()
+                return@runCatching "config test timed out"
+            }
+            if (test.exitValue() == 0) {
+                null
+            } else {
+                outFile.readText().lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .toList()
+                    .takeLast(6)
+                    .joinToString("\n")
+                    .takeLast(700)
+                    .ifBlank { "config rejected (exit ${test.exitValue()})" }
+            }
+        }.getOrElse { "config test failed: ${it.message}" }
+    }
+
+    /**
+     * Starts Mihomo with [nodes]; if the core rejects the config or
+     * exits immediately (one bad converted node can poison the whole
+     * file), retries with progressively fewer nodes (halving) until
+     * it starts. Returns the node subset actually running.
+     */
+    fun startWithFallback(
+        context: Context,
+        nodes: List<ProxyNode>
+    ): List<ProxyNode> {
+        check(binaryFile(context).exists()) {
+            "Mihomo core is missing from this build " +
+                "(nativeLibraryDir/libmihomo.so not found)"
+        }
+        var attempt = ProxyFetcher.uniqueNames(nodes)
+        var lastError = "unknown error"
+        while (attempt.isNotEmpty()) {
+            writeConfig(context, attempt)
+            val testError = testConfig(context)
+            if (testError == null) {
+                val started = runCatching {
+                    stop()
+                    start(context)
+                }
+                if (started.isSuccess) return attempt
+                lastError = started.exceptionOrNull()?.message
+                    ?: lastError
+            } else {
+                lastError = testError
+            }
+            if (attempt.size == 1) break
+            attempt = attempt.take(
+                maxOf(1, attempt.size / 2)
+            )
+        }
+        stop()
+        val tail = logTail(context)
+        throw IllegalStateException(
+            "Mihomo could not start with these servers. " +
+                lastError +
+                if (tail.isNotBlank() && !lastError.contains(tail)) {
+                    "\n" + tail
+                } else ""
+        )
+    }
+
     /**
      * Starts Mihomo and blocks until the mixed port accepts
      * connections or [timeoutMs] elapses. Call from a background
@@ -60,15 +168,13 @@ object MihomoProcessManager {
     fun start(context: Context, timeoutMs: Long = 20_000) {
         if (isRunning && healthCheck()) return
         stop()
-        val binary = File(
-            context.applicationInfo.nativeLibraryDir, "libmihomo.so"
-        )
+        val binary = binaryFile(context)
         check(binary.exists()) {
             "Mihomo core is missing from this build " +
                 "(nativeLibraryDir/libmihomo.so not found)"
         }
         val dir = workDir(context)
-        val logFile = File(dir, "mihomo.log")
+        val logFile = logFile(context)
         if (logFile.exists() && logFile.length() > 512 * 1024) {
             logFile.delete()
         }
@@ -91,9 +197,11 @@ object MihomoProcessManager {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (process?.isAlive != true) {
+                val tail = logTail(context)
                 throw IllegalStateException(
                     "Mihomo core exited immediately; the proxy " +
-                        "config may have been rejected."
+                        "config may have been rejected." +
+                        if (tail.isNotBlank()) "\n" + tail else ""
                 )
             }
             if (healthCheck()) return

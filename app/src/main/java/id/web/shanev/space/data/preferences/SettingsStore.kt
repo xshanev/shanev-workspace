@@ -56,7 +56,15 @@ data class AppSettings(
     /** User-imported proxy links (vless/trojan/ss/vmess, one per line). */
     val proxyCustomConfig: String = "",
     /** Per-website auto-allow flags, encoded by AiSiteConfig. */
-    val siteAutoAllow: String = ""
+    val siteAutoAllow: String = "",
+    /** Browser tab search engine (SearchEngine name). */
+    val searchEngine: String = "GOOGLE",
+    /** Browser homepage; blank means the search engine home page. */
+    val browserHomepage: String = "",
+    /** Start-page shortcuts, encoded by BrowserDataCodec. */
+    val browserShortcuts: String = "",
+    /** Recent Browser history for suggestions, encoded by BrowserDataCodec. */
+    val browserHistory: String = ""
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
@@ -93,6 +101,10 @@ class SettingsStore(private val context: Context) {
         val proxyLocation = stringPreferencesKey("proxy_location")
         val proxyCustom = stringPreferencesKey("proxy_custom_config")
         val siteAutoAllow = stringPreferencesKey("site_auto_allow")
+        val searchEngine = stringPreferencesKey("search_engine")
+        val browserHomepage = stringPreferencesKey("browser_homepage")
+        val browserShortcuts = stringPreferencesKey("browser_shortcuts")
+        val browserHistory = stringPreferencesKey("browser_history")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -127,7 +139,11 @@ class SettingsStore(private val context: Context) {
             proxyEnabled = prefs[Keys.proxyEnabled] ?: false,
             proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
             proxyCustomConfig = prefs[Keys.proxyCustom] ?: "",
-            siteAutoAllow = prefs[Keys.siteAutoAllow] ?: ""
+            siteAutoAllow = prefs[Keys.siteAutoAllow] ?: "",
+            searchEngine = prefs[Keys.searchEngine] ?: "GOOGLE",
+            browserHomepage = prefs[Keys.browserHomepage] ?: "",
+            browserShortcuts = prefs[Keys.browserShortcuts] ?: "",
+            browserHistory = prefs[Keys.browserHistory] ?: ""
         )
     }
 
@@ -166,7 +182,11 @@ class SettingsStore(private val context: Context) {
                 proxyEnabled = prefs[Keys.proxyEnabled] ?: false,
                 proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
                 proxyCustomConfig = prefs[Keys.proxyCustom] ?: "",
-                siteAutoAllow = prefs[Keys.siteAutoAllow] ?: ""
+                siteAutoAllow = prefs[Keys.siteAutoAllow] ?: "",
+                searchEngine = prefs[Keys.searchEngine] ?: "GOOGLE",
+                browserHomepage = prefs[Keys.browserHomepage] ?: "",
+                browserShortcuts = prefs[Keys.browserShortcuts] ?: "",
+                browserHistory = prefs[Keys.browserHistory] ?: ""
             )
             val next = transform(current)
             prefs[Keys.themeMode] = next.themeMode.name
@@ -200,6 +220,10 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxyLocation] = next.proxyLocation
             prefs[Keys.proxyCustom] = next.proxyCustomConfig
             prefs[Keys.siteAutoAllow] = next.siteAutoAllow
+            prefs[Keys.searchEngine] = next.searchEngine
+            prefs[Keys.browserHomepage] = next.browserHomepage
+            prefs[Keys.browserShortcuts] = next.browserShortcuts
+            prefs[Keys.browserHistory] = next.browserHistory
         }
     }
 }

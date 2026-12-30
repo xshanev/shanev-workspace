@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.MaterialTheme
@@ -169,6 +170,7 @@ fun AppRoot(
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
                     UpdatePrompt(viewModel = viewModel)
+                    UpdateDownloadDialog()
                 }
             }
             AnimatedVisibility(
@@ -487,9 +489,12 @@ private fun MainContent(
 }
 
 /**
- * Checks GitHub Releases once per app start and offers the update in a
- * dialog: Update now, Later, or "Don't show this version again"
- * (remembered per version in settings).
+ * Checks GitHub Releases on app start and on every resume
+ * (throttled to 15 minutes), offering the update in a dialog:
+ * Update now, Later, or "Don't show this version again"
+ * (remembered per version in settings). A periodic WorkManager
+ * check (UpdateCheckWorker) covers the app-closed case with a
+ * system notification; this dialog then appears on return.
  */
 @Composable
 private fun UpdatePrompt(viewModel: SpaceViewModel) {
@@ -498,27 +503,44 @@ private fun UpdatePrompt(viewModel: SpaceViewModel) {
     val settings by viewModel.settings.collectAsState()
     var update by remember { mutableStateOf<AppUpdate?>(null) }
     var dontShowAgain by remember { mutableStateOf(false) }
+    var lastCheckedAt by remember { mutableStateOf(0L) }
+    var resumeTick by remember { mutableIntStateOf(0) }
 
-    var checked by remember { mutableStateOf(false) }
-    LaunchedEffect(settings.dismissedUpdateVersion) {
-        if (checked) return@LaunchedEffect
-        checked = true
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(resumeTick, settings.dismissedUpdateVersion) {
+        val now = System.currentTimeMillis()
+        if (now - lastCheckedAt < 15 * 60 * 1000L) {
+            return@LaunchedEffect
+        }
+        lastCheckedAt = now
         val found = runCatching {
             UpdateChecker.check(BuildConfig.VERSION_NAME)
-        }.getOrNull()
-        if (found != null && found.versionName != settings.dismissedUpdateVersion) {
+        }.getOrNull() ?: return@LaunchedEffect
+        if (found.versionName == settings.dismissedUpdateVersion) {
+            return@LaunchedEffect
+        }
+        if (update?.versionName != found.versionName) {
             update = found
-            // One real system notification per version, in addition to
-            // the in-app dialog. No permission -> silently skip; the
-            // dialog still shows.
-            if (found.versionName != settings.lastNotifiedUpdateVersion) {
-                val result = NotificationPoster.postUpdateAvailable(
-                    context, found.versionName
-                )
-                if (result == NotificationPoster.PostResult.POSTED) {
-                    viewModel.updateSettings {
-                        it.copy(lastNotifiedUpdateVersion = found.versionName)
-                    }
+            dontShowAgain = false
+        }
+        // One real system notification per version, in addition to
+        // the in-app dialog. No permission -> silently skip; the
+        // dialog still shows.
+        if (found.versionName != settings.lastNotifiedUpdateVersion) {
+            val result = NotificationPoster.postUpdateAvailable(
+                context, found.versionName
+            )
+            if (result == NotificationPoster.PostResult.POSTED) {
+                viewModel.updateSettings {
+                    it.copy(lastNotifiedUpdateVersion = found.versionName)
                 }
             }
         }
@@ -587,6 +609,163 @@ private fun UpdatePrompt(viewModel: SpaceViewModel) {
         dismissButton = {
             TextButton(onClick = { dismiss() }) {
                 Text("Later", color = palette.textSecondary)
+            }
+        }
+    )
+}
+
+/**
+ * Visible update download: MB downloaded of total, percent and
+ * speed, then the installing state. Shown wherever the download
+ * was started from (update dialog or Settings).
+ */
+@Composable
+private fun UpdateDownloadDialog() {
+    val context = LocalContext.current
+    val palette = LocalShanevPalette.current
+    val state by UpdateChecker.downloadState.collectAsState()
+    val download = state ?: return
+    var hiddenFor by remember { mutableStateOf<String?>(null) }
+    if (hiddenFor == download.versionName &&
+        download.phase == UpdateChecker.DownloadPhase.DOWNLOADING
+    ) {
+        return
+    }
+    fun mb(bytes: Long): String =
+        String.format(java.util.Locale.US, "%.1f", bytes / 1048576.0)
+    AlertDialog(
+        onDismissRequest = {
+            if (download.phase ==
+                UpdateChecker.DownloadPhase.DOWNLOADING
+            ) {
+                hiddenFor = download.versionName
+            } else {
+                UpdateChecker.dismissDownloadState()
+            }
+        },
+        containerColor = palette.surfaceRaised,
+        title = {
+            Text(
+                when (download.phase) {
+                    UpdateChecker.DownloadPhase.DOWNLOADING ->
+                        "Downloading Shanev Space ${download.versionName}"
+                    UpdateChecker.DownloadPhase.INSTALLING ->
+                        "Installing Shanev Space ${download.versionName}"
+                    UpdateChecker.DownloadPhase.FAILED ->
+                        "Update download failed"
+                },
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary
+            )
+        },
+        text = {
+            Column {
+                when (download.phase) {
+                    UpdateChecker.DownloadPhase.DOWNLOADING -> {
+                        LinearProgressIndicator(
+                            progress = {
+                                if (download.totalBytes > 0) {
+                                    download.downloadedBytes.toFloat() /
+                                        download.totalBytes
+                                } else 0f
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = palette.accent,
+                            trackColor = palette.border
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "${mb(download.downloadedBytes)} MB of " +
+                                "${mb(download.totalBytes)} MB · " +
+                                "${download.percent}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            "Speed ${mb(download.speedBytesPerSec)} MB/s",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                    }
+                    UpdateChecker.DownloadPhase.INSTALLING -> {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = palette.accent,
+                            trackColor = palette.border
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Download complete " +
+                                "(${mb(download.totalBytes)} MB). " +
+                                "Confirm the install in the system " +
+                                "installer.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                    }
+                    UpdateChecker.DownloadPhase.FAILED -> {
+                        Text(
+                            download.error ?: "Download failed",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (download.phase) {
+                UpdateChecker.DownloadPhase.DOWNLOADING -> {
+                    TextButton(onClick = {
+                        hiddenFor = download.versionName
+                    }) {
+                        Text("Hide", color = palette.accent)
+                    }
+                }
+                UpdateChecker.DownloadPhase.INSTALLING -> {
+                    TextButton(onClick = {
+                        UpdateChecker.dismissDownloadState()
+                    }) {
+                        Text("Done", color = palette.accent)
+                    }
+                }
+                UpdateChecker.DownloadPhase.FAILED -> {
+                    TextButton(onClick = {
+                        // Retry through the system DownloadManager.
+                        UpdateChecker.downloadAndInstallViaManager(
+                            context,
+                            AppUpdate(
+                                versionName = download.versionName,
+                                releaseNotes = "",
+                                apkUrl = "https://github.com/xshanev/" +
+                                    "shanev-workspace/releases/download/" +
+                                    "v${download.versionName}/" +
+                                    "shanev-space-v" +
+                                    "${download.versionName}.apk",
+                                apkSizeBytes = download.totalBytes
+                            )
+                        )
+                    }) {
+                        Text("Retry", color = palette.accent)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (download.phase ==
+                UpdateChecker.DownloadPhase.DOWNLOADING
+            ) {
+                TextButton(onClick = { UpdateChecker.cancelDownload() }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            } else if (download.phase ==
+                UpdateChecker.DownloadPhase.FAILED
+            ) {
+                TextButton(onClick = {
+                    UpdateChecker.dismissDownloadState()
+                }) {
+                    Text("Close", color = palette.textSecondary)
+                }
             }
         }
     )
