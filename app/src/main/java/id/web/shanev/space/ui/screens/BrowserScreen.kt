@@ -134,10 +134,13 @@ fun BrowserScreen(
                 }
                 if (uris.isEmpty()) data.data?.let { uris.add(it) }
             }
-            browserFileCallback?.onReceiveValue(
-                if (uris.isEmpty()) null else uris.toTypedArray()
-            )
+            val callback = browserFileCallback
             browserFileCallback = null
+            runCatching {
+                callback?.onReceiveValue(
+                    if (uris.isEmpty()) null else uris.toTypedArray()
+                )
+            }
         }
     val devToolsKey = "browser"
     val consoleEntries = DevToolsStore.console(devToolsKey)
@@ -417,7 +420,9 @@ fun BrowserScreen(
                                 android.webkit.ValueCallback<Array<android.net.Uri>>,
                             fileChooserParams: FileChooserParams
                         ): Boolean {
-                            browserFileCallback?.onReceiveValue(null)
+                            val previous = browserFileCallback
+                            browserFileCallback = null
+                            runCatching { previous?.onReceiveValue(null) }
                             browserFileCallback = filePathCallback
                             val intent = runCatching {
                                 fileChooserParams.createIntent()
@@ -439,8 +444,9 @@ fun BrowserScreen(
                                 browserFileLauncher.launch(intent)
                                 true
                             }.getOrElse {
-                                browserFileCallback?.onReceiveValue(null)
+                                val pending = browserFileCallback
                                 browserFileCallback = null
+                                runCatching { pending?.onReceiveValue(null) }
                                 false
                             }
                         }

@@ -255,6 +255,11 @@ fun WebsiteViewerScreen(
 
     // -- File upload --------------------------------------------------------
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    fun completeFileCallback(uris: Array<Uri>?) {
+        val callback = fileCallback ?: return
+        fileCallback = null
+        runCatching { callback.onReceiveValue(uris) }
+    }
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -268,10 +273,9 @@ fun WebsiteViewerScreen(
             }
             if (uris.isEmpty()) data.data?.let { uris.add(it) }
         }
-        fileCallback?.onReceiveValue(
+        completeFileCallback(
             if (uris.isEmpty()) null else uris.toTypedArray()
         )
-        fileCallback = null
     }
 
     // -- Runtime permissions for camera/mic/location ------------------------
@@ -624,7 +628,7 @@ fun WebsiteViewerScreen(
                 fileChooserParams: FileChooserParams
             ): Boolean {
                 // Complete any previous pending callback exactly once.
-                fileCallback?.onReceiveValue(null)
+                completeFileCallback(null)
                 fileCallback = filePathCallback
                 return runCatching {
                     // Official intent from the params: respects the site's
@@ -655,8 +659,7 @@ fun WebsiteViewerScreen(
                         fileLauncher.launch(fallback)
                         true
                     }.getOrElse {
-                        fileCallback?.onReceiveValue(null)
-                        fileCallback = null
+                        completeFileCallback(null)
                         false
                     }
                 }
@@ -837,8 +840,6 @@ fun WebsiteViewerScreen(
             id.web.shanev.space.browser.PipState.viewerOpen = false
             // Keep the WebView pooled for instant switching; just detach it.
             webView?.let { WebViewPool.detach(it) }
-            fileCallback?.onReceiveValue(null)
-            fileCallback = null
         }
     }
 
