@@ -819,6 +819,9 @@ fun WebsiteViewerScreen(
         // sites. Session, URL and scroll position are untouched.
         webView?.let { view ->
             view.settings.textZoom = if (inPip) 80 else 100
+            // Scale the whole page down for the small PiP window so the
+            // layout fits instead of rendering at full-screen size.
+            view.setInitialScale(if (inPip) 45 else 0)
             view.evaluateJavascript(
                 "window.dispatchEvent(new Event('resize'))", null
             )
