@@ -198,7 +198,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                                 proxyError ?: "Could not start"
                             ProxyCoreController.State.OFF ->
                                 "Route web traffic through a free " +
-                                    "Singapore/Japan server. No system " +
+                                    "server in 21 countries. No system " +
                                     "VPN needed."
                         },
                         checked = settings.proxyEnabled,
@@ -249,7 +249,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                         title = "Server location",
                         value = runCatching {
                             ProxyLocation.valueOf(settings.proxyLocation)
-                        }.getOrDefault(ProxyLocation.SINGAPORE).label,
+                        }.getOrDefault(ProxyLocation.SINGAPORE).displayName,
                         onClick = { showLocationPicker = true }
                     )
                     CardDivider()
@@ -995,15 +995,11 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
         val current = runCatching {
             ProxyLocation.valueOf(settings.proxyLocation)
         }.getOrDefault(ProxyLocation.SINGAPORE)
-        OptionSheet(
-            title = "Server location",
-            options = ProxyLocation.entries.map {
-                it.label to (it == current)
-            },
+        CountryPickerSheet(
+            current = current,
             onDismiss = { showLocationPicker = false },
-            onSelect = { index ->
+            onSelect = { location ->
                 showLocationPicker = false
-                val location = ProxyLocation.entries[index]
                 viewModel.updateSettings {
                     it.copy(proxyLocation = location.name)
                 }
@@ -1012,7 +1008,6 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                 ) {
                     showCustomImport = true
                 } else if (settings.proxyEnabled) {
-                    // Restart through the new location.
                     ProxyCoreController.disable {
                         ProxyCoreController.enable(
                             context, location, settings.proxyCustomConfig

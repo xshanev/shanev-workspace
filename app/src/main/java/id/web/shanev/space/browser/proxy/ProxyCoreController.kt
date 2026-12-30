@@ -63,7 +63,19 @@ object ProxyCoreController {
         val countryCode: String?,
         val city: String?,
         val nodeName: String?,
-        val nodeType: String?
+        val nodeType: String?,
+        val region: String? = null,
+        val isp: String? = null,
+        val org: String? = null,
+        val asn: String? = null,
+        val timezone: String? = null,
+        val hosting: Boolean? = null,
+        val proxyDetected: Boolean? = null
+    )
+
+    data class RealIpDetails(
+        val ip: String,
+        val countryCode: String?
     )
 
     private val _exitDetails = MutableStateFlow<ExitDetails?>(null)
@@ -71,6 +83,9 @@ object ProxyCoreController {
 
     private val _realIp = MutableStateFlow<String?>(null)
     val realIp: StateFlow<String?> = _realIp
+
+    private val _realIpDetails = MutableStateFlow<RealIpDetails?>(null)
+    val realIpDetails: StateFlow<RealIpDetails?> = _realIpDetails
 
     /** One-shot honest notice for the UI (e.g. country mismatch). */
     /** True while exit IP still being verified after ON. */
@@ -438,11 +453,7 @@ object ProxyCoreController {
         location: ProxyLocation,
         nodes: List<ProxyNode>
     ): Boolean {
-        val expected = when (location) {
-            ProxyLocation.SINGAPORE -> "SG"
-            ProxyLocation.JAPAN -> "JP"
-            ProxyLocation.CUSTOM -> null
-        }
+val expected = location.code
         val delays = nodeDelays(context)
         _controllerReachable.value =
             delays.isNotEmpty() || probeController(context)
@@ -493,14 +504,24 @@ object ProxyCoreController {
         node: ProxyNode,
         trace: TraceResult
     ) {
+        val previous = _exitDetails.value
+            ?.takeIf { it.ip == trace.ip }
         _exitDetails.value = ExitDetails(
             ip = trace.ip,
-            countryCode = trace.loc,
-            city = _exitDetails.value?.city
-                ?.takeIf { _exitDetails.value?.ip == trace.ip },
+            countryCode = trace.loc ?: previous?.countryCode,
+            city = previous?.city,
             nodeName = node.name,
-            nodeType = node.type
+            nodeType = node.type,
+            region = previous?.region,
+            isp = previous?.isp,
+            org = previous?.org,
+            asn = previous?.asn,
+            timezone = previous?.timezone,
+            hosting = previous?.hosting,
+            proxyDetected = previous?.proxyDetected
         )
+        // Fill city/ISP/ASN/etc. in background (ip-api via proxy).
+        scope.launch { enrichExitDetails(trace.ip) }
         _exitInfo.value =
             listOfNotNull(trace.ip, trace.loc).joinToString(" · ")
         _verifyingExit.value = false
@@ -550,39 +571,103 @@ object ProxyCoreController {
                 }
                 return@launch
             }
-            val proxy = Proxy(
-                Proxy.Type.HTTP,
-                InetSocketAddress("127.0.0.1", ProxyFetcher.MIXED_PORT)
-            )
-            val city = runCatching {
-                val client = OkHttpClient.Builder()
-                    .proxy(proxy)
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS)
-                    .build()
-                val body = client.newCall(
-                    Request.Builder()
-                        .url("https://ipapi.co/${trace.ip}/json/")
-                        .build()
-                ).execute().use { it.body?.string().orEmpty() }
-                JSONObject(body).optString("city")
-                    .takeIf { it.isNotBlank() }
-            }.getOrNull()
             val nodeName = fastestNodeName(appContext)
                 ?: _exitDetails.value?.nodeName
             val nodeType = currentNodes
                 .firstOrNull { it.name == nodeName }?.type
                 ?: _exitDetails.value?.nodeType
+            val previous = _exitDetails.value
+                ?.takeIf { it.ip == trace.ip }
             _exitDetails.value = ExitDetails(
                 ip = trace.ip,
-                countryCode = trace.loc,
-                city = city,
+                countryCode = trace.loc ?: previous?.countryCode,
+                city = previous?.city,
                 nodeName = nodeName,
-                nodeType = nodeType
+                nodeType = nodeType,
+                region = previous?.region,
+                isp = previous?.isp,
+                org = previous?.org,
+                asn = previous?.asn,
+                timezone = previous?.timezone,
+                hosting = previous?.hosting,
+                proxyDetected = previous?.proxyDetected
             )
+            enrichExitDetails(trace.ip)
             _exitInfo.value =
                 listOfNotNull(trace.ip, trace.loc).joinToString(" · ")
         }
+    }
+
+
+    /**
+     * City/region/ISP/org/ASN/timezone/hosting for the exit IP.
+     * Primary ip-api.com (free tier is HTTP-only; scoped cleartext
+     * exception in network_security_config, query carries only the
+     * exit IP and travels through the proxy), fallback ipapi.co.
+     * Best-effort: rows simply stay hidden on failure.
+     */
+    private fun enrichExitDetails(ip: String) {
+        val client = proxyClient(timeoutSec = 10)
+        fun get(url: String): JSONObject? = runCatching {
+            client.newCall(Request.Builder().url(url).build())
+                .execute().use { r ->
+                    if (!r.isSuccessful) null
+                    else r.body?.string()?.let { JSONObject(it) }
+                }
+        }.getOrNull()
+        fun apply(
+            countryCode: String?, region: String?, city: String?,
+            isp: String?, org: String?, asn: String?,
+            timezone: String?, hosting: Boolean?, proxy: Boolean?
+        ) {
+            val current = _exitDetails.value ?: return
+            if (current.ip != ip) return
+            _exitDetails.value = current.copy(
+                countryCode = countryCode ?: current.countryCode,
+                city = city ?: current.city,
+                region = region ?: current.region,
+                isp = isp ?: current.isp,
+                org = org ?: current.org,
+                asn = asn ?: current.asn,
+                timezone = timezone ?: current.timezone,
+                hosting = hosting ?: current.hosting,
+                proxyDetected = proxy ?: current.proxyDetected
+            )
+        }
+        fun String?.clean() = this?.trim()?.takeIf { it.isNotBlank() }
+        val fields = "status,country,countryCode,regionName,city," +
+            "isp,org,as,timezone,hosting,proxy"
+        val ipApi = get("http://ip-api.com/json/$ip?fields=$fields")
+        if (ipApi != null &&
+            ipApi.optString("status") == "success"
+        ) {
+            apply(
+                countryCode = ipApi.optString("countryCode").clean(),
+                region = ipApi.optString("regionName").clean(),
+                city = ipApi.optString("city").clean(),
+                isp = ipApi.optString("isp").clean(),
+                org = ipApi.optString("org").clean(),
+                asn = ipApi.optString("as").clean(),
+                timezone = ipApi.optString("timezone").clean(),
+                hosting = if (ipApi.has("hosting"))
+                    ipApi.optBoolean("hosting") else null,
+                proxy = if (ipApi.has("proxy"))
+                    ipApi.optBoolean("proxy") else null
+            )
+            return
+        }
+        val ipapiCo = get("https://ipapi.co/$ip/json/") ?: return
+        apply(
+            countryCode = ipapiCo.optString("country_code").clean(),
+            region = ipapiCo.optString("region").clean(),
+            city = ipapiCo.optString("city").clean(),
+            isp = ipapiCo.optString("org").clean(),
+            org = null,
+            asn = ipapiCo.optString("asn").clean(),
+            timezone = ipapiCo.optString("timezone").clean(),
+            hosting = null,
+            proxy = null
+        )
     }
 
     /** Mihomo controller: which node AUTO-FASTEST currently picked. */
@@ -611,9 +696,15 @@ object ProxyCoreController {
                         .url("https://www.cloudflare.com/cdn-cgi/trace")
                         .build()
                 ).execute().use { it.body?.string().orEmpty() }
-                text.lineSequence()
-                    .firstOrNull { it.startsWith("ip=") }
-                    ?.removePrefix("ip=")
+                val fields = text.lineSequence().mapNotNull { line ->
+                    val parts = line.split("=", limit = 2)
+                    if (parts.size == 2) parts[0] to parts[1] else null
+                }.toMap()
+                fields["ip"]?.takeIf { it.isNotBlank() }?.also { ip ->
+                    _realIpDetails.value = RealIpDetails(
+                        ip, fields["loc"]?.takeIf { it.isNotBlank() }
+                    )
+                }
             }.getOrNull() ?: _realIp.value
         }
     }

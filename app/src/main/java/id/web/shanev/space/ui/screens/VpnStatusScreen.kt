@@ -25,7 +25,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,12 +49,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import id.web.shanev.space.R
-import id.web.shanev.space.browser.proxy.MihomoProcessManager
 import id.web.shanev.space.browser.proxy.ProxyCoreController
-import id.web.shanev.space.browser.proxy.ProxyFetcher
 import id.web.shanev.space.browser.proxy.ProxyLocation
+import id.web.shanev.space.browser.proxy.flagEmojiFor
 import id.web.shanev.space.ui.SpaceViewModel
 import id.web.shanev.space.ui.components.CardDivider
 import id.web.shanev.space.ui.components.CustomTopBar
@@ -63,11 +68,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 private val DownColor = Color(0xFF2DD4BF)
 private val UpColor = Color(0xFFF472B6)
@@ -87,6 +88,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
     val state by ProxyCoreController.state.collectAsState()
     val exit by ProxyCoreController.exitDetails.collectAsState()
     val realIp by ProxyCoreController.realIp.collectAsState()
+    val realIpDetails by ProxyCoreController.realIpDetails.collectAsState()
     val connectedSince by ProxyCoreController.connectedSince.collectAsState()
     val error by ProxyCoreController.error.collectAsState()
     val statusText by ProxyCoreController.statusText.collectAsState()
@@ -99,6 +101,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
     }.getOrDefault(ProxyLocation.SINGAPORE)
 
     var showRealIp by remember { mutableStateOf(false) }
+    var showCountryPicker by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     // (downBytesPerSec, upBytesPerSec), last 60 samples.
     val samples = remember { mutableStateListOf<Pair<Long, Long>>() }
@@ -124,13 +127,18 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
         }
     }
 
-    // Live speeds from Mihomo's /connections totals, diffed once a
-    // second. The /traffic stream proved unreliable here (stuck at
-    // 0 B/s on device: the chunked stream was not delivering lines
-    // to readUtf8Line), while /connections always answers with
-    // cumulative downloadTotal/uploadTotal counters.
+    // Live speeds. Primary source is app-UID TrafficStats diffed
+    // every second: it counts every byte the app (WebView + Mihomo
+    // child process traffic is attributed to the app UID) moves,
+    // including speedtests. The Mihomo controller /connections
+    // totals proved unreliable on device (reachable, but totals
+    // stayed 0 because Mihomo only counts connections it still
+    // tracks and resets them as connections close), and the old
+    // code only fell back when the controller was unreachable, so
+    // a reachable-but-zero controller pinned the graph at 0.
     var totalDown by remember { mutableLongStateOf(0L) }
     var totalUp by remember { mutableLongStateOf(0L) }
+    var statsSource by remember { mutableStateOf("TrafficStats") }
     LaunchedEffect(state) {
         if (state != ProxyCoreController.State.ON) {
             samples.clear()
@@ -138,85 +146,48 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
             totalUp = 0L
             return@LaunchedEffect
         }
-        val client = OkHttpClient.Builder()
-            .proxy(java.net.Proxy.NO_PROXY)
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
-        var previousDown: Long? = null
-        var previousUp: Long? = null
-        var previousAt = 0L
+        val uid = Process.myUid()
+        var baseRx = TrafficStats.getUidRxBytes(uid)
+        var baseTx = TrafficStats.getUidTxBytes(uid)
+        if (baseRx < 0) baseRx = 0
+        if (baseTx < 0) baseTx = 0
+        var previousRx = baseRx
+        var previousTx = baseTx
+        var previousAt = System.currentTimeMillis()
+        var tick = 0
         while (isActive) {
-            val totals = withContext(Dispatchers.IO) {
-                runCatching {
-                    val request = Request.Builder()
-                        .url(
-                            "http://127.0.0.1:" +
-                                "${ProxyFetcher.CONTROLLER_PORT}/connections"
-                        )
-                        .header(
-                            "Authorization",
-                            "Bearer " +
-                                MihomoProcessManager
-                                    .controllerSecret(context)
-                        )
-                        .build()
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            return@runCatching null
-                        }
-                        val json = JSONObject(
-                            response.body?.string().orEmpty()
-                        )
-                        (if (json.has("downloadTotal"))
-                            json.optLong("downloadTotal")
-                        else json.optLong("download")) to
-                            (if (json.has("uploadTotal"))
-                                json.optLong("uploadTotal")
-                            else json.optLong("upload"))
-                    }
-                }.getOrNull()
+            delay(1000)
+            tick++
+            val nowMs = System.currentTimeMillis()
+            val rx = TrafficStats.getUidRxBytes(uid)
+            val tx = TrafficStats.getUidTxBytes(uid)
+            if (rx >= 0 && tx >= 0) {
+                // Counter reset (reboot/UID change): re-baseline.
+                if (rx < previousRx || tx < previousTx) {
+                    baseRx = rx; baseTx = tx
+                    previousRx = rx; previousTx = tx
+                    previousAt = nowMs
+                    continue
+                }
+                val elapsedSec = ((nowMs - previousAt) / 1000.0)
+                    .coerceAtLeast(0.001)
+                val downRate = ((rx - previousRx) / elapsedSec).toLong()
+                val upRate = ((tx - previousTx) / elapsedSec).toLong()
+                samples.add(downRate to upRate)
+                while (samples.size > 60) samples.removeAt(0)
+                totalDown = (rx - baseRx).coerceAtLeast(0)
+                totalUp = (tx - baseTx).coerceAtLeast(0)
+                statsSource = "TrafficStats (app)"
+                previousRx = rx
+                previousTx = tx
+                previousAt = nowMs
             }
-            if (totals == null) {
+            // Secondary: probe controller reachability for debug row.
+            if (tick % 5 == 0) {
                 withContext(Dispatchers.IO) {
                     ProxyCoreController.probeController(context)
                 }
             }
-            // Fallback: controller unreachable (e.g. cleartext
-            // blocked pre-fix) -> app-UID TrafficStats diff.
-            val effective = totals ?: run {
-                val rx = TrafficStats.getUidRxBytes(Process.myUid())
-                val tx = TrafficStats.getUidTxBytes(Process.myUid())
-                if (rx >= 0 && tx >= 0) rx to tx else null
-            }
-            if (effective != null) {
-                val totals = effective
-                val (downTotal, upTotal) = totals
-                // Absolute counters since the core started (or app
-                // UID totals in fallback). Diffing from screen entry
-                // made totals read 0 whenever the user just opened
-                // this screen without browsing first.
-                totalDown = downTotal.coerceAtLeast(0)
-                totalUp = upTotal.coerceAtLeast(0)
-                val nowMs = System.currentTimeMillis()
-                val prevDown = previousDown
-                val prevUp = previousUp
-                if (prevDown != null && prevUp != null &&
-                    nowMs > previousAt
-                ) {
-                    val elapsedSec = (nowMs - previousAt) / 1000.0
-                    val downRate = ((downTotal - prevDown)
-                        .coerceAtLeast(0) / elapsedSec).toLong()
-                    val upRate = ((upTotal - prevUp)
-                        .coerceAtLeast(0) / elapsedSec).toLong()
-                    samples.add(downRate to upRate)
-                    while (samples.size > 60) samples.removeAt(0)
-                }
-                previousDown = downTotal
-                previousUp = upTotal
-                previousAt = nowMs
-            }
-            delay(1000)
         }
     }
 
@@ -250,10 +221,17 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    ShanevIcon(
-                        R.drawable.ic_shield_check, null,
-                        tint = palette.accent, size = 24.dp
-                    )
+                    val headerFlag = flagEmojiFor(
+                        exit?.countryCode ?: location.code
+                    ).ifEmpty { location.flag }
+                    if (headerFlag.isNotEmpty()) {
+                        Text(headerFlag, fontSize = 26.sp)
+                    } else {
+                        ShanevIcon(
+                            R.drawable.ic_shield_check, null,
+                            tint = palette.accent, size = 24.dp
+                        )
+                    }
                 }
                 Spacer(Modifier.width(14.dp))
                 Column {
@@ -340,6 +318,11 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            flagEmojiFor(realIpDetails?.countryCode)
+                                .takeIf { it.isNotEmpty() }?.let { flag ->
+                                    Text(flag, fontSize = 15.sp)
+                                    Spacer(Modifier.width(5.dp))
+                                }
                             Text(
                                 "Your IP",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -467,13 +450,46 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                 DetailRow(
                     "Country",
                     exit?.countryCode?.let { code ->
-                        Locale("", code).displayCountry
+                        val flag = flagEmojiFor(code)
+                        val name = Locale("", code).displayCountry
                             .takeIf { it.isNotBlank() } ?: code
+                        if (flag.isEmpty()) "$name ($code)"
+                        else "$flag $name ($code)"
                     } ?: "—"
                 )
+                exit?.region?.let { region ->
+                    CardDivider()
+                    DetailRow("Region", region)
+                }
                 exit?.city?.let { city ->
                     CardDivider()
                     DetailRow("City", city)
+                }
+                (exit?.isp ?: exit?.org)?.let { isp ->
+                    CardDivider()
+                    DetailRow("ISP", isp)
+                }
+                if (exit?.org != null && exit.org != exit.isp) {
+                    CardDivider()
+                    DetailRow("Organization", exit.org!!)
+                }
+                exit?.asn?.let { asn ->
+                    CardDivider()
+                    DetailRow("ASN", asn)
+                }
+                exit?.timezone?.let { timezone ->
+                    CardDivider()
+                    DetailRow("Timezone", timezone)
+                }
+                val exitType = when {
+                    exit?.proxyDetected == true -> "Proxy detected"
+                    exit?.hosting == true -> "Hosting / datacenter"
+                    exit?.hosting == false -> "Residential"
+                    else -> null
+                }
+                exitType?.let { type ->
+                    CardDivider()
+                    DetailRow("IP type", type)
                 }
                 CardDivider()
                 DetailRow("Server", serverName)
@@ -486,6 +502,8 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                         null -> "—"
                     }
                 )
+                CardDivider()
+                DetailRow("Speed source", statsSource)
                 CardDivider()
                 DetailRow(
                     "Protocol",
@@ -536,7 +554,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                for (option in ProxyLocation.entries) {
+                for (option in ProxyLocation.quick) {
                     val selected = option == location
                     val chipBg by animateColorAsState(
                         targetValue = if (selected)
@@ -603,7 +621,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            option.label,
+                            option.displayName,
                             style = MaterialTheme.typography.titleSmall,
                             color = if (selected) palette.accent
                             else palette.textSecondary,
@@ -611,6 +629,66 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                         )
                     }
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.surfaceRaised)
+                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .clickable { showCountryPicker = true }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "More countries · ${location.displayName}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (showCountryPicker) {
+                CountryPickerSheet(
+                    current = location,
+                    onDismiss = { showCountryPicker = false },
+                    onSelect = { option ->
+                        showCountryPicker = false
+                        if (option == ProxyLocation.CUSTOM &&
+                            settings.proxyCustomConfig.isBlank()
+                        ) {
+                            Toast.makeText(
+                                context,
+                                "Import your proxy in Settings first",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else if (option != location) {
+                            viewModel.updateSettings {
+                                it.copy(proxyLocation = option.name)
+                            }
+                            if (settings.proxyEnabled) {
+                                ProxyCoreController.disable {
+                                    ProxyCoreController.enable(
+                                        context, option,
+                                        settings.proxyCustomConfig
+                                    ) { ok ->
+                                        if (!ok) {
+                                            viewModel.updateSettings {
+                                                it.copy(proxyEnabled = false)
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                ProxyCoreController.error.value
+                                                    ?: "Could not start proxy",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
             }
             Spacer(Modifier.height(14.dp))
             Text(
@@ -655,11 +733,14 @@ private fun DetailRow(label: String, value: String) {
             style = MaterialTheme.typography.bodyLarge,
             color = palette.textSecondary
         )
+        Spacer(Modifier.width(16.dp))
         Text(
             value,
             style = MaterialTheme.typography.bodyLarge,
             color = palette.textPrimary,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -746,5 +827,144 @@ private fun formatDuration(millis: Long): String {
         hours > 0 -> "${hours}h ${minutes}m ${seconds}s"
         minutes > 0 -> "${minutes}m ${seconds}s"
         else -> "${seconds}s"
+    }
+}
+
+/**
+ * Flag emoji in a rounded badge; falls back to the country code
+ * (or a globe for Custom) on fonts without flag glyphs.
+ */
+@Composable
+fun FlagBadge(option: ProxyLocation, size: androidx.compose.ui.unit.Dp = 38.dp) {
+    val palette = LocalShanevPalette.current
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(11.dp))
+            .background(palette.surfaceRaised)
+            .border(1.dp, palette.border, RoundedCornerShape(11.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        val flag = option.flag.ifEmpty { flagEmojiFor(option.code) }
+        if (flag.isNotEmpty()) {
+            Text(flag, fontSize = 19.sp)
+        } else {
+            Text(
+                option.code ?: "🌐",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CountryPickerSheet(
+    current: ProxyLocation,
+    onDismiss: () -> Unit,
+    onSelect: (ProxyLocation) -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    var query by remember { mutableStateOf("") }
+    val filtered = ProxyLocation.entries.filter {
+        query.isBlank() ||
+            it.label.contains(query, ignoreCase = true) ||
+            (it.code?.contains(query, ignoreCase = true) == true)
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = palette.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text(
+                "Server country",
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Search country or code") },
+                singleLine = true
+            )
+            Spacer(Modifier.height(12.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                GroupCard {
+                    filtered.forEachIndexed { index, option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(option) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FlagBadge(option)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            option.code?.let { code ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(palette.surfaceRaised)
+                                        .border(
+                                            1.dp, palette.border,
+                                            RoundedCornerShape(7.dp)
+                                        )
+                                        .padding(
+                                            horizontal = 7.dp,
+                                            vertical = 2.dp
+                                        )
+                                ) {
+                                    Text(
+                                        code,
+                                        style = MaterialTheme
+                                            .typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            if (option == current) {
+                                ShanevIcon(
+                                    R.drawable.ic_check, "Selected",
+                                    tint = palette.accent, size = 20.dp
+                                )
+                            }
+                        }
+                        if (index < filtered.lastIndex) CardDivider()
+                    }
+                    if (filtered.isEmpty()) {
+                        Text(
+                            "No country matches",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
     }
 }

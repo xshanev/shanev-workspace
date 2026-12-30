@@ -7,10 +7,57 @@ import org.json.JSONObject
 import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 
-enum class ProxyLocation(val label: String) {
-    SINGAPORE("Singapore"),
-    JAPAN("Japan"),
-    CUSTOM("Custom")
+enum class ProxyLocation(
+    val label: String,
+    /** ISO country code for Au1rxx by-country feed; null = custom. */
+    val code: String?,
+    val flag: String
+) {
+    SINGAPORE("Singapore", "SG", "🇸🇬"),
+    JAPAN("Japan", "JP", "🇯🇵"),
+    UNITED_STATES("United States", "US", "🇺🇸"),
+    HONG_KONG("Hong Kong", "HK", "🇭🇰"),
+    TAIWAN("Taiwan", "TW", "🇹🇼"),
+    SOUTH_KOREA("South Korea", "KR", "🇰🇷"),
+    GERMANY("Germany", "DE", "🇩🇪"),
+    NETHERLANDS("Netherlands", "NL", "🇳🇱"),
+    UNITED_KINGDOM("United Kingdom", "GB", "🇬🇧"),
+    FRANCE("France", "FR", "🇫🇷"),
+    CANADA("Canada", "CA", "🇨🇦"),
+    AUSTRALIA("Australia", "AU", "🇦🇺"),
+    INDONESIA("Indonesia", "ID", "🇮🇩"),
+    MALAYSIA("Malaysia", "MY", "🇲🇾"),
+    THAILAND("Thailand", "TH", "🇹🇭"),
+    BELGIUM("Belgium", "BE", "🇧🇪"),
+    SWITZERLAND("Switzerland", "CH", "🇨🇭"),
+    COLOMBIA("Colombia", "CO", "🇨🇴"),
+    ITALY("Italy", "IT", "🇮🇹"),
+    MEXICO("Mexico", "MX", "🇲🇽"),
+    NEW_ZEALAND("New Zealand", "NZ", "🇳🇿"),
+    CUSTOM("Custom", null, "");
+
+    val displayName: String
+        get() = if (flag.isEmpty()) label else "$flag $label"
+
+    companion object {
+        /** Quick chips shown before the full country picker. */
+        val quick = listOf(SINGAPORE, JAPAN, CUSTOM)
+        fun fromStored(value: String): ProxyLocation =
+            entries.firstOrNull { it.name == value } ?: SINGAPORE
+    }
+}
+
+/**
+ * Regional-indicator flag emoji for an ISO country code
+ * ("SG" -> 🇸🇬). Empty for null/invalid codes; UI falls back to a
+ * code badge. Some OEM fonts render flags as letter pairs, which
+ * is why the code badge is always shown alongside in pickers.
+ */
+fun flagEmojiFor(countryCode: String?): String {
+    val code = countryCode?.trim()?.uppercase() ?: return ""
+    if (code.length != 2 || !code.all { it in 'A'..'Z' }) return ""
+    return code.map { 0x1F1E6 + (it - 'A') }
+        .joinToString("") { String(Character.toChars(it)) }
 }
 
 /** One parsed proxy node, already converted to Mihomo YAML fields. */
@@ -62,7 +109,7 @@ object ProxyFetcher {
     // across protocols/sources (delay/probe filtering happens in
     // ProxyCoreController, dead nodes never get pinned).
     private fun sourcesFor(location: ProxyLocation): List<Source> {
-        val code = if (location == ProxyLocation.SINGAPORE) "SG" else "JP"
+        val code = location.code ?: "SG"
         return listOf(
             Source(
                 "https://raw.githubusercontent.com/Au1rxx/" +
@@ -126,14 +173,19 @@ object ProxyFetcher {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private fun keywords(location: ProxyLocation): List<String> =
-        when (location) {
-            ProxyLocation.SINGAPORE ->
-                listOf("singapore", "sgp", "sg", "🇸🇬")
-            ProxyLocation.JAPAN ->
-                listOf("japan", "tokyo", "osaka", "jp", "🇯🇵")
-            ProxyLocation.CUSTOM -> emptyList()
+    private fun keywords(location: ProxyLocation): List<String> {
+        val code = location.code?.lowercase() ?: return emptyList()
+        val aliases = when (location) {
+            ProxyLocation.SINGAPORE -> listOf("sgp")
+            ProxyLocation.JAPAN -> listOf("tokyo", "osaka")
+            ProxyLocation.UNITED_STATES -> listOf("usa", "america")
+            ProxyLocation.UNITED_KINGDOM -> listOf("uk", "britain", "london")
+            ProxyLocation.SOUTH_KOREA -> listOf("korea", "seoul")
+            ProxyLocation.HONG_KONG -> listOf("hongkong")
+            else -> emptyList()
         }
+        return listOf(location.label.lowercase(), code, location.flag) + aliases
+    }
 
     /**
      * Fetches nodes for [location] from the public lists in order,
@@ -141,7 +193,7 @@ object ProxyFetcher {
      */
     fun fetchNodes(location: ProxyLocation): List<ProxyNode> {
         val keys = keywords(location)
-        val prefix = if (location == ProxyLocation.SINGAPORE) "SG" else "JP"
+        val prefix = location.code ?: "PX"
         val found = mutableListOf<ProxyNode>()
         val seen = mutableSetOf<String>()
         for (source in sourcesFor(location)) {
