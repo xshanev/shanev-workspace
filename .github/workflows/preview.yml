@@ -55,7 +55,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
-          target: google_apis
+          target: default
           arch: x86_64
           profile: pixel_7
           cores: 2
@@ -64,23 +64,21 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
+            mkdir -p screenshots
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell wm size 1080x2400
-            mkdir -p screenshots
+            adb shell settings put global hide_error_dialogs 1 || true
             adb shell screenrecord --time-limit 120 /sdcard/preview.mp4 &
             RECORD_PID=$!
             maestro test .maestro/preview.yaml || true
+            find . -name "*.png" -newer app/build/outputs/apk/debug/app-debug.apk | head -20
+            find ~/.maestro -name "*.png" 2>/dev/null | head -20
+            for f in $(find . ~/.maestro -maxdepth 4 -name "0*.png" 2>/dev/null); do cp "$f" screenshots/ 2>/dev/null || true; done
+            ls -lh screenshots/
             sleep 2
             kill $RECORD_PID || true
             sleep 3
             adb pull /sdcard/preview.mp4 preview-video.mp4 || true
-            echo "== PNG files in workspace =="
-            find . -name "*.png" -not -path "*/build/*" | head -50
-            echo "== Maestro output dirs =="
-            ls -la ~/.maestro/tests/ 2>/dev/null || true
-            find ~/.maestro -name "*.png" 2>/dev/null | head -50
-            find . -name "*.png" -not -path "./screenshots/*" -not -path "*/build/*" -exec cp {} screenshots/ \; || true
-            find ~/.maestro -name "*.png" -exec cp {} screenshots/ \; 2>/dev/null || true
             ls -lh screenshots/ || true
 
       - name: Upload preview screenshots
