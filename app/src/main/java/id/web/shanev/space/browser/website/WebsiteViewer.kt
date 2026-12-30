@@ -342,11 +342,22 @@ fun WebsiteViewerScreen(
         val url = download.url
         when {
             url.startsWith("blob:") || url.startsWith("data:") -> {
-                Toast.makeText(
-                    context,
-                    "This download is generated inside the page and cannot be saved by Shanev Space.",
-                    Toast.LENGTH_LONG
-                ).show()
+                // Generated inside the page (e.g. "save image" buttons):
+                // fetch the blob in-page and stream it to Downloads,
+                // like a real browser.
+                val view = webView
+                if (view == null) {
+                    Toast.makeText(
+                        context, "Could not save the file.", Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context, "Saving to Downloads…", Toast.LENGTH_SHORT
+                    ).show()
+                    id.web.shanev.space.browser.BlobDownload.start(
+                        view, url, download.contentDisposition, download.mimeType
+                    )
+                }
             }
             !url.startsWith("http://") && !url.startsWith("https://") -> {
                 Toast.makeText(context, "Unsupported download link.", Toast.LENGTH_SHORT).show()
@@ -459,10 +470,19 @@ fun WebsiteViewerScreen(
                     request.isForMainFrame,
                     requestHeaders = buildMap {
                         putAll(request.requestHeaders ?: emptyMap())
-                        val cookie = runCatching {
-                            ProfileManager.cookieManagerFor(account.profileId)
-                                .getCookie(request.url.toString())
-                        }.getOrNull()
+                        // CookieManager.getCookie() blocks the network thread
+                        // this intercept runs on; doing it for every subresource
+                        // serialises page loads and stalls streaming (AI chat).
+                        // Capture only for main-frame and non-GET requests,
+                        // which is what Copy-as-cURL actually needs.
+                        val cookie = if (request.isForMainFrame ||
+                            (request.method ?: "GET") != "GET"
+                        ) {
+                            runCatching {
+                                ProfileManager.cookieManagerFor(account.profileId)
+                                    .getCookie(request.url.toString())
+                            }.getOrNull()
+                        } else null
                         if (!cookie.isNullOrBlank()) put("Cookie", cookie)
                     }
                 )
@@ -611,14 +631,19 @@ fun WebsiteViewerScreen(
 
         view.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
-                progress = newProgress
-                DevToolsStore.updateDiagnostic(devToolsKey) {
-                    it.copy(
-                        progress = newProgress,
-                        currentUrl = view.url ?: it.currentUrl
-                    )
+                // Progress ticks fire constantly on streaming pages;
+                // writing Compose state for every tick recomposes the
+                // whole viewer. Update only on meaningful change.
+                if (newProgress == 100 || kotlin.math.abs(newProgress - progress) >= 5) {
+                    progress = newProgress
+                    DevToolsStore.updateDiagnostic(devToolsKey) {
+                        it.copy(
+                            progress = newProgress,
+                            currentUrl = view.url ?: it.currentUrl
+                        )
+                    }
+                    refreshNavState(view)
                 }
-                refreshNavState(view)
             }
 
             override fun onReceivedTitle(view: WebView, title: String?) {
@@ -811,6 +836,13 @@ fun WebsiteViewerScreen(
         view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
         view.addJavascriptInterface(
             DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
+        )
+        view.removeJavascriptInterface(
+            id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
+        )
+        view.addJavascriptInterface(
+            id.web.shanev.space.browser.BlobDownloadBridge(context),
+            id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
         )
 
         // In-page notification bridge for this account only.

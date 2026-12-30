@@ -63,6 +63,14 @@ object WebViewSetup {
         profileId: String?
     ) {
         ensureMatchParent(view)
+        // Keep the renderer at important priority even when the window is
+        // briefly not visible (floating windows, PiP transitions, tab
+        // switches). Without this Chromium may deprioritise/kill the
+        // renderer and long-lived streams (AI chat SSE/WebSocket) stall
+        // until the page is refreshed.
+        view.setRendererPriorityPolicy(
+            WebView.RENDERER_PRIORITY_IMPORTANT, false
+        )
         view.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
             domStorageEnabled = true

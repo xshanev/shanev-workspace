@@ -78,7 +78,15 @@ object DevToolsStore {
         url: String,
         isMainFrame: Boolean,
         requestHeaders: Map<String, String> = emptyMap()
-    ): NetworkEntry {
+    ): NetworkEntry? {
+        // Never record inline/generated resources; they are not network
+        // traffic and recording them only adds work on the network thread
+        // that shouldInterceptRequest runs on.
+        if (url.startsWith("data:") || url.startsWith("blob:") ||
+            url.startsWith("about:")
+        ) {
+            return null
+        }
         val entry = synchronized(this) {
             NetworkEntry(
                 id = nextId++,
@@ -116,9 +124,11 @@ object DevToolsStore {
                 entry.transferSize = transferSize
             }
             if (!initiatorType.isNullOrBlank()) entry.initiatorType = initiatorType
-            // Nudge Compose to re-read the mutated entry.
-            val index = list.indexOf(entry)
-            if (index >= 0) list[index] = entry.copy()
+            // No snapshot-list write here: completeRequest runs on bridge/
+            // network threads, and mutating Compose snapshot state per
+            // resource during streaming (AI chat) causes recomposition
+            // churn that can stall the page. The devtools panel re-reads
+            // entries when opened/refreshed; fields are @Volatile.
         }
     }
 
@@ -142,19 +152,31 @@ object DevToolsStore {
         (function() {
           if (window.__shanevNetObserver) return;
           window.__shanevNetObserver = true;
+          // Batch reports: during streaming pages this observer can fire
+          // constantly, and one bridge call per resource floods the
+          // native side. Flush at most once per second, cap the queue.
+          var queue = [];
+          var timer = null;
+          function flush() {
+            timer = null;
+            var batch = queue.splice(0, queue.length);
+            batch.forEach(function(entry) {
+              try {
+                ShanevDevTools.postResource(
+                  String(entry.name || ''),
+                  Number(entry.responseStatus || 0),
+                  Math.round(entry.duration || 0),
+                  Number(entry.transferSize || 0),
+                  String(entry.initiatorType || '')
+                );
+              } catch (e) {}
+            });
+          }
           function report(entry) {
-            try {
-              ShanevDevTools.postResource(
-                String(entry.name || ''),
-                Number(entry.responseStatus || 0),
-                Math.round(entry.duration || 0),
-                Number(entry.transferSize || 0),
-                String(entry.initiatorType || '')
-              );
-            } catch (e) {}
+            if (queue.length < 200) queue.push(entry);
+            if (!timer) timer = setTimeout(flush, 1000);
           }
           try {
-            performance.getEntriesByType('resource').forEach(report);
             var observer = new PerformanceObserver(function(list) {
               list.getEntries().forEach(report);
             });

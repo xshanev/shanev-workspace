@@ -1,6 +1,21 @@
 package id.web.shanev.space.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -110,6 +125,13 @@ fun AppRoot(
             }
         }
         var unlocked by rememberSaveable { mutableStateOf(false) }
+        var splashVisible by rememberSaveable { mutableStateOf(true) }
+        LaunchedEffect(Unit) {
+            // Letters finish by ~850 ms; fade out right after. Content
+            // loads underneath the whole time, so this never blocks use.
+            delay(950)
+            splashVisible = false
+        }
 
         // Re-lock when the app leaves the foreground.
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -130,12 +152,7 @@ fun AppRoot(
         ) {
             when {
                 !settingsReady -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("Shanev Space", color = palette.textSecondary)
-                    }
+                    Box(modifier = Modifier.fillMaxSize())
                 }
                 settings.appLockEnabled && !unlocked -> {
                     LockScreen(
@@ -152,6 +169,12 @@ fun AppRoot(
                     UpdatePrompt(viewModel = viewModel)
                     GuidedTour(viewModel = viewModel)
                 }
+            }
+            AnimatedVisibility(
+                visible = splashVisible,
+                exit = fadeOut(tween(260))
+            ) {
+                SplashOverlay()
             }
         }
     }
@@ -519,4 +542,72 @@ private fun UpdatePrompt(viewModel: SpaceViewModel) {
             }
         }
     )
+}
+
+/**
+ * Startup splash: logo plus "Shanev Space" letters rising one by one,
+ * staircase-style (each letter starts a little lower than the previous),
+ * with a smooth spring. Total under a second; purely an overlay.
+ */
+@Composable
+private fun SplashOverlay() {
+    val palette = LocalShanevPalette.current
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val logoAlpha by animateFloatAsState(
+                targetValue = if (started) 1f else 0f,
+                animationSpec = tween(420),
+                label = "splashLogo"
+            )
+            id.web.shanev.space.ui.components.AppLogoImage(
+                modifier = Modifier
+                    .size(96.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .alpha(logoAlpha)
+            )
+            Spacer(Modifier.height(26.dp))
+            Row {
+                val word = "Shanev Space"
+                word.forEachIndexed { index, letter ->
+                    val progress by animateFloatAsState(
+                        targetValue = if (started) 1f else 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessLow
+                        ),
+                        label = "splashLetter$index"
+                    )
+                    // Letters further right start lower (staircase) and
+                    // settle to the baseline as their spring progresses;
+                    // the delay fraction staggers them one by one.
+                    val delayFraction = index * 0.045f
+                    val local = ((progress - delayFraction) /
+                        (1f - delayFraction)).coerceIn(0f, 1f)
+                    Text(
+                        text = letter.toString(),
+                        fontSize = 34.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (index < 6) palette.textPrimary
+                        else palette.accent,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    0,
+                                    ((1f - local) * (26 + index * 5))
+                                        .toInt()
+                                )
+                            }
+                            .alpha(local)
+                    )
+                }
+            }
+        }
+    }
 }

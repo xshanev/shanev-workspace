@@ -295,10 +295,19 @@ fun BrowserScreen(
                                 request.isForMainFrame,
                                 requestHeaders = buildMap {
                                     putAll(request.requestHeaders ?: emptyMap())
-                                    val cookie = runCatching {
-                                        ProfileManager.cookieManagerFor(BROWSER_PROFILE_ID)
-                                            .getCookie(request.url.toString())
-                                    }.getOrNull()
+                                    // CookieManager.getCookie() blocks the network thread
+                                    // this intercept runs on; doing it for every subresource
+                                    // serialises page loads and stalls streaming (AI chat).
+                                    // Capture only for main-frame and non-GET requests,
+                                    // which is what Copy-as-cURL actually needs.
+                                    val cookie = if (request.isForMainFrame ||
+                                        (request.method ?: "GET") != "GET"
+                                    ) {
+                                        runCatching {
+                                            ProfileManager.cookieManagerFor(BROWSER_PROFILE_ID)
+                                                .getCookie(request.url.toString())
+                                        }.getOrNull()
+                                    } else null
                                     if (!cookie.isNullOrBlank()) {
                                         put("Cookie", cookie)
                                     }
@@ -483,6 +492,65 @@ fun BrowserScreen(
                     view.addJavascriptInterface(
                         DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
                     )
+                    view.removeJavascriptInterface(
+                        id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
+                    )
+                    view.addJavascriptInterface(
+                        id.web.shanev.space.browser.BlobDownloadBridge(context),
+                        id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
+                    )
+                    view.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                        when {
+                            url.startsWith("blob:") || url.startsWith("data:") -> {
+                                android.widget.Toast.makeText(
+                                    context, "Saving to Downloads…",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                                id.web.shanev.space.browser.BlobDownload.start(
+                                    view, url, contentDisposition, mimeType
+                                )
+                            }
+                            url.startsWith("http://") || url.startsWith("https://") -> {
+                                runCatching {
+                                    val fileName = android.webkit.URLUtil.guessFileName(
+                                        url, contentDisposition, mimeType
+                                    )
+                                    val request = android.app.DownloadManager.Request(
+                                        android.net.Uri.parse(url)
+                                    ).apply {
+                                        setTitle(fileName)
+                                        setNotificationVisibility(
+                                            android.app.DownloadManager.Request
+                                                .VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                                        )
+                                        setDestinationInExternalPublicDir(
+                                            android.os.Environment.DIRECTORY_DOWNLOADS,
+                                            fileName
+                                        )
+                                        userAgent?.let { addRequestHeader("User-Agent", it) }
+                                        mimeType?.let { setMimeType(it) }
+                                    }
+                                    context.getSystemService(
+                                        android.app.DownloadManager::class.java
+                                    ).enqueue(request)
+                                    android.widget.Toast.makeText(
+                                        context, "Downloading $fileName",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }.onFailure {
+                                    android.widget.Toast.makeText(
+                                        context, "Could not start the download.",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                            else -> android.widget.Toast.makeText(
+                                context, "Unsupported download link.",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+
                     webView = view
                     currentUrl = view.url
                     if (view.url == null) {

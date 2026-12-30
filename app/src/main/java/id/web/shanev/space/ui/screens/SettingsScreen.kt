@@ -1162,11 +1162,8 @@ private fun LicensesSheet(onDismiss: () -> Unit) {
                         .background(palette.accent),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        "x",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                    id.web.shanev.space.ui.components.AppLogoImage(
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
                 Spacer(Modifier.width(14.dp))

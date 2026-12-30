@@ -3,6 +3,8 @@
 
 Downloads:
   * gradle/wrapper/gradle-wrapper.jar (Gradle 8.14.3)
+  * site/logo.png (app logo artwork) -> launcher mipmaps, adaptive
+    foreground and assets/logo.png (binary, not committed as res)
   * Inter and Plus Jakarta Sans variable fonts from google/fonts,
     instanced to static weights in app/src/main/res/font/
 
@@ -52,7 +54,75 @@ def download(url: str) -> bytes:
         return response.read()
 
 
+LOGO_URL = (
+    "https://raw.githubusercontent.com/xshanev/shanev-workspace/main/"
+    "site/logo.png"
+)
+
+
+def ensure_pillow():
+    try:
+        from PIL import Image
+        return Image
+    except ImportError:
+        import subprocess
+        subprocess.check_call(
+            [sys.executable, "-m", "pip", "install", "--quiet", "pillow"]
+        )
+        from PIL import Image
+        return Image
+
+
+def build_icons() -> None:
+    """Generate launcher icons from the logo artwork in site/logo.png."""
+    local_logo = ROOT / "site" / "logo.png"
+    if local_logo.exists():
+        data = local_logo.read_bytes()
+    else:
+        print("Downloading logo artwork")
+        data = download(LOGO_URL)
+    Image = ensure_pillow()
+    logo = Image.open(io.BytesIO(data)).convert("RGB")
+    side = min(logo.size)
+    logo = logo.crop((
+        (logo.width - side) // 2, (logo.height - side) // 2,
+        (logo.width + side) // 2, (logo.height + side) // 2,
+    ))
+
+    res = ROOT / "app" / "src" / "main" / "res"
+    # Legacy launcher icons (pre-adaptive, API < 26).
+    for density, size in [
+        ("mdpi", 48), ("hdpi", 72), ("xhdpi", 96),
+        ("xxhdpi", 144), ("xxxhdpi", 192),
+    ]:
+        folder = res / f"mipmap-{density}"
+        folder.mkdir(parents=True, exist_ok=True)
+        icon = logo.resize((size, size), Image.LANCZOS)
+        icon.save(folder / "ic_launcher.png", optimize=True)
+        icon.save(folder / "ic_launcher_round.png", optimize=True)
+    # Adaptive foreground: artwork scaled into the safe zone on black.
+    canvas = Image.new("RGB", (432, 432), (5, 5, 7))
+    inner = logo.resize((340, 340), Image.LANCZOS)
+    canvas.paste(inner, (46, 46))
+    drawable = res / "drawable-nodpi"
+    drawable.mkdir(parents=True, exist_ok=True)
+    canvas.save(drawable / "ic_launcher_foreground.png", optimize=True)
+    # The generated PNG replaces the old vector foreground/background.
+    for stale in ["ic_launcher_foreground.xml", "ic_launcher_background.xml"]:
+        path = res / "drawable" / stale
+        if path.exists():
+            path.unlink()
+    # In-app logo (About sheet).
+    assets = ROOT / "app" / "src" / "main" / "assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    logo.resize((512, 512), Image.LANCZOS).save(
+        assets / "logo.png", optimize=True
+    )
+    print("Launcher icons generated from logo artwork.")
+
+
 def main() -> int:
+    build_icons()
     wrapper = ROOT / "gradle" / "wrapper" / "gradle-wrapper.jar"
     if not wrapper.exists():
         print(f"Downloading {wrapper.relative_to(ROOT)}")

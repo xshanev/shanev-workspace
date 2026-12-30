@@ -969,3 +969,31 @@ fun AccountSwitcher(
         }
     }
 }
+
+/**
+ * App logo artwork (assets/logo.png, generated at build time from
+ * site/logo.png by scripts/fetch-assets.py). Renders nothing if the
+ * asset is missing, so a build without it still works.
+ */
+@Composable
+fun AppLogoImage(modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                context.assets.open("logo.png").use { input ->
+                    BitmapFactory.decodeStream(input)
+                        ?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+    bitmap?.let {
+        Image(
+            bitmap = it,
+            contentDescription = "Shanev Space logo",
+            modifier = modifier,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+        )
+    }
+}
