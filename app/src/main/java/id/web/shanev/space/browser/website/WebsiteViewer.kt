@@ -181,20 +181,50 @@ fun WebsiteViewerScreen(
     // pauses WebView compositing and timers; the page looks frozen until
     // refreshed. On return to foreground, resume and force a redraw so
     // the page continues without a manual refresh.
+    // Long-lived WebSocket/SSE pages (AI chat) can sit with a dead
+    // socket after the window was covered or the WebView detached:
+    // JS timers freeze while hidden, so reconnect backoff never fires
+    // and the reply only appears after a manual refresh. On return,
+    // resume everything and nudge the page with focus/visibility/
+    // online events so its own reconnect logic runs immediately.
+    fun wakePage(view: WebView) {
+        view.onResume()
+        view.resumeTimers()
+        view.requestLayout()
+        view.invalidate()
+        view.evaluateJavascript(
+            "(function(){try{" +
+                "document.dispatchEvent(new Event('visibilitychange'));" +
+                "window.dispatchEvent(new Event('focus'));" +
+                "window.dispatchEvent(new Event('online'));" +
+                "window.dispatchEvent(new Event('pageshow'));" +
+                "}catch(e){}})()",
+            null
+        )
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                webView?.let { view ->
-                    view.onResume()
-                    view.resumeTimers()
-                    view.requestLayout()
-                    view.invalidate()
-                }
+                webView?.let { view -> wakePage(view) }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // Keep the screen on while a workspace is open so long-running
+    // page work (AI builds, uploads) is not throttled by doze/screen
+    // off mid-stream. Cleared when the viewer leaves composition.
+    val viewerActivity = context as? android.app.Activity
+    DisposableEffect(Unit) {
+        viewerActivity?.window?.addFlags(
+            android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        )
+        onDispose {
+            viewerActivity?.window?.clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
+        }
     }
     var recreateCounter by remember { mutableIntStateOf(0) }
     var currentUrl by remember { mutableStateOf(initialUrl ?: account.lastVisitedUrl ?: website.url) }
@@ -1013,6 +1043,11 @@ fun WebsiteViewerScreen(
                             ?: website.url
                         if (view.url == null || initialUrl != null) {
                             view.loadUrl(target)
+                        } else {
+                            // Re-entering a pooled page: its socket may
+                            // have died while detached; wake it so the
+                            // page reconnects without a manual refresh.
+                            wakePage(view)
                         }
                         refreshNavState(view)
                         view

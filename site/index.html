@@ -3,8 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shanev Space — Multiple websites. Multiple accounts. One app.</title>
-<meta name="description" content="Shanev Space is a free, open-source Android multi-account website workspace with genuinely isolated sessions per account.">
+<title>Shanev Space — Multi Account Browser for Android | Multiple Accounts, One App</title>
+<meta name="description" content="Shanev Space is a free, open-source Android multi-account browser and website workspace. Run multiple accounts of any website in one app with genuinely isolated sessions per account — no passwords stored, no tracking. Browser multi akun Android, akun ganda tanpa ribet.">
+<meta name="keywords" content="multi account browser android, multiple accounts one app, browser multi akun, akun ganda android, isolated sessions, website workspace, multi login browser, clone app alternative, parallel accounts android, Shanev Space, xshanev">
+<meta name="author" content="xshanev">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://shanevspace.pages.dev/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Shanev Space">
+<meta property="og:title" content="Shanev Space — Multiple websites. Multiple accounts. One app.">
+<meta property="og:description" content="Free, open-source Android multi-account website workspace with genuinely isolated sessions per account.">
+<meta property="og:url" content="https://shanevspace.pages.dev/">
+<meta property="og:image" content="https://shanevspace.pages.dev/logo.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Shanev Space — Multi Account Browser for Android">
+<meta name="twitter:description" content="Multiple websites. Multiple accounts. One app. Isolated sessions, unified notifications, open source.">
+<meta name="twitter:image" content="https://shanevspace.pages.dev/logo.png">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Shanev Space","operatingSystem":"Android 8.0+","applicationCategory":"BrowserApplication","description":"Free, open-source Android multi-account website workspace with genuinely isolated sessions per account.","url":"https://shanevspace.pages.dev/","downloadUrl":"https://github.com/xshanev/shanev-workspace/releases/latest","softwareVersion":"1.0.14","fileSize":"4 MB","license":"https://opensource.org/licenses/MIT","author":{"@type":"Person","name":"xshanev","url":"https://github.com/xshanev"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+</script>
 <link rel="icon" href="logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -19,8 +36,9 @@
   --r:20px; --max:1160px; --ease:cubic-bezier(.22,1,.36,1);
 }
 *{margin:0;padding:0;box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.65;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+html{scroll-behavior:smooth;overflow-x:clip}
+html,body{max-width:100%;overflow-x:clip}
+body{background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.65;-webkit-font-smoothing:antialiased}
 ::selection{background:var(--accent);color:#fff}
 a{color:inherit;text-decoration:none}
 img{max-width:100%;display:block}
@@ -70,8 +88,8 @@ h1,h2,h3{font-family:"Plus Jakarta Sans",Inter,sans-serif;line-height:1.12;lette
 @keyframes pulse{50%{opacity:.35}}
 
 /* nav */
-nav{position:fixed;top:14px;left:0;right:0;z-index:50}
-.nav-in{max-width:var(--max);margin:0 auto;padding:10px 12px 10px 16px;display:flex;align-items:center;gap:22px;border-radius:999px}
+nav{position:fixed;top:14px;left:0;right:0;z-index:50;padding:0 14px}
+.nav-in{max-width:var(--max);width:100%;margin:0 auto;min-width:0;padding:10px 12px 10px 16px;display:flex;align-items:center;gap:22px;border-radius:999px}
 .brand{display:flex;align-items:center;gap:11px;font-family:"Plus Jakarta Sans",sans-serif;font-weight:800;font-size:17px}
 .brand img{width:36px;height:36px;border-radius:11px;box-shadow:0 6px 18px rgba(139,61,255,.5)}
 .brand .ver{font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:500;color:var(--accent3);border:1px solid var(--line2);padding:2px 8px;border-radius:999px;background:rgba(178,107,255,.12)}
@@ -84,8 +102,8 @@ nav{position:fixed;top:14px;left:0;right:0;z-index:50}
 .nav-cta{padding:10px 20px;font-size:14px}
 
 /* hero */
-.hero{padding:168px 0 40px;position:relative}
-.hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center}
+.hero{padding:168px 0 40px;position:relative;overflow-x:clip}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:56px;align-items:center}
 .kicker{font-family:"JetBrains Mono",monospace;font-size:12px;letter-spacing:.22em;color:var(--accent);text-transform:uppercase}
 .hero h1{font-size:clamp(42px,6vw,68px);font-weight:800;margin:20px 0 22px}
 .shine-text{background:linear-gradient(100deg,#fff 20%,var(--accent3) 38%,var(--accent) 50%,#fff 66%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shineMove 5.5s ease-in-out infinite}
@@ -97,8 +115,8 @@ nav{position:fixed;top:14px;left:0;right:0;z-index:50}
 .spec span{font-family:"JetBrains Mono",monospace;font-size:10.5px;letter-spacing:.1em;color:var(--faint);text-transform:uppercase}
 
 /* phone trio 3d */
-.stage{perspective:1400px;position:relative;min-height:560px}
-.orbit-ring{position:absolute;right:-4%;top:2%;width:520px;height:520px;border-radius:50%;border:1px solid rgba(178,107,255,.22);transform:rotateX(68deg) rotateZ(-18deg);pointer-events:none}
+.stage{perspective:1400px;position:relative;min-height:560px;max-width:100%}
+.orbit-ring{position:absolute;right:0;top:2%;width:min(520px,92%);aspect-ratio:1;height:auto;border-radius:50%;border:1px solid rgba(178,107,255,.22);transform:rotateX(68deg) rotateZ(-18deg);pointer-events:none}
 .orbit-ring::after{content:"";position:absolute;top:6%;left:14%;width:12px;height:12px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff,var(--accent));box-shadow:0 0 22px var(--accent)}
 .orb{position:absolute;border-radius:50%;pointer-events:none;background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.85),rgba(178,107,255,.55) 42%,rgba(88,28,180,.25) 78%,transparent);
   box-shadow:inset -8px -10px 22px rgba(0,0,0,.45),0 18px 40px rgba(139,61,255,.35);animation:floaty 7s ease-in-out infinite}
@@ -148,7 +166,7 @@ section{padding:104px 0 8px;position:relative}
 .cl-top h3{font-size:24px;font-weight:800}
 .cl-meta{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
 .cl-meta span{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--silver);border:1px solid var(--line);border-radius:999px;padding:5px 11px;background:rgba(255,255,255,.04)}
-.cl-cols{display:grid;grid-template-columns:1fr 1fr;gap:40px}
+.cl-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px}
 .cl-cols h4{font-family:"JetBrains Mono",monospace;font-size:11.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--accent);margin-bottom:16px}
 .cl-cols ul{list-style:none}
 .cl-cols li{padding:9px 0 9px 26px;position:relative;color:var(--silver);font-size:15px;border-bottom:1px dashed rgba(255,255,255,.06)}
@@ -157,7 +175,7 @@ section{padding:104px 0 8px;position:relative}
 .cl-cols li b{color:#fff;font-weight:600}
 
 /* feature cards */
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
 .card{padding:30px;position:relative;overflow:hidden;transition:border-color .4s;will-change:transform}
 .card::before{content:"";position:absolute;inset:0;background:radial-gradient(420px circle at var(--mx,50%) var(--my,50%),rgba(178,107,255,.16),transparent 65%);opacity:0;transition:opacity .45s;pointer-events:none}
 .card:hover{border-color:var(--line2)}
@@ -176,7 +194,7 @@ section{padding:104px 0 8px;position:relative}
 .card .specs b{color:var(--accent3);font-weight:500;text-align:right}
 
 /* demo */
-.demo{display:grid;grid-template-columns:.9fr 1.1fr;gap:44px;align-items:center;padding:40px}
+.demo{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:44px;align-items:center;padding:40px}
 .demo h3{font-size:28px;font-weight:800;margin-bottom:12px}
 .demo p{color:var(--silver)}
 .acct-chips{display:flex;gap:10px;flex-wrap:wrap;margin-top:26px}
@@ -202,7 +220,7 @@ section{padding:104px 0 8px;position:relative}
 @keyframes swap{from{opacity:0;transform:translateY(14px) scale(.985)}}
 
 /* gallery */
-.gallery{display:grid;grid-template-columns:repeat(5,1fr);gap:18px;perspective:1200px}
+.gallery{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px;perspective:1200px}
 .shot{transition:transform .6s var(--ease)}
 .shot:nth-child(odd){transform:translateY(26px) rotateY(7deg)}
 .shot:nth-child(even){transform:rotateY(-7deg)}
@@ -215,12 +233,12 @@ section{padding:104px 0 8px;position:relative}
 .shot figcaption b{color:var(--accent)}
 
 /* privacy / install / faq */
-.privacy{display:grid;grid-template-columns:repeat(4,1fr);gap:20px}
+.privacy{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px}
 .pv{padding:26px}
 .pv svg{width:24px;height:24px;color:var(--accent);margin-bottom:14px}
 .pv h3{font-size:17px;margin-bottom:8px}
 .pv p{color:var(--silver);font-size:14.5px}
-.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
 .step{padding:30px;position:relative;overflow:hidden}
 .step .big{font-family:"JetBrains Mono",monospace;font-size:64px;font-weight:700;line-height:1;color:transparent;
   background:linear-gradient(160deg,rgba(233,213,255,.9),rgba(124,58,237,.25));-webkit-background-clip:text;background-clip:text}
@@ -257,21 +275,30 @@ footer{margin-top:120px;border-top:1px solid var(--line);padding:56px 0 44px;pos
 
 @media(max-width:980px){
   .hero-grid{grid-template-columns:1fr;gap:70px}
-  .grid{grid-template-columns:repeat(2,1fr)}
-  .privacy{grid-template-columns:repeat(2,1fr)}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .privacy{grid-template-columns:repeat(2,minmax(0,1fr))}
   .gallery{grid-template-columns:repeat(3,1fr)}
   .demo{grid-template-columns:1fr}
   .nav-links{display:none}
 }
 @media(max-width:640px){
+  .wrap{padding:0 18px}
+  .nav-in{gap:10px;padding:8px 8px 8px 12px}
+  .brand{font-size:15px;gap:8px;min-width:0}
+  .brand img{width:32px;height:32px}
+  .lang{margin-left:auto}
+  .lang button{padding:5px 8px}
+  .nav-cta{padding:9px 14px;font-size:13.5px}
+  .stage{min-height:470px}
+  .phone{width:168px}.phone.main{width:196px}
+  .phone.left{left:-6px}.phone.right{right:-6px}
+  .logo-card{padding:9px 14px 9px 9px;max-width:calc(100vw - 48px)}
   .hero{padding-top:138px}
   .grid,.steps,.cl-cols{grid-template-columns:1fr}
   .privacy{grid-template-columns:1fr}
-  .gallery{grid-template-columns:repeat(2,1fr)}
+  .gallery{grid-template-columns:repeat(2,minmax(0,1fr))}
   .shot:nth-child(odd),.shot:nth-child(even){transform:none}
-  .spec-strip{grid-template-columns:repeat(2,1fr)}
-  .stage{min-height:500px}
-  .phone{width:196px}.phone.main{width:220px}
+  .spec-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dl-panel .btn{margin-left:0}
   .brand .ver{display:none}
   section{padding-top:76px}
@@ -356,8 +383,8 @@ footer{margin-top:120px;border-top:1px solid var(--line);padding:56px 0 44px;pos
       <div>
         <h4 data-en="New and fixed" data-id="Baru dan diperbaiki">New and fixed</h4>
         <ul>
-          <li data-en-html="<b>Streaming fixed</b> — AI chat responses no longer stall; the network thread is no longer blocked per request and the renderer stays prioritized."
-              data-id-html="<b>Streaming diperbaiki</b> — respons AI chat tidak lagi tertahan; thread jaringan tidak lagi diblokir per request dan renderer tetap diprioritaskan."><b>Streaming fixed</b> — AI chat responses no longer stall.</li>
+          <li data-en-html="<b>Streaming fixed</b> — live-updating websites and web apps no longer stall; the network thread is no longer blocked per request and the renderer stays prioritized."
+              data-id-html="<b>Streaming diperbaiki</b> — website dan web app yang update secara live tidak lagi tertahan; thread jaringan tidak lagi diblokir per request dan renderer tetap diprioritaskan."><b>Streaming fixed</b> — live-updating websites no longer stall.</li>
           <li data-en-html="<b>Blob downloads work</b> — “save image” buttons generated inside the page now save straight to Downloads, like a real browser."
               data-id-html="<b>Download blob bekerja</b> — tombol “simpan gambar” yang dibuat di dalam halaman sekarang langsung tersimpan ke Downloads, seperti browser asli."><b>Blob downloads work</b> — save-image buttons now save to Downloads.</li>
           <li data-en-html="<b>New logo</b> — the bat-S with its ringed planet is now the launcher icon and in-app mark."

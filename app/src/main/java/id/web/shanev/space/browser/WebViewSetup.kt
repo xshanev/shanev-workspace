@@ -71,6 +71,7 @@ object WebViewSetup {
         view.setRendererPriorityPolicy(
             WebView.RENDERER_PRIORITY_IMPORTANT, false
         )
+        view.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
         view.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
             domStorageEnabled = true

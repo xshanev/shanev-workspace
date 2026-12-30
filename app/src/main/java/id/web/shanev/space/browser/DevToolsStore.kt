@@ -56,6 +56,31 @@ object DevToolsStore {
     private val consoleByKey = mutableMapOf<String, SnapshotStateList<ConsoleEntry>>()
     private val networkByKey = mutableMapOf<String, SnapshotStateList<NetworkEntry>>()
 
+    private val pending = mutableListOf<Pair<String, NetworkEntry>>()
+    private val mainHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private var flushScheduled = false
+
+    private fun scheduleFlush() {
+        synchronized(pending) {
+            if (flushScheduled) return
+            flushScheduled = true
+        }
+        mainHandler.postDelayed({
+            val batch = synchronized(pending) {
+                flushScheduled = false
+                pending.toList().also { pending.clear() }
+            }
+            for ((key, entry) in batch) {
+                val list = network(key)
+                synchronized(list) {
+                    if (list.size >= MAX_ENTRIES) list.removeAt(0)
+                    list.add(entry)
+                }
+            }
+        }, 500)
+    }
+
     @Synchronized
     fun console(key: String): SnapshotStateList<ConsoleEntry> =
         consoleByKey.getOrPut(key) { mutableStateListOf() }
@@ -96,11 +121,11 @@ object DevToolsStore {
                 requestHeaders = requestHeaders
             )
         }
-        val list = network(key)
-        synchronized(list) {
-            if (list.size >= MAX_ENTRIES) list.removeAt(0)
-            list.add(entry)
-        }
+        // Queue instead of writing the Compose snapshot list on the
+        // network thread per request; flush in batches on the main
+        // thread so streaming pages are not churned by recomposition.
+        synchronized(pending) { pending.add(key to entry) }
+        scheduleFlush()
         return entry
     }
 
@@ -117,6 +142,10 @@ object DevToolsStore {
         synchronized(list) {
             val entry = list.lastOrNull {
                 it.url == url && it.durationMs == null
+            } ?: synchronized(pending) {
+                pending.lastOrNull {
+                    it.first == key && it.second.url == url
+                }?.second
             } ?: list.lastOrNull { it.url == url } ?: return
             if (statusCode != null && statusCode > 0) entry.statusCode = statusCode
             if (durationMs != null) entry.durationMs = durationMs
