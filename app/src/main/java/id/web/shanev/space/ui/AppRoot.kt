@@ -150,6 +150,7 @@ fun AppRoot(
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
                     UpdatePrompt(viewModel = viewModel)
+                    GuidedTour(viewModel = viewModel)
                 }
             }
         }

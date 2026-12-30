@@ -259,6 +259,21 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                             viewModel.updateSettings {
                                 it.copy(notificationsEnabled = enabled)
                             }
+                            if (enabled && Build.VERSION.SDK_INT >= 33 &&
+                                !NotificationPoster.canPost(context)
+                            ) {
+                                val activity = context as?
+                                    id.web.shanev.space.MainActivity
+                                if (activity != null) {
+                                    if (activity
+                                            .notificationPermissionPermanentlyDenied()
+                                    ) {
+                                        activity.openNotificationSettings()
+                                    } else {
+                                        activity.requestNotificationPermission { }
+                                    }
+                                }
+                            }
                         }
                     )
                     CardDivider()
@@ -577,6 +592,17 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                                         ).show()
                                     }
                                 }
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_sparkles,
+                        title = "Replay tour",
+                        value = null,
+                        onClick = {
+                            viewModel.updateSettings {
+                                it.copy(onboardingDone = false)
                             }
                         }
                     )

@@ -1,7 +1,11 @@
 package id.web.shanev.space
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -109,9 +113,95 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    // Runtime permissions also go through the Activity with fixed
+    // request codes, for the same 16-bit reason as the pickers above.
+    // A Compose RequestPermission launcher here crashed the app when
+    // the user turned notifications on.
+    private var pendingNotificationResult: ((Boolean) -> Unit)? = null
+    private var pendingPermissionResult: ((Map<String, Boolean>) -> Unit)? = null
+
+    fun requestNotificationPermission(onResult: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            onResult(true)
+            return
+        }
+        pendingNotificationResult = onResult
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply()
+        requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_NOTIFICATIONS
+        )
+    }
+
+    /** True after a denial Android will not show the dialog for again. */
+    fun notificationPermissionPermanentlyDenied(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) return false
+        val asked = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getBoolean(KEY_ASKED_NOTIFICATIONS, false)
+        return asked && !shouldShowRequestPermissionRationale(
+            Manifest.permission.POST_NOTIFICATIONS
+        )
+    }
+
+    fun openNotificationSettings() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            )
+        }
+    }
+
+    fun requestRuntimePermissions(
+        permissions: Array<String>,
+        onResult: (Map<String, Boolean>) -> Unit
+    ) {
+        pendingPermissionResult = onResult
+        requestPermissions(permissions, REQUEST_RUNTIME_PERMISSIONS)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        when (requestCode) {
+            REQUEST_NOTIFICATIONS -> {
+                val callback = pendingNotificationResult
+                pendingNotificationResult = null
+                callback?.invoke(
+                    grantResults.firstOrNull() ==
+                        PackageManager.PERMISSION_GRANTED
+                )
+            }
+            REQUEST_RUNTIME_PERMISSIONS -> {
+                val callback = pendingPermissionResult
+                pendingPermissionResult = null
+                callback?.invoke(
+                    permissions.mapIndexed { index, permission ->
+                        permission to (grantResults.getOrNull(index) ==
+                            PackageManager.PERMISSION_GRANTED)
+                    }.toMap()
+                )
+            }
+        }
+    }
+
     companion object {
         private const val REQUEST_FILE_CHOOSER = 0x5A01
         private const val REQUEST_DOCUMENT = 0x5A02
+        private const val REQUEST_NOTIFICATIONS = 0x5A03
+        private const val REQUEST_RUNTIME_PERMISSIONS = 0x5A04
+        private const val PREFS = "shanev_activity"
+        private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

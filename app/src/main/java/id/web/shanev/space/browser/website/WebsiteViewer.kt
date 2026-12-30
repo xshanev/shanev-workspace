@@ -34,8 +34,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -290,21 +288,30 @@ fun WebsiteViewerScreen(
     // -- Runtime permissions for camera/mic/location ------------------------
     var afterPermissionGranted by remember { mutableStateOf<(() -> Unit)?>(null) }
     var afterPermissionDenied by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        if (results.values.all { it }) {
-            afterPermissionGranted?.invoke()
-        } else {
+    // Via MainActivity fixed request codes; a Compose launcher here
+    // overflowed 16-bit request codes with FragmentActivity.
+    fun launchPermissionRequest(permissions: Array<String>) {
+        val activity = context as? id.web.shanev.space.MainActivity
+        if (activity == null) {
             afterPermissionDenied?.invoke()
-            Toast.makeText(
-                context,
-                "Permission denied, the website cannot use it.",
-                Toast.LENGTH_SHORT
-            ).show()
+            afterPermissionGranted = null
+            afterPermissionDenied = null
+            return
         }
-        afterPermissionGranted = null
-        afterPermissionDenied = null
+        activity.requestRuntimePermissions(permissions) { results ->
+            if (results.values.all { it }) {
+                afterPermissionGranted?.invoke()
+            } else {
+                afterPermissionDenied?.invoke()
+                Toast.makeText(
+                    context,
+                    "Permission denied, the website cannot use it.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            afterPermissionGranted = null
+            afterPermissionDenied = null
+        }
     }
 
     fun requestRuntimePermissions(
@@ -320,7 +327,7 @@ fun WebsiteViewerScreen(
         } else {
             afterPermissionGranted = onGranted
             afterPermissionDenied = onDenied
-            permissionLauncher.launch(missing.toTypedArray())
+            launchPermissionRequest(missing.toTypedArray())
         }
     }
 

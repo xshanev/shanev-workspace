@@ -1,10 +1,7 @@
 package id.web.shanev.space.ui.screens
 
-import android.Manifest
 import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,16 +70,25 @@ fun NotificationsScreen(
         mutableStateOf(NotificationPoster.canPost(context))
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        permissionGranted = granted
-        if (!granted) {
-            Toast.makeText(
-                context,
-                "Notifications will only appear inside Shanev Space.",
-                Toast.LENGTH_LONG
-            ).show()
+    // Permission requests go through MainActivity fixed request codes;
+    // a Compose launcher here overflowed 16-bit request codes and
+    // force-closed the app.
+    fun requestNotificationPermission() {
+        val activity = context as? id.web.shanev.space.MainActivity
+        if (activity == null) return
+        if (activity.notificationPermissionPermanentlyDenied()) {
+            activity.openNotificationSettings()
+            return
+        }
+        activity.requestNotificationPermission { granted ->
+            permissionGranted = granted
+            if (!granted) {
+                Toast.makeText(
+                    context,
+                    "Notifications will only appear inside Shanev Space.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -144,7 +150,7 @@ fun NotificationsScreen(
                     .background(palette.accent.copy(alpha = 0.14f))
                     .border(1.dp, palette.accent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
                     .clickable {
-                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        requestNotificationPermission()
                     }
                     .padding(16.dp)
             ) {

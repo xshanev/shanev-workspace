@@ -1,5 +1,6 @@
 package id.web.shanev.space.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,13 +32,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import id.web.shanev.space.MainActivity
 import id.web.shanev.space.R
+import id.web.shanev.space.notification.NotificationPoster
 import id.web.shanev.space.data.database.AccountEntity
 import id.web.shanev.space.ui.SpaceViewModel
 import id.web.shanev.space.ui.components.AccountCard
@@ -64,7 +68,9 @@ fun HomeScreen(
     onSeeNotifications: () -> Unit,
     onOpenNotification: (accountId: Long, sourceUrl: String?) -> Unit
 ) {
+    val context = LocalContext.current
     val palette = LocalShanevPalette.current
+    val settings by viewModel.settings.collectAsState()
     val websites by viewModel.websites.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
     val notifications by viewModel.notifications.collectAsState()
@@ -132,6 +138,12 @@ fun HomeScreen(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = "Search websites and accounts"
+            )
+        }
+
+        item {
+            NotificationReminderBanner(
+                visible = settings.notificationsEnabled
             )
         }
 
@@ -410,6 +422,88 @@ private fun StatCard(
             label,
             style = MaterialTheme.typography.bodySmall,
             color = palette.textSecondary
+        )
+    }
+}
+
+/**
+ * Reminder to allow system notifications. Shows only while the
+ * POST_NOTIFICATIONS permission is missing (API 33+) and notifications
+ * are enabled; the X hides it for this session only, so it returns on
+ * the next app start until permission is granted.
+ */
+@Composable
+private fun NotificationReminderBanner(visible: Boolean) {
+    val context = LocalContext.current
+    val palette = LocalShanevPalette.current
+    var dismissed by remember { mutableStateOf(false) }
+    var granted by remember {
+        mutableStateOf(NotificationPoster.canPost(context))
+    }
+    if (!visible || dismissed || granted ||
+        Build.VERSION.SDK_INT < 33
+    ) {
+        return
+    }
+    Spacer(Modifier.height(16.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.accent.copy(alpha = 0.14f))
+            .border(
+                1.dp, palette.accent.copy(alpha = 0.4f),
+                RoundedCornerShape(16.dp)
+            )
+            .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ShanevIcon(
+            R.drawable.ic_bell_ring, null,
+            tint = palette.accent, size = 22.dp
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "Turn on notifications",
+                style = MaterialTheme.typography.titleSmall,
+                color = palette.textPrimary
+            )
+            Text(
+                "Allow system notifications so account activity " +
+                    "can reach you outside the app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Turn on",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = palette.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        val activity = context as? MainActivity
+                        if (activity != null) {
+                            if (activity
+                                    .notificationPermissionPermanentlyDenied()
+                            ) {
+                                activity.openNotificationSettings()
+                            } else {
+                                activity.requestNotificationPermission {
+                                    result -> granted = result
+                                }
+                            }
+                        }
+                    }
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            )
+        }
+        IconCircleButton(
+            resId = R.drawable.ic_x,
+            contentDescription = "Dismiss notification reminder",
+            onClick = { dismissed = true }
         )
     }
 }
