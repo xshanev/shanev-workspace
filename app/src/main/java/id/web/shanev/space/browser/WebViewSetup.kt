@@ -7,6 +7,8 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.data.preferences.AppSettings
+import id.web.shanev.space.domain.UserAgentPreset
+import id.web.shanev.space.domain.UserAgents
 
 /**
  * Shared WebView configuration for account sessions, link previews, and
@@ -25,16 +27,29 @@ import id.web.shanev.space.data.preferences.AppSettings
  */
 object WebViewSetup {
 
-    const val DESKTOP_UA =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    val DESKTOP_UA: String =
+        UserAgentPreset.CHROME_DESKTOP.userAgent!!
 
-    fun chromeLikeUserAgent(context: Context): String {
-        val default = WebSettings.getDefaultUserAgent(context)
-        return default
-            .replace("; wv", "")
-            .replace("Version/4.0 ", "")
-    }
+    /**
+     * Generic Chrome-like UA. Previously derived from the stock
+     * WebView UA, which exposed the real device model and build
+     * (e.g. "Infinix X6853 Build/..."); now a generic identity.
+     */
+    fun chromeLikeUserAgent(context: Context): String =
+        UserAgentPreset.CHROME_ANDROID.userAgent!!
+
+    fun resolveUserAgent(
+        settings: AppSettings,
+        desktopMode: Boolean,
+        websiteId: Long? = null
+    ): String = UserAgents.resolve(
+        globalPreset = settings.userAgentPreset,
+        globalCustom = settings.userAgentCustom,
+        desktopMode = desktopMode,
+        siteOverride = websiteId?.let {
+            UserAgents.decodeSite(settings.siteUserAgents, it)
+        }
+    )
 
     /**
      * Compose AndroidView creates the WebView with WRAP_CONTENT layout
@@ -68,7 +83,8 @@ object WebViewSetup {
         view: WebView,
         settings: AppSettings,
         desktopMode: Boolean,
-        profileId: String?
+        profileId: String?,
+        websiteId: Long? = null
     ) {
         ensureMatchParent(view)
         // Keep the renderer at important priority even when the window is
@@ -88,7 +104,19 @@ object WebViewSetup {
             loadsImagesAutomatically = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            // content:// access is needed for upload previews and
+            // picked-file object URLs; it does not grant file:// access.
             allowContentAccess = true
+            // Geolocation API on; the prompt itself is handled per
+            // origin in onGeolocationPermissionsShowPrompt.
+            setGeolocationEnabled(true)
+            // Never persist form/autofill data outside the profile.
+            @Suppress("DEPRECATION")
+            saveFormData = false
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
             setSupportZoom(true)
@@ -102,7 +130,7 @@ object WebViewSetup {
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             safeBrowsingEnabled = true
             userAgentString =
-                if (desktopMode) DESKTOP_UA else chromeLikeUserAgent(view.context)
+                resolveUserAgent(settings, desktopMode, websiteId)
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)

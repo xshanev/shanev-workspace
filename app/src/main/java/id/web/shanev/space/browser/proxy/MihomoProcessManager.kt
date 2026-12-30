@@ -22,6 +22,9 @@ object MihomoProcessManager {
     @Volatile
     private var process: Process? = null
 
+    @Volatile
+    private var cachedSecret: String? = null
+
     val isRunning: Boolean
         get() = process?.isAlive == true
 
@@ -31,18 +34,34 @@ object MihomoProcessManager {
     fun configFile(context: Context): File =
         File(workDir(context), "config.yaml")
 
-    /** Random external-controller secret, persisted in private storage. */
+    /**
+     * Random external-controller secret, persisted in private
+     * storage. Synchronized + cached: config writing and controller
+     * clients racing to generate it could otherwise produce two
+     * different secrets (config vs client), silently breaking
+     * /connections stats and node selection with 401s.
+     */
+    @Synchronized
     fun controllerSecret(context: Context): String {
+        cachedSecret?.let { return it }
         val file = File(workDir(context), "controller-secret")
         val existing = runCatching { file.readText().trim() }.getOrNull()
-        if (!existing.isNullOrBlank()) return existing
+        if (!existing.isNullOrBlank()) {
+            cachedSecret = existing
+            return existing
+        }
         val alphabet =
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         val random = SecureRandom()
         val secret = buildString {
             repeat(32) { append(alphabet[random.nextInt(alphabet.length)]) }
         }
-        runCatching { file.writeText(secret) }
+        runCatching {
+            val tmp = File(workDir(context), "controller-secret.tmp")
+            tmp.writeText(secret)
+            if (!tmp.renameTo(file)) file.writeText(secret)
+        }
+        cachedSecret = secret
         return secret
     }
 

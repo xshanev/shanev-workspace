@@ -38,13 +38,14 @@ class MainActivity : FragmentActivity() {
 
     fun launchCreateDocument(
         fileName: String,
+        mimeType: String = "application/json",
         onResult: (android.net.Uri?) -> Unit
     ): Boolean {
         pendingDocumentResult = onResult
         id.web.shanev.space.browser.PipState.suppressAutoPip = true
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/json"
+            type = mimeType
             putExtra(Intent.EXTRA_TITLE, fileName)
         }
         return runCatching {

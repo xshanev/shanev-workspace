@@ -92,6 +92,8 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
     val statusText by ProxyCoreController.statusText.collectAsState()
     val notice by ProxyCoreController.notice.collectAsState()
     val verifyingExit by ProxyCoreController.verifyingExit.collectAsState()
+    val controllerReachable by ProxyCoreController
+        .controllerReachable.collectAsState()
     val location = runCatching {
         ProxyLocation.valueOf(settings.proxyLocation)
     }.getOrDefault(ProxyLocation.SINGAPORE)
@@ -141,8 +143,6 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build()
-        var baseDown = -1L
-        var baseUp = -1L
         var previousDown: Long? = null
         var previousUp: Long? = null
         var previousAt = 0L
@@ -177,6 +177,11 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                     }
                 }.getOrNull()
             }
+            if (totals == null) {
+                withContext(Dispatchers.IO) {
+                    ProxyCoreController.probeController(context)
+                }
+            }
             // Fallback: controller unreachable (e.g. cleartext
             // blocked pre-fix) -> app-UID TrafficStats diff.
             val effective = totals ?: run {
@@ -187,9 +192,12 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
             if (effective != null) {
                 val totals = effective
                 val (downTotal, upTotal) = totals
-                if (baseDown < 0) { baseDown = downTotal; baseUp = upTotal }
-                totalDown = (downTotal - baseDown).coerceAtLeast(0)
-                totalUp = (upTotal - baseUp).coerceAtLeast(0)
+                // Absolute counters since the core started (or app
+                // UID totals in fallback). Diffing from screen entry
+                // made totals read 0 whenever the user just opened
+                // this screen without browsing first.
+                totalDown = downTotal.coerceAtLeast(0)
+                totalUp = upTotal.coerceAtLeast(0)
                 val nowMs = System.currentTimeMillis()
                 val prevDown = previousDown
                 val prevUp = previousUp
@@ -471,6 +479,15 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                 DetailRow("Server", serverName)
                 CardDivider()
                 DetailRow(
+                    "Controller API",
+                    when (controllerReachable) {
+                        true -> "Reachable"
+                        false -> "Unreachable"
+                        null -> "—"
+                    }
+                )
+                CardDivider()
+                DetailRow(
                     "Protocol",
                     exit?.nodeType?.uppercase()?.let { "$it (Mihomo)" }
                         ?: "Mihomo"
@@ -597,9 +614,13 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                "Free public servers are untrusted third parties. " +
-                    "HTTPS content stays encrypted, but the server " +
-                    "operator can see which sites you connect to.",
+                "Free public servers are run by unknown people " +
+                    "(often Telegram communities) — not by Shanev. " +
+                    "The operator can see your IP and which sites you " +
+                    "connect to; HTTPS protects page content, not " +
+                    "that metadata. Never sign in to banking or other " +
+                    "sensitive accounts through a free node. For " +
+                    "safety, import a config you trust.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary
             )

@@ -74,6 +74,7 @@ import id.web.shanev.space.data.repository.SpaceRepository
 import id.web.shanev.space.ui.components.BottomNavItem
 import id.web.shanev.space.ui.components.CustomBottomNavigation
 import id.web.shanev.space.ui.components.EmptyState
+import id.web.shanev.space.ui.components.ErrorReportDialog
 import id.web.shanev.space.ui.screens.BrowserScreen
 import id.web.shanev.space.ui.screens.HomeScreen
 import id.web.shanev.space.ui.screens.LockScreen
@@ -176,6 +177,7 @@ fun AppRoot(
                         deepLink = deepLink,
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
+                    CrashReportPrompt()
                     UpdatePrompt(viewModel = viewModel)
                     UpdateDownloadDialog()
                 }
@@ -870,3 +872,46 @@ private fun SplashOverlay() {
         }
     }
 }
+
+
+    /**
+     * If the previous run crashed, surface the recorded crash once with
+     * Copy / GitHub issue / Share / Export actions instead of leaving
+     * only a silent file in Settings.
+     */
+    @Composable
+    private fun CrashReportPrompt() {
+        val context = LocalContext.current
+        var crash by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) {
+            val file = java.io.File(context.filesDir, "last-crash.txt")
+            if (file.exists() && file.length() > 0) {
+                val prefs = context.getSharedPreferences(
+                    "shanev_activity", android.content.Context.MODE_PRIVATE
+                )
+                val seen = prefs.getLong("last_seen_crash", 0L)
+                if (file.lastModified() > seen) {
+                    crash = runCatching { file.readText() }.getOrNull()
+                }
+            }
+        }
+        crash?.let { detail ->
+            ErrorReportDialog(
+                title = "Shanev Space crashed last time",
+                detail = detail,
+                fileName = "shanev-crash.txt",
+                onDismiss = {
+                    val file = java.io.File(
+                        context.filesDir, "last-crash.txt"
+                    )
+                    context.getSharedPreferences(
+                        "shanev_activity",
+                        android.content.Context.MODE_PRIVATE
+                    ).edit()
+                        .putLong("last_seen_crash", file.lastModified())
+                        .apply()
+                    crash = null
+                }
+            )
+        }
+    }

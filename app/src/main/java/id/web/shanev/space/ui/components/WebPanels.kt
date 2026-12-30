@@ -60,7 +60,9 @@ import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.NetworkEntry
 import id.web.shanev.space.browser.NetworkExport
 import id.web.shanev.space.browser.WebDiagnostic
+import id.web.shanev.space.browser.WebNavigation
 import id.web.shanev.space.browser.WebViewSetup
+import id.web.shanev.space.util.AppLog
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.data.preferences.AppSettings
 import id.web.shanev.space.domain.UrlValidator
@@ -80,6 +82,7 @@ fun LinkPreviewSheet(
     devToolsKey: String = "preview",
     settings: AppSettings,
     desktopMode: Boolean,
+    websiteId: Long? = null,
     onExpand: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -184,7 +187,7 @@ fun LinkPreviewSheet(
                         if (profileId != null) {
                             ProfileManager.attach(view, profileId)
                         }
-                        WebViewSetup.configure(view, settings, desktopMode, profileId)
+                        WebViewSetup.configure(view, settings, desktopMode, profileId, websiteId)
                         view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
                         view.addJavascriptInterface(
                             DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
@@ -285,17 +288,9 @@ fun LinkPreviewSheet(
                                 view: WebView,
                                 request: WebResourceRequest
                             ): Boolean {
-                                val scheme = request.url.scheme?.lowercase()
-                                return if (scheme == "http" || scheme == "https") {
-                                    false
-                                } else {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, request.url)
-                                        )
-                                    }
-                                    true
-                                }
+                                return WebNavigation.handleScheme(
+                                    context, view, request.url
+                                )
                             }
 
                             override fun onPageStarted(
@@ -304,6 +299,85 @@ fun LinkPreviewSheet(
                                 favicon: android.graphics.Bitmap?
                             ) {
                                 if (url != null) currentUrl = url
+                            }
+
+                            override fun onPageFinished(
+                                view: WebView,
+                                url: String?
+                            ) {
+                                WebViewSetup.flushCookies(profileId)
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                error: android.webkit.WebResourceError
+                            ) {
+                                if (request.isForMainFrame) {
+                                    progress = 100
+                                    AppLog.log(
+                                        "preview",
+                                        "main-frame error " +
+                                            "${error.errorCode} " +
+                                            "${request.url.host}"
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        error.description?.toString()
+                                            ?: "The page could not be loaded.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+
+                            override fun onReceivedSslError(
+                                view: WebView,
+                                handler: android.webkit.SslErrorHandler,
+                                error: android.net.http.SslError
+                            ) {
+                                handler.cancel()
+                                progress = 100
+                                Toast.makeText(
+                                    context,
+                                    "Connection is not private; " +
+                                        "page stopped.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+
+                            override fun onSafeBrowsingHit(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                threatType: Int,
+                                callback:
+                                    android.webkit.SafeBrowsingResponse
+                            ) {
+                                callback.backToSafety(true)
+                                Toast.makeText(
+                                    context,
+                                    "Safe Browsing blocked this page.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView,
+                                detail:
+                                    android.webkit.RenderProcessGoneDetail
+                            ): Boolean {
+                                // Returning false kills the whole app.
+                                AppLog.log(
+                                    "preview",
+                                    "renderer gone " +
+                                        "crash=${detail.didCrash()}"
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Preview page crashed and was closed.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                onDismiss()
+                                return true
                             }
                         }
                         view.webChromeClient = object : WebChromeClient() {
@@ -326,6 +400,123 @@ fun LinkPreviewSheet(
                                 pageTitle: String?
                             ) {
                                 title = pageTitle ?: ""
+                            }
+
+                            override fun onShowFileChooser(
+                                webView: WebView,
+                                filePathCallback:
+                                    android.webkit.ValueCallback<
+                                        Array<Uri>>,
+                                fileChooserParams: FileChooserParams
+                            ): Boolean {
+                                id.web.shanev.space.browser
+                                    .FileChooserController
+                                    .begin(filePathCallback)
+                                val intent = runCatching {
+                                    fileChooserParams.createIntent()
+                                }.getOrElse {
+                                    Intent(Intent.ACTION_GET_CONTENT)
+                                        .apply { type = "*/*" }
+                                }.apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    addFlags(
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    )
+                                    putExtra(
+                                        Intent.EXTRA_ALLOW_MULTIPLE,
+                                        fileChooserParams.mode ==
+                                            FileChooserParams
+                                                .MODE_OPEN_MULTIPLE
+                                    )
+                                }
+                                return runCatching {
+                                    val launched = (context as?
+                                        id.web.shanev.space.MainActivity)
+                                        ?.launchFilePicker(intent) ?: false
+                                    if (!launched) error("picker unavailable")
+                                    true
+                                }.getOrElse {
+                                    id.web.shanev.space.browser
+                                        .FileChooserController.complete(null)
+                                    false
+                                }
+                            }
+
+                            override fun onPermissionRequest(
+                                request:
+                                    android.webkit.PermissionRequest
+                            ) {
+                                // Preview panel never grants sensitive
+                                // permissions; open full page to allow.
+                                request.deny()
+                                Toast.makeText(
+                                    context,
+                                    "Open the full page to allow " +
+                                        "camera/microphone.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+
+                            override fun onGeolocationPermissionsShowPrompt(
+                                origin: String,
+                                callback: android.webkit
+                                    .GeolocationPermissions.Callback
+                            ) {
+                                callback.invoke(origin, false, false)
+                                Toast.makeText(
+                                    context,
+                                    "Open the full page to allow location.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+
+                            override fun onCreateWindow(
+                                view: WebView,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: android.os.Message
+                            ): Boolean {
+                                // Nested popup loads in this preview
+                                // instead of being dropped.
+                                val temp = WebView(context)
+                                if (profileId != null) {
+                                    ProfileManager.attach(temp, profileId)
+                                }
+                                temp.webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView,
+                                        request: WebResourceRequest
+                                    ): Boolean {
+                                        currentUrl =
+                                            request.url.toString()
+                                        previewView?.loadUrl(currentUrl)
+                                        temp.destroy()
+                                        return true
+                                    }
+
+                                    override fun onPageStarted(
+                                        view: WebView,
+                                        url: String?,
+                                        favicon: android.graphics.Bitmap?
+                                    ) {
+                                        if (url != null &&
+                                            url != "about:blank"
+                                        ) {
+                                            currentUrl = url
+                                            previewView?.loadUrl(url)
+                                            temp.destroy()
+                                        }
+                                    }
+                                }
+                                val transport = resultMsg.obj as
+                                    WebView.WebViewTransport
+                                transport.webView = temp
+                                resultMsg.sendToTarget()
+                                return true
+                            }
+
+                            override fun onCloseWindow(window: WebView) {
+                                if (window === view) onDismiss()
                             }
                         }
                         previewView = view

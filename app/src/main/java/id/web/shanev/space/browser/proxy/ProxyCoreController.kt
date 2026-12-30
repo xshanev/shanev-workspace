@@ -7,8 +7,11 @@ import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -81,6 +84,24 @@ object ProxyCoreController {
         _notice.value = null
     }
 
+    /** Mihomo external-controller API reachable (stats/debug). */
+    private val _controllerReachable = MutableStateFlow<Boolean?>(null)
+    val controllerReachable: StateFlow<Boolean?> = _controllerReachable
+
+    /**
+     * Called when the proxy auto-disables itself (all nodes dead /
+     * watchdog) so the persisted setting can be turned off too.
+     * Registered by ShanevApp.
+     */
+    @Volatile
+    var onAutoDisabled: ((String) -> Unit)? = null
+
+    @Volatile
+    private var watchdogJob: Job? = null
+
+    @Volatile
+    private var currentLocation: ProxyLocation = ProxyLocation.SINGAPORE
+
     @Volatile
     private var currentNodes: List<ProxyNode> = emptyList()
 
@@ -136,8 +157,13 @@ object ProxyCoreController {
                     appContext, nodes
                 )
                 currentNodes = running
-                _statusText.value = "Verifying exit country…"
-                verifyExitCountry(appContext, location, running)
+                _statusText.value = "Verifying servers…"
+                currentLocation = location
+                check(verifyExitCountry(appContext, location, running)) {
+                    "No ${location.label} server actually works right " +
+                        "now (all tested nodes failed). Proxy stays " +
+                        "off so websites keep loading directly."
+                }
                 // Only route WebView traffic once a verified node is
                 // pinned, so pages never leak through a wrong exit.
                 setProxyOverride()
@@ -153,12 +179,15 @@ object ProxyCoreController {
             if (ok) {
                 _connectedSince.value = System.currentTimeMillis()
                 refreshExitInfo(appContext)
+                startWatchdog(appContext)
             }
             withContext(Dispatchers.Main) { onDone(ok) }
         }
     }
 
     fun disable(onDone: () -> Unit = {}) {
+        watchdogJob?.cancel()
+        watchdogJob = null
         scope.launch {
             runCatching { clearProxyOverride() }
             MihomoProcessManager.stop()
@@ -169,6 +198,118 @@ object ProxyCoreController {
             _connectedSince.value = null
             _verifyingExit.value = false
             withContext(Dispatchers.Main) { onDone() }
+        }
+    }
+
+    private fun proxyClient(timeoutSec: Long): OkHttpClient =
+        OkHttpClient.Builder()
+            .proxy(
+                Proxy(
+                    Proxy.Type.HTTP,
+                    InetSocketAddress(
+                        "127.0.0.1", ProxyFetcher.MIXED_PORT
+                    )
+                )
+            )
+            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, TimeUnit.SECONDS)
+            .callTimeout(timeoutSec + 5, TimeUnit.SECONDS)
+            .build()
+
+    /**
+     * Real HTTPS through the pinned node. The mixed port accepting
+     * TCP only proves Mihomo is up; a dead/blackholing node passes
+     * that while every website hangs. generate_204 must return 204.
+     */
+    private fun probeThroughProxy(timeoutSec: Long = 8): Boolean =
+        runCatching {
+            proxyClient(timeoutSec).newCall(
+                Request.Builder()
+                    .url("https://www.gstatic.com/generate_204")
+                    .build()
+            ).execute().use { it.code == 204 }
+        }.getOrDefault(false)
+
+    /** Controller API probe for stats/debug (secret + cleartext). */
+    fun probeController(context: Context): Boolean {
+        val ok = runCatching {
+            controllerClient().newCall(
+                controllerRequest(context.applicationContext, "/version")
+                    .build()
+            ).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+        _controllerReachable.value = ok
+        return ok
+    }
+
+    private fun startWatchdog(context: Context) {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
+            var failures = 0
+            while (isActive && _state.value == State.ON) {
+                delay(30_000)
+                if (_state.value != State.ON) break
+                if (probeThroughProxy()) {
+                    failures = 0
+                    continue
+                }
+                failures++
+                if (failures < 2) continue
+                // Node died mid-session: try to switch, else turn
+                // the proxy off instead of blackholing websites.
+                _notice.value =
+                    "Proxy server stopped responding; " +
+                        "finding another…"
+                val switched = switchToWorkingNode(context)
+                if (switched) {
+                    failures = 0
+                    _notice.value = "Switched to a working " +
+                        "${currentLocation.label} server."
+                    refreshExitInfo(context)
+                } else {
+                    autoDisable(
+                        context,
+                        "Proxy turned off: no " +
+                            "${currentLocation.label} server works " +
+                            "right now. Websites load directly again."
+                    )
+                    break
+                }
+            }
+        }
+    }
+
+    /** Pins nodes until one passes the HTTPS probe. */
+    private fun switchToWorkingNode(context: Context): Boolean {
+        val delays = nodeDelays(context)
+        val ordered = currentNodes
+            .sortedBy { delays[it.name] ?: Int.MAX_VALUE }
+            .take(10)
+        for (node in ordered) {
+            if (!selectNode(context, node.name)) continue
+            if (!probeThroughProxy()) continue
+            val trace = traceThroughProxy(timeoutSec = 10)
+            if (trace != null) publishExit(context, node, trace)
+            return true
+        }
+        return false
+    }
+
+    private suspend fun autoDisable(context: Context, message: String) {
+        watchdogJob?.cancel()
+        watchdogJob = null
+        runCatching { clearProxyOverride() }
+        MihomoProcessManager.stop()
+        _state.value = State.OFF
+        _statusText.value = null
+        _exitInfo.value = null
+        _exitDetails.value = null
+        _connectedSince.value = null
+        _verifyingExit.value = false
+        _controllerReachable.value = null
+        _notice.value = message
+        withContext(Dispatchers.Main) {
+            onAutoDisabled?.invoke(message)
         }
     }
 
@@ -296,49 +437,55 @@ object ProxyCoreController {
         context: Context,
         location: ProxyLocation,
         nodes: List<ProxyNode>
-    ) {
+    ): Boolean {
         val expected = when (location) {
             ProxyLocation.SINGAPORE -> "SG"
             ProxyLocation.JAPAN -> "JP"
             ProxyLocation.CUSTOM -> null
         }
         val delays = nodeDelays(context)
+        _controllerReachable.value =
+            delays.isNotEmpty() || probeController(context)
         val ordered = nodes.sortedBy { delays[it.name] ?: Int.MAX_VALUE }
-        var fastestWorking: Pair<ProxyNode, TraceResult>? = null
+        var fastestWorking: Pair<ProxyNode, TraceResult?>? = null
         val attempts = ordered
             .filter { delays.isEmpty() || delays.containsKey(it.name) }
             .take(10)
             .ifEmpty { ordered.take(10) }
         for (node in attempts) {
             if (!selectNode(context, node.name)) continue
-            val trace = traceThroughProxy(timeoutSec = 15) ?: continue
+            // Real HTTPS first: a node that blackholes traffic must
+            // never become the pinned exit (websites would hang).
+            if (!probeThroughProxy()) continue
+            val trace = traceThroughProxy(timeoutSec = 10)
             if (fastestWorking == null) fastestWorking = node to trace
             if (expected == null ||
-                trace.loc.equals(expected, ignoreCase = true)
+                trace?.loc.equals(expected, ignoreCase = true)
             ) {
-                publishExit(context, node, trace)
-                return
+                if (trace != null) publishExit(context, node, trace)
+                else _verifyingExit.value = true
+                return true
             }
         }
         val fallback = fastestWorking
         if (fallback != null) {
             selectNode(context, fallback.first.name)
-            publishExit(context, fallback.first, fallback.second)
-            if (expected != null) {
-                val actual = fallback.second.loc ?: "unknown"
-                _notice.value =
-                    "Servers labeled ${location.label} currently " +
-                        "exit in $actual; using the fastest one."
+            val trace = fallback.second
+            if (trace != null) {
+                publishExit(context, fallback.first, trace)
+                if (expected != null) {
+                    val actual = trace.loc ?: "unknown"
+                    _notice.value =
+                        "Servers labeled ${location.label} currently " +
+                            "exit in $actual; using the fastest one."
+                }
+            } else {
+                _verifyingExit.value = true
+                scope.launch { retryExitVerification(context) }
             }
-        } else {
-            // No node answered trace; keep the fastest by delay and
-            // let refreshExitInfo retry. State stays honest (no IP).
-            ordered.firstOrNull()?.let { selectNode(context, it.name) }
-            // Stay ON, keep verifying in background; no failure
-            // toast for what is usually just a slow node.
-            _verifyingExit.value = true
-            scope.launch { retryExitVerification(context) }
+            return true
         }
+        return false
     }
 
     private fun publishExit(

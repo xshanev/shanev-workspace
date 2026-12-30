@@ -48,7 +48,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -83,7 +85,9 @@ import id.web.shanev.space.browser.ConsoleEntry
 import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.ErudaInjector
+import id.web.shanev.space.browser.WebNavigation
 import id.web.shanev.space.browser.WebViewSetup
+import id.web.shanev.space.util.AppLog
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.domain.BrowserDataCodec
 import id.web.shanev.space.domain.BrowserShortcut
@@ -140,6 +144,13 @@ fun BrowserScreen(
     var showDevTools by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var previewUrl by remember { mutableStateOf<String?>(null) }
+    var permissionRequest by remember {
+        mutableStateOf<android.webkit.PermissionRequest?>(null)
+    }
+    var geoRequest by remember {
+        mutableStateOf<Pair<String, android.webkit.GeolocationPermissions.Callback>?>(null)
+    }
+    var recreateCounter by remember { mutableIntStateOf(0) }
     var browserFileCallback by remember {
         mutableStateOf<android.webkit.ValueCallback<Array<android.net.Uri>>?>(null)
     }
@@ -197,6 +208,17 @@ fun BrowserScreen(
         }
     }
 
+    val effectiveUa = WebViewSetup.resolveUserAgent(settings, desktopMode)
+    var appliedUa by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(effectiveUa, webView) {
+        val view = webView ?: return@LaunchedEffect
+        if (appliedUa != null && appliedUa != effectiveUa) {
+            view.settings.userAgentString = effectiveUa
+            if (currentUrl != null) view.reload()
+        }
+        appliedUa = effectiveUa
+    }
+
     LaunchedEffect(initialUrl) {
         if (initialUrl != null) {
             webView?.loadUrl(initialUrl)
@@ -241,6 +263,7 @@ fun BrowserScreen(
         }
 
         Box(modifier = Modifier.weight(1f)) {
+          androidx.compose.runtime.key(recreateCounter) {
             AndroidView(
                 factory = { ctx ->
                     val view = BrowserHolder.webView?.also { held ->
@@ -256,17 +279,9 @@ fun BrowserScreen(
                             view: WebView,
                             request: WebResourceRequest
                         ): Boolean {
-                            val scheme = request.url.scheme?.lowercase()
-                            return if (scheme == "http" || scheme == "https") {
-                                false
-                            } else {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, request.url)
-                                    )
-                                }
-                                true
-                            }
+                            return WebNavigation.handleScheme(
+                                context, view, request.url
+                            )
                         }
 
                         override fun shouldInterceptRequest(
@@ -346,6 +361,7 @@ fun BrowserScreen(
                                 )
                             }
                             refreshNav(view)
+                            WebViewSetup.flushCookies(BROWSER_PROFILE_ID)
                             if (url != null) {
                                 val recorded = BrowserDataCodec.pushHistory(
                                     latestSettings.browserHistory,
@@ -377,6 +393,81 @@ fun BrowserScreen(
                             ErudaInjector.injectIfEnabled(
                                 view, latestSettings.erudaEnabled
                             )
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView,
+                            request: WebResourceRequest,
+                            error: android.webkit.WebResourceError
+                        ) {
+                            if (request.isForMainFrame) {
+                                progress = 100
+                                AppLog.log(
+                                    "browser",
+                                    "main-frame error ${error.errorCode} " +
+                                        "${request.url.host}"
+                                )
+                                Toast.makeText(
+                                    context,
+                                    error.description?.toString()
+                                        ?: "The page could not be loaded.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+
+                        override fun onReceivedSslError(
+                            view: WebView,
+                            handler: android.webkit.SslErrorHandler,
+                            error: android.net.http.SslError
+                        ) {
+                            // Never bypass certificate validation.
+                            handler.cancel()
+                            progress = 100
+                            AppLog.log(
+                                "browser",
+                                "ssl error ${error.url}"
+                            )
+                            Toast.makeText(
+                                context,
+                                "Connection is not private; page stopped.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+
+                        override fun onSafeBrowsingHit(
+                            view: WebView,
+                            request: WebResourceRequest,
+                            threatType: Int,
+                            callback: android.webkit.SafeBrowsingResponse
+                        ) {
+                            callback.backToSafety(true)
+                            Toast.makeText(
+                                context,
+                                "Safe Browsing blocked this page.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView,
+                            detail: android.webkit.RenderProcessGoneDetail
+                        ): Boolean {
+                            // Returning false here kills the whole app.
+                            AppLog.log(
+                                "browser",
+                                "renderer gone crash=${detail.didCrash()}"
+                            )
+                            BrowserHolder.webView = null
+                            webView = null
+                            currentUrl = null
+                            recreateCounter++
+                            Toast.makeText(
+                                context,
+                                "Page renderer restarted.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return true
                         }
                     }
                     view.webChromeClient = object : WebChromeClient() {
@@ -447,6 +538,33 @@ fun BrowserScreen(
                                 )
                             )
                             return true
+                        }
+
+                        override fun onPermissionRequest(
+                            request: android.webkit.PermissionRequest
+                        ) {
+                            // Ask first; never grant camera/mic silently.
+                            permissionRequest = request
+                        }
+
+                        override fun onPermissionRequestCanceled(
+                            request: android.webkit.PermissionRequest
+                        ) {
+                            if (permissionRequest == request) {
+                                permissionRequest = null
+                            }
+                        }
+
+                        override fun onGeolocationPermissionsShowPrompt(
+                            origin: String,
+                            callback:
+                                android.webkit.GeolocationPermissions.Callback
+                        ) {
+                            geoRequest = origin to callback
+                        }
+
+                        override fun onCloseWindow(window: WebView) {
+                            if (window === view) onExitBrowser()
                         }
 
                         override fun onCreateWindow(
@@ -525,6 +643,11 @@ fun BrowserScreen(
                                             fileName
                                         )
                                         userAgent?.let { addRequestHeader("User-Agent", it) }
+                                        ProfileManager.cookieManagerFor(
+                                            BROWSER_PROFILE_ID
+                                        ).getCookie(url)?.let {
+                                            addRequestHeader("Cookie", it)
+                                        }
                                         mimeType?.let { setMimeType(it) }
                                     }
                                     context.getSystemService(
@@ -577,6 +700,7 @@ fun BrowserScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+          }
 
             if (currentUrl == null || currentUrl == "about:blank") {
                 // Safari-style start page: search, shortcuts, privacy note.
@@ -1220,11 +1344,10 @@ fun BrowserScreen(
                 ) {
                     desktopMode = !desktopMode
                     webView?.let { view ->
-                        view.settings.userAgentString = if (desktopMode) {
-                            WebViewSetup.DESKTOP_UA
-                        } else {
-                            WebViewSetup.chromeLikeUserAgent(context)
-                        }
+                        view.settings.userAgentString =
+                            WebViewSetup.resolveUserAgent(
+                                settings, desktopMode
+                            )
                         view.reload()
                     }
                     showMore = false
@@ -1340,6 +1463,99 @@ fun BrowserScreen(
                 Spacer(Modifier.height(14.dp))
             }
         }
+    }
+
+    permissionRequest?.let { request ->
+        val names = request.resources.joinToString(", ") { resource ->
+            when (resource) {
+                android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                    "camera"
+                android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                    "microphone"
+                else -> "protected media"
+            }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                request.deny(); permissionRequest = null
+            },
+            title = { Text("Website permission") },
+            text = {
+                Text(
+                    "${request.origin.host} wants to use: $names. " +
+                        "Android will also ask for the system permission."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val runtime = buildList {
+                        if (android.webkit.PermissionRequest
+                                .RESOURCE_VIDEO_CAPTURE in request.resources
+                        ) add(android.Manifest.permission.CAMERA)
+                        if (android.webkit.PermissionRequest
+                                .RESOURCE_AUDIO_CAPTURE in request.resources
+                        ) add(android.Manifest.permission.RECORD_AUDIO)
+                    }
+                    permissionRequest = null
+                    val activity = context as?
+                        id.web.shanev.space.MainActivity
+                    if (runtime.isEmpty() || activity == null) {
+                        request.grant(request.resources)
+                    } else {
+                        activity.requestRuntimePermissions(
+                            runtime.toTypedArray()
+                        ) { results ->
+                            if (results.values.all { it }) {
+                                request.grant(request.resources)
+                            } else {
+                                request.deny()
+                            }
+                        }
+                    }
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    request.deny(); permissionRequest = null
+                }) { Text("Deny") }
+            }
+        )
+    }
+
+    geoRequest?.let { (origin, callback) ->
+        AlertDialog(
+            onDismissRequest = {
+                callback.invoke(origin, false, false); geoRequest = null
+            },
+            title = { Text("Location permission") },
+            text = { Text("$origin wants your location.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    geoRequest = null
+                    val activity = context as?
+                        id.web.shanev.space.MainActivity
+                    if (activity == null) {
+                        callback.invoke(origin, false, false)
+                    } else {
+                        activity.requestRuntimePermissions(
+                            arrayOf(
+                                android.Manifest.permission
+                                    .ACCESS_FINE_LOCATION
+                            )
+                        ) { results ->
+                            val granted = results.values.all { it }
+                            callback.invoke(origin, granted, granted)
+                        }
+                    }
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    callback.invoke(origin, false, false)
+                    geoRequest = null
+                }) { Text("Deny") }
+            }
+        )
     }
 
     previewUrl?.let { url ->

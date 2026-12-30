@@ -103,7 +103,9 @@ import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.ErudaInjector
+import id.web.shanev.space.browser.WebNavigation
 import id.web.shanev.space.browser.WebViewSetup
+import id.web.shanev.space.util.AppLog
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.database.AccountEntity
@@ -113,6 +115,9 @@ import id.web.shanev.space.domain.AutoApproveBridge
 import id.web.shanev.space.domain.SiteAutoAllow
 import id.web.shanev.space.domain.UrlResult
 import id.web.shanev.space.domain.UrlValidator
+import id.web.shanev.space.domain.SiteUserAgent
+import id.web.shanev.space.domain.UserAgentPreset
+import id.web.shanev.space.domain.UserAgents
 import id.web.shanev.space.domain.UsernameDetector
 import id.web.shanev.space.notification.WebNotificationBridge
 import id.web.shanev.space.ui.SpaceViewModel
@@ -123,6 +128,7 @@ import id.web.shanev.space.ui.components.IconCircleButton
 import id.web.shanev.space.ui.components.LinkPreviewSheet
 import id.web.shanev.space.ui.components.PrimaryButton
 import id.web.shanev.space.ui.components.ShanevIcon
+import id.web.shanev.space.ui.components.UserAgentSheet
 import id.web.shanev.space.ui.components.WebsiteAvatar
 import id.web.shanev.space.ui.theme.LocalShanevPalette
 import id.web.shanev.space.util.Format
@@ -239,6 +245,20 @@ fun WebsiteViewerScreen(
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
     var desktopMode by remember { mutableStateOf(settings.desktopSiteByDefault) }
+    var showUserAgentPicker by remember { mutableStateOf(false) }
+    // Apply UA changes (global or per-website) live + reload.
+    val effectiveUa = WebViewSetup.resolveUserAgent(
+        settings, desktopMode, website.id
+    )
+    var appliedUa by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(effectiveUa, webView) {
+        val view = webView ?: return@LaunchedEffect
+        if (appliedUa != null && appliedUa != effectiveUa) {
+            view.settings.userAgentString = effectiveUa
+            view.reload()
+        }
+        appliedUa = effectiveUa
+    }
     var pageError by remember { mutableStateOf<String?>(null) }
     var crashed by remember { mutableStateOf(false) }
 
@@ -456,7 +476,9 @@ fun WebsiteViewerScreen(
     }
 
     fun applySettings(view: WebView) {
-        WebViewSetup.configure(view, latestSettings, desktopMode, account.profileId)
+        WebViewSetup.configure(
+            view, latestSettings, desktopMode, account.profileId, website.id
+        )
     }
 
     fun installClients(view: WebView) {
@@ -467,55 +489,32 @@ fun WebsiteViewerScreen(
             ): Boolean {
                 val url = request.url.toString()
                 val scheme = request.url.scheme?.lowercase()
-                return when (scheme) {
-                    "http", "https" -> {
-                        val targetHost = request.url.host?.lowercase()
-                        val siteHost = UrlValidator.hostOf(latestWebsite.url)
-                        val currentHost = UrlValidator.hostOf(currentUrl)
-                        val leavesSite = targetHost != null &&
-                            targetHost != siteHost &&
-                            targetHost != currentHost &&
-                            !targetHost.endsWith(".${siteHost ?: ""}") &&
-                            !(siteHost?.endsWith(".$targetHost") ?: false)
-                        if (request.isForMainFrame &&
-                            request.hasGesture() &&
-                            leavesSite &&
-                            latestSettings.linkPreviewEnabled
-                        ) {
-                            previewUrl = url
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    "intent" -> {
-                        runCatching {
-                            val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                            val fallback = intent.getStringExtra("browser_fallback_url")
-                            if (intent.resolveActivity(context.packageManager) != null) {
-                                context.startActivity(intent)
-                            } else if (fallback != null) {
-                                view.loadUrl(fallback)
-                            }
-                        }
-                        true
-                    }
-                    "tel", "mailto", "sms", "smsto", "geo", "market" -> {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, request.url))
-                        }.onFailure {
-                            Toast.makeText(
-                                context, "No app can open this link.", Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        true
-                    }
-                    else -> {
-                        Toast.makeText(
-                            context, "Blocked an unsupported link type.", Toast.LENGTH_SHORT
-                        ).show()
-                        true
-                    }
+                if (scheme != "http" && scheme != "https") {
+                    return WebNavigation.handleScheme(
+                        context, view, request.url
+                    )
+                }
+                val targetHost = request.url.host?.lowercase()
+                val siteHost = UrlValidator.hostOf(latestWebsite.url)
+                val currentHost = UrlValidator.hostOf(currentUrl)
+                val leavesSite = targetHost != null &&
+                    targetHost != siteHost &&
+                    targetHost != currentHost &&
+                    !targetHost.endsWith(".${siteHost ?: ""}") &&
+                    !(siteHost?.endsWith(".$targetHost") ?: false)
+                // Sign-in flows must stay in the main frame; routing
+                // OAuth to the preview panel breaks opener/postMessage
+                // completion and the redirect back.
+                return if (request.isForMainFrame &&
+                    request.hasGesture() &&
+                    leavesSite &&
+                    !WebNavigation.isAuthHost(targetHost) &&
+                    latestSettings.linkPreviewEnabled
+                ) {
+                    previewUrl = url
+                    true
+                } else {
+                    false
                 }
             }
 
@@ -633,6 +632,11 @@ fun WebsiteViewerScreen(
                 if (request.isForMainFrame) {
                     pageError = error.description?.toString()
                         ?: "The page could not be loaded."
+                    AppLog.log(
+                        "webview",
+                        "main-frame error ${error.errorCode} " +
+                            "${request.url.host}"
+                    )
                     progress = 100
                     DevToolsStore.updateDiagnostic(devToolsKey) {
                         it.copy(
@@ -652,6 +656,7 @@ fun WebsiteViewerScreen(
             ) {
                 // Never bypass certificate validation.
                 handler.cancel()
+                AppLog.log("webview", "ssl error ${UrlValidator.hostOf(error.url)}")
                 sslErrorHost = UrlValidator.hostOf(error.url) ?: error.url
                 progress = 100
             }
@@ -686,6 +691,10 @@ fun WebsiteViewerScreen(
                         lastMainFrameError = "Renderer process gone"
                     )
                 }
+                AppLog.log(
+                    "webview",
+                    "renderer gone crash=${detail.didCrash()}"
+                )
                 WebViewPool.destroy(account.id)
                 crashed = true
                 return true
@@ -901,6 +910,25 @@ fun WebsiteViewerScreen(
                 val transport = resultMsg.obj as WebView.WebViewTransport
                 transport.webView = temp
                 resultMsg.sendToTarget()
+                return true
+            }
+            override fun onCloseWindow(window: WebView) {
+                // window.close() from the page closes the viewer,
+                // like closing the tab in a browser.
+                if (window === view) onClose()
+            }
+
+            override fun onJsBeforeUnload(
+                view: WebView,
+                url: String?,
+                message: String?,
+                result: JsResult
+            ): Boolean {
+                jsDialog = JsDialogRequest(
+                    JsDialogRequest.Kind.CONFIRM,
+                    message ?: "Leave this page?",
+                    null, result
+                )
                 return true
             }
         }
@@ -1480,14 +1508,26 @@ fun WebsiteViewerScreen(
                 ) {
                     desktopMode = !desktopMode
                     webView?.let { view ->
-                        view.settings.userAgentString = if (desktopMode) {
-                            WebViewSetup.DESKTOP_UA
-                        } else {
-                            WebViewSetup.chromeLikeUserAgent(context)
-                        }
+                        view.settings.userAgentString =
+                            WebViewSetup.resolveUserAgent(
+                                settings, desktopMode, website.id
+                            )
                         view.reload()
                     }
                     showMore = false
+                }
+                MenuRow(
+                    R.drawable.ic_smartphone,
+                    "User agent",
+                    trailing = UserAgents.labelFor(
+                        settings.userAgentPreset,
+                        UserAgents.decodeSite(
+                            settings.siteUserAgents, website.id
+                        )
+                    )
+                ) {
+                    showMore = false
+                    showUserAgentPicker = true
                 }
                 MenuRow(R.drawable.ic_bookmark, "Add bookmark") {
                     viewModel.addBookmark(website.id, account.id, pageTitle, currentUrl)
@@ -2000,6 +2040,53 @@ fun WebsiteViewerScreen(
         )
     }
 
+    if (showUserAgentPicker) {
+        val override = UserAgents.decodeSite(
+            settings.siteUserAgents, website.id
+        )
+        UserAgentSheet(
+            title = "User agent for ${website.name}",
+            selectedPreset = override?.preset,
+            customValue = override?.custom ?: settings.userAgentCustom,
+            includeUseGlobal = true,
+            globalLabel = UserAgentPreset
+                .fromName(settings.userAgentPreset).label,
+            onUseGlobal = {
+                viewModel.updateSettings {
+                    it.copy(
+                        siteUserAgents = UserAgents.encodeSite(
+                            it.siteUserAgents, website.id, null
+                        )
+                    )
+                }
+                showUserAgentPicker = false
+            },
+            onSelectPreset = { preset ->
+                viewModel.updateSettings {
+                    it.copy(
+                        siteUserAgents = UserAgents.encodeSite(
+                            it.siteUserAgents, website.id,
+                            SiteUserAgent(preset)
+                        )
+                    )
+                }
+                showUserAgentPicker = false
+            },
+            onSelectCustom = { custom ->
+                viewModel.updateSettings {
+                    it.copy(
+                        siteUserAgents = UserAgents.encodeSite(
+                            it.siteUserAgents, website.id,
+                            SiteUserAgent(UserAgentPreset.CUSTOM, custom)
+                        )
+                    )
+                }
+                showUserAgentPicker = false
+            },
+            onDismiss = { showUserAgentPicker = false }
+        )
+    }
+
     previewUrl?.let { url ->
         LinkPreviewSheet(
             url = url,
@@ -2007,6 +2094,7 @@ fun WebsiteViewerScreen(
             devToolsKey = devToolsKey,
             settings = settings,
             desktopMode = desktopMode,
+            websiteId = website.id,
             onExpand = { fullUrl ->
                 previewUrl = null
                 webView?.loadUrl(fullUrl)

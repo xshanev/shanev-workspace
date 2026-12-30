@@ -58,6 +58,8 @@ import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.preferences.FontChoice
 import id.web.shanev.space.data.preferences.ThemeMode
 import id.web.shanev.space.domain.SearchEngine
+import id.web.shanev.space.domain.UserAgentPreset
+import id.web.shanev.space.ui.components.UserAgentSheet
 import id.web.shanev.space.domain.UrlResult
 import id.web.shanev.space.domain.UrlValidator
 import id.web.shanev.space.notification.NotificationPoster
@@ -65,6 +67,9 @@ import id.web.shanev.space.security.PinCrypto
 import id.web.shanev.space.ui.SpaceViewModel
 import id.web.shanev.space.ui.components.CardDivider
 import id.web.shanev.space.ui.components.ConfirmationDialog
+import id.web.shanev.space.ui.components.ErrorReportDialog
+import id.web.shanev.space.util.AppLog
+import id.web.shanev.space.util.StorageManager
 import id.web.shanev.space.ui.components.CustomTopBar
 import id.web.shanev.space.ui.components.GroupCard
 import id.web.shanev.space.ui.components.PrimaryButton
@@ -90,11 +95,33 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
     var showFontPicker by remember { mutableStateOf(false) }
     var showHomepageEditor by remember { mutableStateOf(false) }
     var showSearchEnginePicker by remember { mutableStateOf(false) }
+    var showUserAgentPicker by remember { mutableStateOf(false) }
     var showBrowserHomepageEditor by remember { mutableStateOf(false) }
     var showPollingPicker by remember { mutableStateOf(false) }
     var showPinSetup by remember { mutableStateOf(false) }
     var showManageData by remember { mutableStateOf(false) }
     var showClearCache by remember { mutableStateOf(false) }
+    var storageRefresh by remember { mutableStateOf(0) }
+    var storageBreakdown by remember {
+        mutableStateOf<StorageManager.Breakdown?>(null)
+    }
+    var accountStorage by remember {
+        mutableStateOf<Map<Long, StorageManager.AccountStorage>>(emptyMap())
+    }
+    var showCacheLimitPicker by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(storageRefresh, accounts) {
+        val (breakdown, perAccount) = kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.IO
+        ) {
+            StorageManager.breakdown(context) to accounts.associate { account ->
+                account.id to StorageManager.accountStorage(
+                    context, account.id, account.profileId
+                )
+            }
+        }
+        storageBreakdown = breakdown
+        accountStorage = perAccount
+    }
     var showAbout by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var availableUpdate by remember {
@@ -109,6 +136,9 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
     var showCustomImport by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
+    var reportDialog by remember {
+        mutableStateOf<Triple<String, String, String>?>(null)
+    }
 
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         CustomTopBar(title = "Settings", subtitle = "Shanev Space ${BuildConfig.VERSION_NAME}")
@@ -245,11 +275,13 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Free public servers are untrusted third parties. " +
-                        "HTTPS content stays encrypted, but the server " +
-                        "operator can see which sites you connect to. " +
-                        "Do not sign in to sensitive accounts through " +
-                        "them.",
+                    "Free public servers are run by unknown people " +
+                        "(often Telegram communities) — not by Shanev. " +
+                        "The operator can see your IP and which sites " +
+                        "you connect to; HTTPS protects page content, " +
+                        "not that metadata. Never sign in to banking or " +
+                        "other sensitive accounts through a free node. " +
+                        "For safety, import a config you trust.",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary,
                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -315,6 +347,14 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                                 it.copy(linkPreviewEnabled = enabled)
                             }
                         }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_smartphone,
+                        title = "User agent",
+                        value = UserAgentPreset
+                            .fromName(settings.userAgentPreset).label,
+                        onClick = { showUserAgentPicker = true }
                     )
                     CardDivider()
                     SettingsNavRow(
@@ -551,13 +591,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                         value = "${accounts.size} accounts",
                         onClick = { showManageData = true }
                     )
-                    CardDivider()
-                    SettingsNavRow(
-                        iconRes = R.drawable.ic_trash_2,
-                        title = "Clear cache",
-                        value = null,
-                        onClick = { showClearCache = true }
-                    )
+
                     CardDivider()
                     SettingsNavRow(
                         iconRes = R.drawable.ic_shield_check,
@@ -565,6 +599,106 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                         value = if (ProfileManager.isSupported) "Active" else "Unavailable",
                         onClick = { showPrivacy = true }
                     )
+                }
+            }
+
+
+            item { SectionHeader("Storage") }
+            item {
+                GroupCard {
+                    val breakdown = storageBreakdown
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_database,
+                        title = "Total used",
+                        value = breakdown?.let {
+                            StorageManager.formatBytes(it.totalBytes)
+                        } ?: "…",
+                        onClick = { storageRefresh++ }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_database,
+                        title = "App",
+                        value = breakdown?.let {
+                            StorageManager.formatBytes(it.appBytes)
+                        } ?: "…",
+                        onClick = { storageRefresh++ }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_database,
+                        title = "User data",
+                        value = breakdown?.let {
+                            StorageManager.formatBytes(it.dataBytes)
+                        } ?: "…",
+                        onClick = { storageRefresh++ }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_trash_2,
+                        title = "Cache",
+                        value = breakdown?.let {
+                            StorageManager.formatBytes(it.cacheBytes)
+                        } ?: "…",
+                        onClick = { showClearCache = true }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_refresh_ccw,
+                        title = "Auto-clear cache",
+                        subtitle = "Clear cache automatically over " +
+                            "${settings.cacheLimitMb} MB; you stay signed in",
+                        checked = settings.autoCacheTrim,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(autoCacheTrim = enabled)
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_database,
+                        title = "Cache limit",
+                        value = "${settings.cacheLimitMb} MB",
+                        onClick = { showCacheLimitPicker = true }
+                    )
+                }
+            }
+            if (accounts.isNotEmpty()) {
+                item { SectionHeader("Storage by account (estimate)") }
+                item {
+                    GroupCard {
+                        accounts.forEachIndexed { index, account ->
+                            val website = websites.firstOrNull {
+                                it.id == account.websiteId
+                            }
+                            val size = accountStorage[account.id]
+                            SettingsNavRow(
+                                iconRes = R.drawable.ic_trash_2,
+                                title = "${website?.name ?: "Website"} · " +
+                                    account.accountName,
+                                value = size?.let {
+                                    StorageManager.formatBytes(it.totalBytes) +
+                                        " · cache " +
+                                        StorageManager.formatBytes(it.cacheBytes)
+                                } ?: "…",
+                                onClick = {
+                                    StorageManager.clearAccountCache(
+                                        context, account.id, account.profileId
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Cache cleared for " +
+                                            account.accountName +
+                                            "; still signed in",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    storageRefresh++
+                                }
+                            )
+                            if (index < accounts.lastIndex) CardDivider()
+                        }
+                    }
                 }
             }
 
@@ -711,18 +845,32 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                                     android.widget.Toast.LENGTH_SHORT
                                 ).show()
                             } else {
-                                val clipboard = context.getSystemService(
-                                    android.content.Context.CLIPBOARD_SERVICE
-                                ) as android.content.ClipboardManager
-                                clipboard.setPrimaryClip(
-                                    android.content.ClipData.newPlainText(
-                                        "Shanev crash log", log
-                                    )
+                                reportDialog = Triple(
+                                    "Shanev Space crash report",
+                                    log,
+                                    "shanev-crash.txt"
                                 )
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_history,
+                        title = "Latest log",
+                        value = null,
+                        onClick = {
+                            val log = AppLog.read(context)
+                            if (log.isBlank()) {
                                 android.widget.Toast.makeText(
-                                    context, "Crash log copied",
+                                    context, "Log is empty",
                                     android.widget.Toast.LENGTH_SHORT
                                 ).show()
+                            } else {
+                                reportDialog = Triple(
+                                    "Shanev Space latest log",
+                                    log,
+                                    "shanev-latest.log"
+                                )
                             }
                         }
                     )
@@ -796,6 +944,15 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                 }
             }
         }
+    }
+
+    reportDialog?.let { (title, detail, fileName) ->
+        ErrorReportDialog(
+            title = title,
+            detail = detail,
+            fileName = fileName,
+            onDismiss = { reportDialog = null }
+        )
     }
 
     availableUpdate?.let { update ->
@@ -1063,6 +1220,34 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                 Spacer(Modifier.height(22.dp))
             }
         }
+    }
+
+    if (showUserAgentPicker) {
+        UserAgentSheet(
+            title = "User agent",
+            selectedPreset = UserAgentPreset
+                .fromName(settings.userAgentPreset),
+            customValue = settings.userAgentCustom,
+            includeUseGlobal = false,
+            globalLabel = "",
+            onUseGlobal = {},
+            onSelectPreset = { preset ->
+                viewModel.updateSettings {
+                    it.copy(userAgentPreset = preset.name)
+                }
+                showUserAgentPicker = false
+            },
+            onSelectCustom = { custom ->
+                viewModel.updateSettings {
+                    it.copy(
+                        userAgentPreset = UserAgentPreset.CUSTOM.name,
+                        userAgentCustom = custom
+                    )
+                }
+                showUserAgentPicker = false
+            },
+            onDismiss = { showUserAgentPicker = false }
+        )
     }
 
     if (showSearchEnginePicker) {
@@ -1341,15 +1526,44 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
             confirmLabel = "Clear cache",
             onConfirm = {
                 showClearCache = false
-                WebViewPool.clearAllCaches()
-                runCatching {
-                    context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-                    File(context.filesDir, "../cache").listFiles()
-                        ?.forEach { it.deleteRecursively() }
-                }
-                Toast.makeText(context, "Cache cleared", Toast.LENGTH_SHORT).show()
+                StorageManager.clearAllCache(context)
+                Toast.makeText(
+                    context,
+                    "Cache cleared; still signed in",
+                    Toast.LENGTH_SHORT
+                ).show()
+                storageRefresh++
             },
             onDismiss = { showClearCache = false }
+        )
+    }
+
+
+    if (showCacheLimitPicker) {
+        AlertDialog(
+            onDismissRequest = { showCacheLimitPicker = false },
+            title = { Text("Cache limit") },
+            text = {
+                Column {
+                    listOf(50, 100, 200, 500, 1024).forEach { limit ->
+                        TextButton(onClick = {
+                            viewModel.updateSettings {
+                                it.copy(cacheLimitMb = limit)
+                            }
+                            showCacheLimitPicker = false
+                        }) {
+                            Text(
+                                if (limit >= 1024) "1 GB" else "$limit MB"
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCacheLimitPicker = false }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 

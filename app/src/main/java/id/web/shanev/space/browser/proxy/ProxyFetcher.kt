@@ -36,16 +36,90 @@ object ProxyFetcher {
 
     const val MIXED_PORT = 10809
     const val CONTROLLER_PORT = 9090
-    const val MAX_NODES = 20
+    const val MAX_NODES = 40
 
-    private val SOURCES = listOf(
-        "https://raw.githubusercontent.com/barry-far/V2ray-Config" +
-            "/main/Splitted-By-Protocol/vless.txt",
-        "https://raw.githubusercontent.com/barry-far/V2ray-Config" +
-            "/main/Splitted-By-Protocol/trojan.txt",
-        "https://raw.githubusercontent.com/Epodonios/v2ray-configs" +
-            "/main/Splitted-By-Protocol/vless.txt"
+    /** One public list. [countryDirect] lists are already split by
+        exit country, so every parseable node matches the location
+        even when its name carries no country keyword. */
+    private data class Source(
+        val url: String,
+        val countryDirect: Boolean = false
     )
+
+    // Ordered by quality, live-tested first (verified 2026-12-30):
+    // 1. Au1rxx/free-vpn-subscriptions per-country base64 feeds —
+    //    HTTP-over-proxy verified hourly, split by exit country
+    //    (SG ~364 / JP ~129 nodes in the 2026-12-28 snapshot).
+    // 2. morpheusadam/v2ray-config verified/top bundles — dialled
+    //    through real sites every 3 hours, but mostly US/EU exits,
+    //    so SG/JP yield is low; keyword filter still applies.
+    // 3. Alirewa/V2ray-Configs sub1 (top-100 base64, quality
+    //    scored) then config.txt (2000 raw, refreshed ~30 min).
+    // 4. Older barry-far / Epodonios protocol lists as fallback.
+    // OpenTunnel (opentunnel.net/v2ray-servers) is skipped: only an
+    // HTML node table was found, no machine-readable endpoint.
+    // Japan-labelled nodes are scarce in any single list; collect
+    // across protocols/sources (delay/probe filtering happens in
+    // ProxyCoreController, dead nodes never get pinned).
+    private fun sourcesFor(location: ProxyLocation): List<Source> {
+        val code = if (location == ProxyLocation.SINGAPORE) "SG" else "JP"
+        return listOf(
+            Source(
+                "https://raw.githubusercontent.com/Au1rxx/" +
+                    "free-vpn-subscriptions/main/output/by-country/" +
+                    "v2ray-base64-$code.txt",
+                countryDirect = true
+            ),
+            Source(
+                "https://raw.githubusercontent.com/morpheusadam/" +
+                    "v2ray-config/main/subs/bundles/verified.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/morpheusadam/" +
+                    "v2ray-config/main/subs/bundles/top.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/Alirewa/" +
+                    "V2ray-Configs/main/sub1.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/Alirewa/" +
+                    "V2ray-Configs/main/config.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/barry-far/V2ray-Config" +
+                    "/main/Splitted-By-Protocol/vless.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/barry-far/V2ray-Config" +
+                    "/main/Splitted-By-Protocol/trojan.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/barry-far/V2ray-Config" +
+                    "/main/Splitted-By-Protocol/vmess.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/barry-far/V2ray-Config" +
+                    "/main/Splitted-By-Protocol/ss.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/Epodonios/v2ray-configs" +
+                    "/main/Splitted-By-Protocol/vless.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/Epodonios/v2ray-configs" +
+                    "/main/Splitted-By-Protocol/trojan.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/Epodonios/v2ray-configs" +
+                    "/main/Splitted-By-Protocol/vmess.txt"
+            ),
+            Source(
+                "https://raw.githubusercontent.com/Epodonios/v2ray-configs" +
+                    "/main/Splitted-By-Protocol/ss.txt"
+            )
+        )
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -70,24 +144,22 @@ object ProxyFetcher {
         val prefix = if (location == ProxyLocation.SINGAPORE) "SG" else "JP"
         val found = mutableListOf<ProxyNode>()
         val seen = mutableSetOf<String>()
-        for (source in SOURCES) {
+        for (source in sourcesFor(location)) {
             if (found.size >= MAX_NODES) break
-            var text = runCatching { fetchText(source) }.getOrNull()
+            var text = runCatching { fetchText(source.url) }.getOrNull()
                 ?: continue
-            // Some public lists ship as one base64 subscription blob.
+            // Some public lists ship as one base64 subscription blob
+            // (Au1rxx by-country, Alirewa sub1).
             if (!text.contains("://")) {
-                text = decodeBase64(text.trim()) ?: continue
+                text = decodeBase64(text) ?: continue
             }
             for (line in text.lineSequence()) {
                 if (found.size >= MAX_NODES) break
                 val uri = line.trim()
-                if (uri.isEmpty()) continue
-                val namePart = uri.substringAfter('#', "")
-                val decodedName = runCatching {
-                    URLDecoder.decode(namePart, "UTF-8")
-                }.getOrDefault(namePart)
-                val haystack = decodedName.lowercase()
-                val matches = keys.any { key ->
+                // Morpheus bundles carry '# ...' header comments.
+                if (uri.isEmpty() || uri.startsWith("#")) continue
+                val haystack = displayName(uri).lowercase()
+                val matches = source.countryDirect || keys.any { key ->
                     if (key.length == 2) {
                         // Word-boundary-ish check so "sg" inside another
                         // word does not match.
@@ -108,6 +180,29 @@ object ProxyFetcher {
         // Duplicate proxy names make Mihomo reject the whole config;
         // public lists repeat fragment names constantly.
         return uniqueNames(found).sortedByDescending { it.tls }
+    }
+
+    /**
+     * Node display name for country matching: the URI fragment, or
+     * for VMess the `ps` field inside its base64 JSON (VMess links
+     * usually have no fragment, so fragment-only matching missed
+     * every labelled VMess node).
+     */
+    private fun displayName(uri: String): String {
+        val fragment = uri.substringAfter('#', "")
+        if (fragment.isNotBlank()) {
+            return runCatching { URLDecoder.decode(fragment, "UTF-8") }
+                .getOrDefault(fragment)
+        }
+        if (uri.startsWith("vmess://")) {
+            val decoded = decodeBase64(
+                uri.removePrefix("vmess://").substringBefore('#')
+            ) ?: return ""
+            return runCatching {
+                JSONObject(decoded).optString("ps")
+            }.getOrDefault("")
+        }
+        return ""
     }
 
     /** Parses user-imported text: one URI per line. */
@@ -297,7 +392,9 @@ object ProxyFetcher {
                 query["host"]?.takeIf { isValidHost(it) }
                     ?.let { fields += "  host: [${q(it)}]" }
             }
-            "tcp", "none", "" -> Unit
+            // "raw" is Xray's name for plain TCP (common in the
+            // Au1rxx/Morpheus lists); dropping it lost good nodes.
+            "tcp", "raw", "none", "" -> Unit
             // kcp/quic/xhttp/splithttp etc.: converting them as plain
             // TCP produces a broken node; drop it instead.
             else -> return null
@@ -394,7 +491,10 @@ object ProxyFetcher {
     )
 
     private fun decodeBase64(value: String): String? = runCatching {
-        val normalized = value.replace('-', '+').replace('_', '/')
+        // Subscription blobs may be line-wrapped; strip whitespace
+        // before padding math or the length is wrong.
+        val normalized = value.filter { !it.isWhitespace() }
+            .replace('-', '+').replace('_', '/')
         val padded = normalized +
             "=".repeat((4 - normalized.length % 4) % 4)
         String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
@@ -554,7 +654,7 @@ object ProxyFetcher {
                 fields += "h2-opts:"
                 fields += "  path: ${q(json.optString("path", "/"))}"
             }
-            "tcp", "" -> Unit
+            "tcp", "raw", "" -> Unit
             else -> return null
         }
         return ProxyNode(

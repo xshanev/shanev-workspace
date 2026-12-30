@@ -64,7 +64,17 @@ data class AppSettings(
     /** Start-page shortcuts, encoded by BrowserDataCodec. */
     val browserShortcuts: String = "",
     /** Recent Browser history for suggestions, encoded by BrowserDataCodec. */
-    val browserHistory: String = ""
+    val browserHistory: String = "",
+    /** Global user-agent preset (UserAgentPreset name). */
+    val userAgentPreset: String = "CHROME_ANDROID",
+    /** Custom global user-agent text. */
+    val userAgentCustom: String = "",
+    /** Per-website user-agent overrides, encoded by UserAgents. */
+    val siteUserAgents: String = "",
+    /** Automatically clear cache when it grows past the limit. */
+    val autoCacheTrim: Boolean = false,
+    /** Cache size limit in MB for auto trim. */
+    val cacheLimitMb: Int = 200
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
@@ -105,6 +115,11 @@ class SettingsStore(private val context: Context) {
         val browserHomepage = stringPreferencesKey("browser_homepage")
         val browserShortcuts = stringPreferencesKey("browser_shortcuts")
         val browserHistory = stringPreferencesKey("browser_history")
+        val userAgentPreset = stringPreferencesKey("user_agent_preset")
+        val userAgentCustom = stringPreferencesKey("user_agent_custom")
+        val siteUserAgents = stringPreferencesKey("site_user_agents")
+        val autoCacheTrim = booleanPreferencesKey("auto_cache_trim")
+        val cacheLimitMb = intPreferencesKey("cache_limit_mb")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -143,7 +158,12 @@ class SettingsStore(private val context: Context) {
             searchEngine = prefs[Keys.searchEngine] ?: "GOOGLE",
             browserHomepage = prefs[Keys.browserHomepage] ?: "",
             browserShortcuts = prefs[Keys.browserShortcuts] ?: "",
-            browserHistory = prefs[Keys.browserHistory] ?: ""
+            browserHistory = prefs[Keys.browserHistory] ?: "",
+            userAgentPreset = prefs[Keys.userAgentPreset] ?: "CHROME_ANDROID",
+            userAgentCustom = prefs[Keys.userAgentCustom] ?: "",
+            siteUserAgents = prefs[Keys.siteUserAgents] ?: "",
+            autoCacheTrim = prefs[Keys.autoCacheTrim] ?: false,
+            cacheLimitMb = prefs[Keys.cacheLimitMb] ?: 200
         )
     }
 
@@ -186,7 +206,12 @@ class SettingsStore(private val context: Context) {
                 searchEngine = prefs[Keys.searchEngine] ?: "GOOGLE",
                 browserHomepage = prefs[Keys.browserHomepage] ?: "",
                 browserShortcuts = prefs[Keys.browserShortcuts] ?: "",
-                browserHistory = prefs[Keys.browserHistory] ?: ""
+                browserHistory = prefs[Keys.browserHistory] ?: "",
+                userAgentPreset = prefs[Keys.userAgentPreset] ?: "CHROME_ANDROID",
+                userAgentCustom = prefs[Keys.userAgentCustom] ?: "",
+                siteUserAgents = prefs[Keys.siteUserAgents] ?: "",
+            autoCacheTrim = prefs[Keys.autoCacheTrim] ?: false,
+            cacheLimitMb = prefs[Keys.cacheLimitMb] ?: 200
             )
             val next = transform(current)
             prefs[Keys.themeMode] = next.themeMode.name
@@ -224,6 +249,11 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.browserHomepage] = next.browserHomepage
             prefs[Keys.browserShortcuts] = next.browserShortcuts
             prefs[Keys.browserHistory] = next.browserHistory
+            prefs[Keys.userAgentPreset] = next.userAgentPreset
+            prefs[Keys.userAgentCustom] = next.userAgentCustom
+            prefs[Keys.siteUserAgents] = next.siteUserAgents
+            prefs[Keys.autoCacheTrim] = next.autoCacheTrim
+            prefs[Keys.cacheLimitMb] = next.cacheLimitMb
         }
     }
 }
