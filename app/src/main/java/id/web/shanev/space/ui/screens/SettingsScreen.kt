@@ -101,21 +101,30 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                 .CreateDocument("application/json")
         ) { uri ->
             if (uri != null) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(
-                            viewModel.exportBackup()
-                                .toByteArray(Charsets.UTF_8)
-                        )
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val result = runCatching {
+                        val stream = context.contentResolver
+                            .openOutputStream(uri)
+                            ?: error("Could not open destination")
+                        stream.use { out ->
+                            out.write(
+                                viewModel.exportBackup()
+                                    .toByteArray(Charsets.UTF_8)
+                            )
+                            out.flush()
+                        }
                     }
-                }.onSuccess {
-                    android.widget.Toast.makeText(
-                        context, "Backup exported", android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }.onFailure {
-                    android.widget.Toast.makeText(
-                        context, "Export failed", android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                    kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.Dispatchers.Main
+                    ) {
+                        android.widget.Toast.makeText(
+                            context,
+                            if (result.isSuccess) "Backup exported"
+                            else "Export failed: " +
+                                (result.exceptionOrNull()?.message ?: "unknown"),
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         }
@@ -459,6 +468,37 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                             importLauncher.launch(
                                 arrayOf("application/json", "text/plain")
                             )
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_bug,
+                        title = "Last crash log",
+                        value = null,
+                        onClick = {
+                            val log = runCatching {
+                                java.io.File(context.filesDir, "last-crash.txt")
+                                    .takeIf { it.exists() }?.readText()
+                            }.getOrNull()
+                            if (log.isNullOrBlank()) {
+                                android.widget.Toast.makeText(
+                                    context, "No crash recorded",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                val clipboard = context.getSystemService(
+                                    android.content.Context.CLIPBOARD_SERVICE
+                                ) as android.content.ClipboardManager
+                                clipboard.setPrimaryClip(
+                                    android.content.ClipData.newPlainText(
+                                        "Shanev crash log", log
+                                    )
+                                )
+                                android.widget.Toast.makeText(
+                                    context, "Crash log copied",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     )
                     CardDivider()

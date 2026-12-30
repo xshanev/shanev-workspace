@@ -623,49 +623,42 @@ fun WebsiteViewerScreen(
                 filePathCallback: ValueCallback<Array<Uri>>,
                 fileChooserParams: FileChooserParams
             ): Boolean {
+                // Complete any previous pending callback exactly once.
                 fileCallback?.onReceiveValue(null)
                 fileCallback = filePathCallback
-                val types = fileChooserParams.acceptTypes
-                    .flatMap { it.split(",") }
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .map { type ->
-                        when {
-                            type.contains("/") -> type
-                            type.startsWith(".") -> android.webkit.MimeTypeMap
-                                .getSingleton()
-                                .getMimeTypeFromExtension(type.removePrefix("."))
-                                ?: "*/*"
-                            else -> "*/*"
-                        }
-                    }
-                    .map { it.lowercase() }
-                    .filter {
-                        it.matches(
-                            Regex("[a-z0-9.+-]+/[a-z0-9.+-]+|\\*/\\*|[a-z]+/\\*")
+                return runCatching {
+                    // Official intent from the params: respects the site's
+                    // accept/MIME types and single/multiple mode.
+                    val intent = fileChooserParams.createIntent().apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        putExtra(
+                            Intent.EXTRA_ALLOW_MULTIPLE,
+                            fileChooserParams.mode ==
+                                FileChooserParams.MODE_OPEN_MULTIPLE
                         )
                     }
-                    .distinct()
-                    .ifEmpty { listOf("*/*") }
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = if (types.size == 1) types.first() else "*/*"
-                    if (types.size > 1) {
-                        putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
-                    }
-                    putExtra(
-                        Intent.EXTRA_ALLOW_MULTIPLE,
-                        fileChooserParams.mode ==
-                            FileChooserParams.MODE_OPEN_MULTIPLE
-                    )
-                }
-                return runCatching {
                     fileLauncher.launch(intent)
                     true
                 }.getOrElse {
-                    fileCallback?.onReceiveValue(null)
-                    fileCallback = null
-                    false
+                    runCatching {
+                        val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            putExtra(
+                                Intent.EXTRA_ALLOW_MULTIPLE,
+                                fileChooserParams.mode ==
+                                    FileChooserParams.MODE_OPEN_MULTIPLE
+                            )
+                        }
+                        fileLauncher.launch(fallback)
+                        true
+                    }.getOrElse {
+                        fileCallback?.onReceiveValue(null)
+                        fileCallback = null
+                        false
+                    }
                 }
             }
 
@@ -823,6 +816,17 @@ fun WebsiteViewerScreen(
     }
 
     val inPip by id.web.shanev.space.browser.PipState.inPip
+    LaunchedEffect(inPip) {
+        // Let the page re-layout for the PiP window without reloading:
+        // slightly smaller text zoom plus a resize event for responsive
+        // sites. Session, URL and scroll position are untouched.
+        webView?.let { view ->
+            view.settings.textZoom = if (inPip) 80 else 100
+            view.evaluateJavascript(
+                "window.dispatchEvent(new Event('resize'))", null
+            )
+        }
+    }
     LaunchedEffect(settings.pipEnabled) {
         id.web.shanev.space.browser.PipState.autoPipEnabled =
             settings.pipEnabled
@@ -853,11 +857,14 @@ fun WebsiteViewerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
-            .statusBarsPadding()
+            .then(
+                if (inPip) Modifier
+                else Modifier.statusBarsPadding()
+            )
             // Edge-to-edge windows do not resize for the keyboard, so pad
             // by the IME inset: the page shrinks and the focused input
             // scrolls into view above the keyboard.
-            .imePadding()
+            .then(if (inPip) Modifier else Modifier.imePadding())
     ) {
         // -- Header ---------------------------------------------------------
         if ((!fullscreen || showChrome) && !inPip) Row(
