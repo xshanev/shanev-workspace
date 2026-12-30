@@ -950,6 +950,9 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                 Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})
                 WebView: ${webViewVersion(context)}
                 Session isolation: ${if (ProfileManager.isSupported) "active" else "unavailable on this WebView"}
+
+                Created by xshanev
+                github.com/xshanev/shanev-workspace
             """.trimIndent(),
             onDismiss = { showAbout = false }
         )
