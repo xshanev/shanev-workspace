@@ -98,6 +98,8 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import id.web.shanev.space.R
 import id.web.shanev.space.browser.ConsoleEntry
+import id.web.shanev.space.browser.proxy.ProxyCoreController
+import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.ErudaInjector
@@ -167,7 +169,8 @@ fun WebsiteViewerScreen(
     onAddAccount: () -> Unit,
     onAccountSaved: () -> Unit,
     onDiscardNewAccount: () -> Unit,
-    onOpenInBrowser: (String) -> Unit = {}
+    onOpenInBrowser: (String) -> Unit = {},
+    onOpenVpnStatus: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val palette = LocalShanevPalette.current
@@ -1479,6 +1482,50 @@ fun WebsiteViewerScreen(
                     viewModel.updateSettings {
                         it.copy(linkPreviewEnabled = !it.linkPreviewEnabled)
                     }
+                }
+                val proxyState by ProxyCoreController.state.collectAsState()
+                MenuRow(
+                    R.drawable.ic_shield,
+                    "Proxy (all spaces)",
+                    trailing = when (proxyState) {
+                        ProxyCoreController.State.ON -> "On"
+                        ProxyCoreController.State.STARTING -> "Starting…"
+                        else -> "Off"
+                    }
+                ) {
+                    val next = proxyState != ProxyCoreController.State.ON &&
+                        proxyState != ProxyCoreController.State.STARTING
+                    viewModel.updateSettings { it.copy(proxyEnabled = next) }
+                    if (next) {
+                        ProxyCoreController.enable(
+                            context,
+                            runCatching {
+                                ProxyLocation.valueOf(settings.proxyLocation)
+                            }.getOrDefault(ProxyLocation.SINGAPORE),
+                            settings.proxyCustomConfig
+                        ) { ok ->
+                            if (ok) {
+                                webView?.reload()
+                            } else {
+                                viewModel.updateSettings {
+                                    it.copy(proxyEnabled = false)
+                                }
+                                Toast.makeText(
+                                    context,
+                                    ProxyCoreController.error.value
+                                        ?: "Could not start proxy",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    } else {
+                        ProxyCoreController.disable { webView?.reload() }
+                    }
+                    showMore = false
+                }
+                MenuRow(R.drawable.ic_activity, "VPN status") {
+                    showMore = false
+                    onOpenVpnStatus()
                 }
                 MenuRow(
                     R.drawable.ic_trash_2, "Clear account data",

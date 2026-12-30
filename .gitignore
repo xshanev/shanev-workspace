@@ -19,3 +19,6 @@ preview-screenshots/
 app/src/main/res/mipmap-*/ic_launcher*.png
 app/src/main/res/drawable-nodpi/ic_launcher_foreground.png
 app/src/main/assets/logo.png
+
+# Mihomo core fetched by scripts/fetch-mihomo.py (not committed)
+app/src/main/jniLibs/

@@ -33,17 +33,26 @@ object NotificationPoster {
 
     private const val GROUP_PREFIX = "shanev_account_"
 
-    fun channelId(websiteId: Long): String = "website_$websiteId"
+    // v2: earlier channels were IMPORTANCE_DEFAULT and may have been
+    // created (or user/OEM-adjusted) at low importance, so notifications
+    // never reached the status bar. A new id forces fresh creation at
+    // HIGH importance; the old channel is deleted on first use.
+    fun channelId(websiteId: Long): String = "website_${websiteId}_v2"
+
+    private fun legacyChannelId(websiteId: Long): String = "website_$websiteId"
 
     fun ensureChannel(context: Context, websiteId: Long, websiteName: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.deleteNotificationChannel(legacyChannelId(websiteId)) }
         val channel = NotificationChannel(
             channelId(websiteId),
             websiteName,
-            NotificationManager.IMPORTANCE_DEFAULT
+            NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "Notifications from $websiteName accounts in Shanev Space"
             enableVibration(true)
+            enableLights(true)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         }
         manager.createNotificationChannel(channel)
     }
@@ -51,13 +60,27 @@ object NotificationPoster {
     fun deleteChannel(context: Context, websiteId: Long) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.deleteNotificationChannel(channelId(websiteId))
+        manager.deleteNotificationChannel(legacyChannelId(websiteId))
     }
 
-    fun canPost(context: Context): Boolean {
+    enum class PostResult { POSTED, PERMISSION_MISSING, DISABLED, FAILED }
+
+    fun hasPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 33) return true
         return ContextCompat.checkSelfPermission(
             context, Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Permission granted AND notifications not switched off for the app. */
+    fun canPost(context: Context): Boolean =
+        hasPermission(context) &&
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    fun channelImportance(context: Context, websiteId: Long): Int? {
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return null
+        return manager.getNotificationChannel(channelId(websiteId))?.importance
     }
 
     fun post(
@@ -66,8 +89,12 @@ object NotificationPoster {
         websiteName: String,
         accountName: String,
         settings: AppSettings
-    ) {
-        if (!settings.notificationsEnabled || !canPost(context)) return
+    ): PostResult {
+        if (!settings.notificationsEnabled) return PostResult.DISABLED
+        if (!hasPermission(context)) return PostResult.PERMISSION_MISSING
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return PostResult.DISABLED
+        }
         ensureChannel(context, notification.websiteId, websiteName)
 
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -86,7 +113,7 @@ object NotificationPoster {
         )
 
         val builder = NotificationCompat.Builder(context, channelId(notification.websiteId))
-            .setSmallIcon(R.drawable.ic_bell_ring)
+            .setSmallIcon(R.drawable.ic_stat_shanev)
             .setContentTitle("$websiteName · $accountName")
             .setContentText(notification.title)
             .setStyle(
@@ -100,7 +127,8 @@ object NotificationPoster {
             .setSubText(notification.title.takeIf { it.isNotBlank() })
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setWhen(notification.receivedAt)
             .setShowWhen(true)
@@ -118,11 +146,14 @@ object NotificationPoster {
         }
 
         val manager = NotificationManagerCompat.from(context)
-        runCatching { manager.notify(notification.id.toInt(), builder.build()) }
+        val notifyId = notification.id.toInt().takeIf { it != 0 } ?: 1
+        val posted = runCatching {
+            manager.notify(notifyId, builder.build())
+        }.isSuccess
 
         if (settings.notificationGrouping) {
             val summary = NotificationCompat.Builder(context, channelId(notification.websiteId))
-                .setSmallIcon(R.drawable.ic_bell_ring)
+                .setSmallIcon(R.drawable.ic_stat_shanev)
                 .setContentTitle("$websiteName · $accountName")
                 .setContentText("New activity")
                 .setGroup(GROUP_PREFIX + notification.accountId)
@@ -137,5 +168,58 @@ object NotificationPoster {
                 )
             }
         }
+        return if (posted) PostResult.POSTED else PostResult.FAILED
+    }
+
+    private const val UPDATE_CHANNEL_ID = "app_updates"
+    private const val UPDATE_NOTIFICATION_ID = 777_001
+
+    /**
+     * System notification for an available app update. Caller dedupes
+     * per version; this only respects the notification permission.
+     */
+    fun postUpdateAvailable(context: Context, versionName: String): PostResult {
+        if (!hasPermission(context)) return PostResult.PERMISSION_MISSING
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return PostResult.DISABLED
+        }
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return PostResult.FAILED
+        manager.createNotificationChannel(
+            NotificationChannel(
+                UPDATE_CHANNEL_ID,
+                "App updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "New Shanev Space versions"
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+        )
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_shanev)
+            .setContentTitle("Shanev Space $versionName available")
+            .setContentText("Tap to open Shanev Space and update.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        return runCatching {
+            NotificationManagerCompat.from(context)
+                .notify(UPDATE_NOTIFICATION_ID, notification)
+            PostResult.POSTED
+        }.getOrDefault(PostResult.FAILED)
     }
 }

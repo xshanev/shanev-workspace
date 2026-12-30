@@ -71,11 +71,13 @@ import id.web.shanev.space.ui.screens.HomeScreen
 import id.web.shanev.space.ui.screens.LockScreen
 import id.web.shanev.space.ui.screens.NotificationsScreen
 import id.web.shanev.space.ui.screens.SettingsScreen
+import id.web.shanev.space.ui.screens.VpnStatusScreen
 import id.web.shanev.space.ui.screens.WebsiteDetailScreen
 import id.web.shanev.space.ui.screens.WebsiteFormSheet
 import id.web.shanev.space.ui.screens.WebsitesScreen
 import id.web.shanev.space.ui.theme.LocalShanevPalette
 import id.web.shanev.space.ui.theme.ShanevTheme
+import id.web.shanev.space.notification.NotificationPoster
 import id.web.shanev.space.util.AppUpdate
 import id.web.shanev.space.util.UpdateChecker
 
@@ -191,6 +193,7 @@ private fun MainContent(
     val unreadCount by viewModel.unreadCount.collectAsState()
 
     var route by remember { mutableStateOf<Route>(Route.Main) }
+    var showVpnStatus by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf(MainTab.HOME) }
     // Let the splash finish before the spotlight tour appears; after
     // that it stays ready, so Replay tour from Settings is instant.
@@ -319,7 +322,10 @@ private fun MainContent(
                             openNotification(accountId, url)
                         }
                     )
-                    MainTab.SETTINGS -> SettingsScreen(viewModel = viewModel)
+                    MainTab.SETTINGS -> SettingsScreen(
+                        viewModel = viewModel,
+                        onOpenVpnStatus = { showVpnStatus = true }
+                    )
                 }
                 Box(
                     modifier = Modifier
@@ -441,11 +447,19 @@ private fun MainContent(
                             browserInitialUrl = url
                             tab = MainTab.BROWSER
                             route = Route.Main
-                        }
+                        },
+                        onOpenVpnStatus = { showVpnStatus = true }
                     )
                 }
             }
         }
+    }
+
+    if (showVpnStatus) {
+        VpnStatusScreen(
+            viewModel = viewModel,
+            onBack = { showVpnStatus = false }
+        )
     }
 
     if (showAddWebsite) {
@@ -494,6 +508,19 @@ private fun UpdatePrompt(viewModel: SpaceViewModel) {
         }.getOrNull()
         if (found != null && found.versionName != settings.dismissedUpdateVersion) {
             update = found
+            // One real system notification per version, in addition to
+            // the in-app dialog. No permission -> silently skip; the
+            // dialog still shows.
+            if (found.versionName != settings.lastNotifiedUpdateVersion) {
+                val result = NotificationPoster.postUpdateAvailable(
+                    context, found.versionName
+                )
+                if (result == NotificationPoster.PostResult.POSTED) {
+                    viewModel.updateSettings {
+                        it.copy(lastNotifiedUpdateVersion = found.versionName)
+                    }
+                }
+            }
         }
     }
 

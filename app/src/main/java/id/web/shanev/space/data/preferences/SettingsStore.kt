@@ -46,7 +46,15 @@ data class AppSettings(
         who saw the old card tour, still get the spotlight once). */
     val spotlightTourDone: Boolean = false,
     /** Update version the user chose not to be reminded about. */
-    val dismissedUpdateVersion: String = ""
+    val dismissedUpdateVersion: String = "",
+    /** Last update version already announced via system notification. */
+    val lastNotifiedUpdateVersion: String = "",
+    /** In-app proxy (on-demand Mihomo) enabled. */
+    val proxyEnabled: Boolean = false,
+    /** Proxy location: SINGAPORE, JAPAN or CUSTOM (ProxyLocation). */
+    val proxyLocation: String = "SINGAPORE",
+    /** User-imported proxy links (vless/trojan/ss/vmess, one per line). */
+    val proxyCustomConfig: String = ""
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
@@ -78,6 +86,10 @@ class SettingsStore(private val context: Context) {
         val onboarding = booleanPreferencesKey("onboarding_done")
         val spotlightTour = booleanPreferencesKey("spotlight_tour_done")
         val dismissedUpdate = stringPreferencesKey("dismissed_update_version")
+        val lastNotifiedUpdate = stringPreferencesKey("last_notified_update_version")
+        val proxyEnabled = booleanPreferencesKey("proxy_enabled")
+        val proxyLocation = stringPreferencesKey("proxy_location")
+        val proxyCustom = stringPreferencesKey("proxy_custom_config")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -107,7 +119,11 @@ class SettingsStore(private val context: Context) {
             encryptedPinVerifier = prefs[Keys.pinVerifier],
             onboardingDone = prefs[Keys.onboarding] ?: false,
             spotlightTourDone = prefs[Keys.spotlightTour] ?: false,
-            dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: ""
+            dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: "",
+            lastNotifiedUpdateVersion = prefs[Keys.lastNotifiedUpdate] ?: "",
+            proxyEnabled = prefs[Keys.proxyEnabled] ?: false,
+            proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
+            proxyCustomConfig = prefs[Keys.proxyCustom] ?: ""
         )
     }
 
@@ -141,7 +157,11 @@ class SettingsStore(private val context: Context) {
                 encryptedPinVerifier = prefs[Keys.pinVerifier],
                 onboardingDone = prefs[Keys.onboarding] ?: false,
                 spotlightTourDone = prefs[Keys.spotlightTour] ?: false,
-                dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: ""
+                dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: "",
+                lastNotifiedUpdateVersion = prefs[Keys.lastNotifiedUpdate] ?: "",
+                proxyEnabled = prefs[Keys.proxyEnabled] ?: false,
+                proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
+                proxyCustomConfig = prefs[Keys.proxyCustom] ?: ""
             )
             val next = transform(current)
             prefs[Keys.themeMode] = next.themeMode.name
@@ -170,6 +190,10 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.onboarding] = next.onboardingDone
             prefs[Keys.spotlightTour] = next.spotlightTourDone
             prefs[Keys.dismissedUpdate] = next.dismissedUpdateVersion
+            prefs[Keys.lastNotifiedUpdate] = next.lastNotifiedUpdateVersion
+            prefs[Keys.proxyEnabled] = next.proxyEnabled
+            prefs[Keys.proxyLocation] = next.proxyLocation
+            prefs[Keys.proxyCustom] = next.proxyCustomConfig
         }
     }
 }

@@ -4,3 +4,9 @@
 -keepclassmembers class id.web.shanev.space.notification.WebNotificationBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# OkHttp (proxy core download, node fetch, exit IP checks)
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keepattributes Signature
+-keepattributes *Annotation*

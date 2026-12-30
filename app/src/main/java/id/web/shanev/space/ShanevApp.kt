@@ -3,6 +3,8 @@ package id.web.shanev.space
 import android.app.Application
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
+import id.web.shanev.space.browser.proxy.ProxyCoreController
+import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.data.preferences.SettingsStore
 import id.web.shanev.space.notification.BadgePollingWorker
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +49,19 @@ class ShanevApp : Application() {
                 this@ShanevApp,
                 settings.pollingIntervalMinutes
             )
+            // Start the proxy as early as possible when the user left
+            // it on. Pages opened in the first seconds, before Mihomo is
+            // ready and the proxy override is installed, can still load
+            // directly; enabling from Settings/viewer reloads the page.
+            if (settings.proxyEnabled) {
+                ProxyCoreController.enable(
+                    this@ShanevApp,
+                    runCatching {
+                        ProxyLocation.valueOf(settings.proxyLocation)
+                    }.getOrDefault(ProxyLocation.SINGAPORE),
+                    settings.proxyCustomConfig
+                )
+            }
         }
     }
 }

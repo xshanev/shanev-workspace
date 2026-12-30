@@ -52,6 +52,8 @@ import id.web.shanev.space.BuildConfig
 import kotlinx.coroutines.launch
 import id.web.shanev.space.R
 import id.web.shanev.space.browser.profile.ProfileManager
+import id.web.shanev.space.browser.proxy.ProxyCoreController
+import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.preferences.FontChoice
 import id.web.shanev.space.data.preferences.ThemeMode
@@ -75,7 +77,7 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: SpaceViewModel) {
+fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) {
     val context = LocalContext.current
     val palette = LocalShanevPalette.current
     val settings by viewModel.settings.collectAsState()
@@ -96,6 +98,12 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
         mutableStateOf<id.web.shanev.space.util.AppUpdate?>(null)
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val proxyState by ProxyCoreController.state.collectAsState()
+    val proxyExit by ProxyCoreController.exitInfo.collectAsState()
+    val proxyError by ProxyCoreController.error.collectAsState()
+    val proxyStatus by ProxyCoreController.statusText.collectAsState()
+    var showLocationPicker by remember { mutableStateOf(false) }
+    var showCustomImport by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
 
@@ -139,6 +147,111 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                         onClick = { showFontPicker = true }
                     )
                 }
+            }
+
+            item { SectionHeader("VPN / Proxy") }
+            item {
+                GroupCard {
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_shield,
+                        title = "Proxy",
+                        subtitle = when (proxyState) {
+                            ProxyCoreController.State.ON ->
+                                proxyExit?.let { "On · $it" }
+                                    ?: "On · verifying exit IP…"
+                            ProxyCoreController.State.STARTING ->
+                                proxyStatus ?: "Starting…"
+                            ProxyCoreController.State.ERROR ->
+                                proxyError ?: "Could not start"
+                            ProxyCoreController.State.OFF ->
+                                "Route web traffic through a free " +
+                                    "Singapore/Japan server. Core " +
+                                    "downloads once (~24 MB). No system " +
+                                    "VPN needed."
+                        },
+                        checked = settings.proxyEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(proxyEnabled = enabled)
+                            }
+                            if (enabled) {
+                                if (!ProxyCoreController.isSupported()) {
+                                    Toast.makeText(
+                                        context,
+                                        "This WebView version does not " +
+                                            "support proxy override",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                                ProxyCoreController.enable(
+                                    context,
+                                    runCatching {
+                                        ProxyLocation.valueOf(
+                                            settings.proxyLocation
+                                        )
+                                    }.getOrDefault(
+                                        ProxyLocation.SINGAPORE
+                                    ),
+                                    settings.proxyCustomConfig
+                                ) { ok ->
+                                    if (!ok) {
+                                        viewModel.updateSettings {
+                                            it.copy(proxyEnabled = false)
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            ProxyCoreController.error.value
+                                                ?: "Could not start proxy",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            } else {
+                                ProxyCoreController.disable()
+                            }
+                        }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_globe,
+                        title = "Server location",
+                        value = runCatching {
+                            ProxyLocation.valueOf(settings.proxyLocation)
+                        }.getOrDefault(ProxyLocation.SINGAPORE).label,
+                        onClick = { showLocationPicker = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_upload,
+                        title = "Import own proxy",
+                        value = if (settings.proxyCustomConfig.isBlank()) {
+                            "None"
+                        } else "Saved",
+                        onClick = { showCustomImport = true }
+                    )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_activity,
+                        title = "VPN status",
+                        value = when (proxyState) {
+                            ProxyCoreController.State.ON -> "Connected"
+                            ProxyCoreController.State.STARTING -> "Connecting"
+                            else -> "Off"
+                        },
+                        onClick = onOpenVpnStatus
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Free public servers are untrusted third parties. " +
+                        "HTTPS content stays encrypted, but the server " +
+                        "operator can see which sites you connect to. " +
+                        "Do not sign in to sensitive accounts through " +
+                        "them.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
 
             item { SectionHeader("Browser") }
@@ -325,31 +438,60 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
                         title = "Send test notification",
                         value = null,
                         onClick = {
-                            if (!NotificationPoster.canPost(context)) {
-                                Toast.makeText(
-                                    context,
-                                    "Allow notifications for Shanev Space first.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            } else {
-                                NotificationPoster.post(
-                                    context = context,
-                                    notification = id.web.shanev.space.data.database
-                                        .NotificationEntity(
-                                            id = 999_001,
-                                            websiteId = 0,
-                                            accountId = 0,
-                                            title = "Test notification",
-                                            body = "Notifications are working.",
-                                            source = "system"
-                                        ),
-                                    websiteName = "Shanev Space",
-                                    accountName = "Test",
-                                    settings = settings
-                                )
-                                Toast.makeText(
-                                    context, "Test notification sent", Toast.LENGTH_SHORT
-                                ).show()
+                            val result = NotificationPoster.post(
+                                context = context,
+                                notification = id.web.shanev.space.data.database
+                                    .NotificationEntity(
+                                        id = 999_001,
+                                        websiteId = 0,
+                                        accountId = 0,
+                                        title = "Test notification",
+                                        body = "Notifications are working.",
+                                        source = "system"
+                                    ),
+                                websiteName = "Shanev Space",
+                                accountName = "Test",
+                                settings = settings.copy(notificationsEnabled = true)
+                            )
+                            val activity = context as?
+                                id.web.shanev.space.MainActivity
+                            when (result) {
+                                NotificationPoster.PostResult.POSTED ->
+                                    Toast.makeText(
+                                        context,
+                                        "Test notification sent — check the status bar",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                NotificationPoster.PostResult.PERMISSION_MISSING -> {
+                                    Toast.makeText(
+                                        context,
+                                        "Allow notifications for Shanev Space first.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    if (activity != null) {
+                                        if (activity
+                                                .notificationPermissionPermanentlyDenied()
+                                        ) {
+                                            activity.openNotificationSettings()
+                                        } else {
+                                            activity.requestNotificationPermission { }
+                                        }
+                                    }
+                                }
+                                NotificationPoster.PostResult.DISABLED -> {
+                                    Toast.makeText(
+                                        context,
+                                        "Notifications are turned off for Shanev Space in Android settings.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    activity?.openNotificationSettings()
+                                }
+                                NotificationPoster.PostResult.FAILED ->
+                                    Toast.makeText(
+                                        context,
+                                        "Could not post the test notification.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
                             }
                         }
                     )
@@ -671,6 +813,103 @@ fun SettingsScreen(viewModel: SpaceViewModel) {
         )
     }
 
+    if (showLocationPicker) {
+        val current = runCatching {
+            ProxyLocation.valueOf(settings.proxyLocation)
+        }.getOrDefault(ProxyLocation.SINGAPORE)
+        OptionSheet(
+            title = "Server location",
+            options = ProxyLocation.entries.map {
+                it.label to (it == current)
+            },
+            onDismiss = { showLocationPicker = false },
+            onSelect = { index ->
+                showLocationPicker = false
+                val location = ProxyLocation.entries[index]
+                viewModel.updateSettings {
+                    it.copy(proxyLocation = location.name)
+                }
+                if (location == ProxyLocation.CUSTOM &&
+                    settings.proxyCustomConfig.isBlank()
+                ) {
+                    showCustomImport = true
+                } else if (settings.proxyEnabled) {
+                    // Restart through the new location.
+                    ProxyCoreController.disable {
+                        ProxyCoreController.enable(
+                            context, location, settings.proxyCustomConfig
+                        ) { ok ->
+                            if (!ok) {
+                                viewModel.updateSettings {
+                                    it.copy(proxyEnabled = false)
+                                }
+                                Toast.makeText(
+                                    context,
+                                    ProxyCoreController.error.value
+                                        ?: "Could not start proxy",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+    if (showCustomImport) {
+        var draft by remember(settings.proxyCustomConfig) {
+            mutableStateOf(settings.proxyCustomConfig)
+        }
+        AlertDialog(
+            onDismissRequest = { showCustomImport = false },
+            containerColor = palette.surfaceRaised,
+            title = {
+                Text(
+                    "Import own proxy",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        "Paste vless://, trojan://, ss:// or vmess:// " +
+                            "links, one per line.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp),
+                        placeholder = { Text("vless://…") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCustomImport = false
+                    viewModel.updateSettings {
+                        it.copy(
+                            proxyCustomConfig = draft,
+                            proxyLocation = ProxyLocation.CUSTOM.name
+                        )
+                    }
+                    Toast.makeText(
+                        context, "Proxy import saved", Toast.LENGTH_SHORT
+                    ).show()
+                }) { Text("Save", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomImport = false }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            }
+        )
+    }
     if (showThemePicker) {
         OptionSheet(
             title = "Theme",

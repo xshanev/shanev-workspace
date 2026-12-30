@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="site/logo.png" width="140" alt="Logo Shanev Space">
+</p>
+
 # Shanev Space
 
 [English](README.md) · [Bahasa Indonesia](README.id.md)
@@ -11,10 +15,17 @@ cepat — tiap akun punya sesi loginnya sendiri, jadi akun tidak akan
 tercampur. Semuanya tersimpan di HP kamu: tidak ada server, tidak ada
 akun Shanev, tidak ada analytics.
 
-[![Download APK](https://img.shields.io/badge/Download-APK%20(v1.0.12)-8b5cf6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/xshanev/shanev-workspace/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-APK%20(v1.0.15)-8b5cf6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/xshanev/shanev-workspace/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+[![Website](https://img.shields.io/badge/Website-shanevspace.pages.dev-8b5cf6?style=for-the-badge)](https://shanevspace.pages.dev)
 
-> Android 8.0+ · APK ~3,5 MB · Lisensi MIT · Dibuat oleh [xshanev](https://github.com/xshanev)
+> Android 8.0+ · APK ~4 MB · Lisensi MIT · Dibuat oleh [xshanev](https://github.com/xshanev)
+
+> **Hanya dari sumber resmi.** Shanev Space hanya didistribusikan lewat
+> [shanevspace.pages.dev](https://shanevspace.pages.dev) dan
+> [GitHub Releases](https://github.com/xshanev/shanev-workspace/releases)
+> resmi. Aplikasi ini tidak ada di Google Play Store maupun situs APK
+> pihak ketiga mana pun.
 
 ## Screenshot
 
@@ -35,20 +46,39 @@ akun Shanev, tidak ada analytics.
 - **Isolasi sesi sungguhan** — tiap akun jalan di profil AndroidX WebKit
   sendiri dengan cookie, local storage, IndexedDB, dan cache terpisah.
   Pindah akun tidak menghapus cookie dan tidak mencampur login.
+- **Tutorial spotlight** — saat pertama kali dibuka, tour spotlight
+  menyorot tombol dan tab aslinya langkah demi langkah. Bisa di-skip
+  kapan saja, dan diputar ulang nanti dari Settings.
 - **Notifikasi terpusat** — satu pusat notifikasi dikelompokkan per
-  website dan akun, ada filter, badge belum dibaca, dan channel notifikasi
-  Android per website. Ketuk notifikasi untuk membuka akun yang tepat.
+  website dan akun, ada filter, badge belum dibaca, channel notifikasi
+  Android per website, dan notifikasi status bar sungguhan. Ketuk
+  notifikasi untuk membuka akun yang tepat. Banner di Home mengingatkan
+  untuk mengizinkan notifikasi, dan menyalakan notifikasi membuka prompt
+  izin Android (atau pengaturan sistem kalau ditolak permanen).
+- **Notifikasi update** — saat versi baru tersedia kamu dapat dialog di
+  dalam aplikasi sekaligus notifikasi Android: **Update**, **Later**, atau
+  **Don't show this version again**.
 - **Panel pratinjau link** — link ke situs lain terbuka sebagai panel
   pratinjau dengan tombol halaman penuh, jadi kamu tidak kehilangan posisi.
+- **Edit URL** — ubah alamat halaman saat ini langsung dari menu titik
+  tiga di viewer, sudah terisi URL yang sedang dibuka.
 - **Fullscreen + pill tepi** — sembunyikan UI aplikasi dan pakai website
   seperti aplikasi native; pill hitam lembut yang menempel di tepi layar
   memunculkan kontrol lagi. Status bar tetap ada, seperti aplikasi asli.
 - **Picture-in-picture** — kecilkan space yang terbuka jadi jendela
   melayang saat kamu keluar aplikasi (opsional, dari pengaturan).
+- **Website live tetap live** — halaman streaming dan yang update secara
+  live dibangunkan (event visibility/focus/online) saat kamu kembali ke
+  workspace, jadi respons terus mengalir, tidak tertahan sampai refresh.
 - **Developer tools** — overlay Eruda bawaan yang tidak hilang saat ganti
   halaman, plus panel DevTools native: log console dan network yang
   tersimpan, copy as cURL / copy as fetch, copy all as cURL, dan ekspor
   HAR.
+- **Download dan upload** — DownloadManager sistem dengan cookie akun itu
+  sendiri; download `blob:`/`data:` yang dibuat di dalam halaman
+  (misalnya tombol "simpan gambar" di sebuah situs) tersimpan ke folder
+  Downloads seperti browser biasa; upload lewat file picker termasuk
+  banyak file sekaligus.
 - **Ekspor/impor backup** — ekspor website, akun, dan cookie kamu ke file,
   lalu impor di HP lain. Anggap file itu seperti kredensial. (Local
   storage/IndexedDB tidak bisa diekspor dari WebView, jadi sebagian situs
@@ -58,10 +88,11 @@ akun Shanev, tidak ada analytics.
 - **Update dalam aplikasi** — cek dan pasang rilis baru dari dalam
   aplikasi, langsung dari GitHub Releases.
 - **UI premium tapi ringan** — hitam pekat, aksen amethyst, navigasi bawah
-  liquid glass, Inter / Plus Jakarta Sans, ikon Lucide. Tanpa ikon emoji,
-  tanpa efek berat.
-- **Download dan upload** — DownloadManager sistem dengan cookie akun itu
-  sendiri; upload lewat file picker termasuk banyak file sekaligus.
+  liquid glass, animasi splash dengan nama muncul huruf demi huruf, Inter
+  / Plus Jakarta Sans, ikon Lucide. Tanpa ikon emoji, tanpa efek berat.
+- **Kredit developer** — Settings → Open-source licenses menampilkan card
+  profile developer, teks lisensi MIT lengkap, dan link ke GitHub serta
+  saluran WhatsApp.
 
 ## Cara kerja isolasi sesi (dan batasnya)
 
@@ -91,11 +122,16 @@ WebView Android tidak punya Web Push. Shanev Space menyediakan dua sumber
 yang nyata dan tidak pernah mengklaim push real-time:
 
 1. **Notifikasi dalam halaman** — saat akun terbuka, panggilan
-   `new Notification(...)` dari halaman diteruskan ke pusat notifikasi,
-   ditandai website dan akun yang benar.
+   `new Notification(...)` dari halaman diteruskan ke pusat notifikasi
+   dan diposting sebagai notifikasi status bar Android, ditandai website
+   dan akun yang benar.
 2. **Badge polling (opsional)** — secara berkala (15–180 menit) mengambil
    situs dengan cookie akun itu dan memantau badge belum dibaca di judul
    halaman, misalnya `(3) GitHub`. Berkala, bukan real-time.
+
+Notifikasi status bar butuh izin notifikasi Android; aplikasi memintanya
+dengan benar dan tidak pernah crash kalau kamu menolak. Notifikasi update
+aplikasi memakai channel sendiri dan muncul sekali per versi.
 
 ## Privasi
 
@@ -113,10 +149,12 @@ yang nyata dan tidak pernah mengklaim push real-time:
 
 Ambil APK rilis terbaru dari
 [GitHub Releases](https://github.com/xshanev/shanev-workspace/releases/latest)
-(saat ini **v1.0.12**). Setelah terpasang, update berikutnya bisa dipasang
-dari dalam aplikasi (Settings → Check for updates). Android mungkin minta
-izin memasang dari browser/aplikasi file untuk instal pertama — itu normal
-untuk APK di luar Play Store.
+(saat ini **v1.0.15**), atau dari landing page di
+[shanevspace.pages.dev](https://shanevspace.pages.dev). Setelah terpasang,
+update berikutnya bisa dipasang dari dalam aplikasi (Settings → Check for
+updates, atau dialog/notifikasi update saat versi baru muncul). Android
+mungkin minta izin memasang dari browser/aplikasi file untuk instal
+pertama — itu normal untuk APK di luar Play Store.
 
 ## Build dari source
 
@@ -125,8 +163,9 @@ dipin di `gradle/libs.versions.toml` (AGP 8.13.2, Kotlin 2.3.10, Compose
 BOM 2025.12.01, Room 2.7.2, AndroidX WebKit 1.15.0). Package
 `id.web.shanev.space`, min SDK 26, target SDK 36.
 
-Aset biner (jar Gradle wrapper, font bawaan) tidak di-commit; ambil sekali
-setelah clone:
+Aset biner (jar Gradle wrapper, font bawaan, ikon launcher yang
+di-generate dari `site/logo.png`) tidak di-commit; ambil sekali setelah
+clone:
 
 ```bash
 pip install fonttools
@@ -151,13 +190,16 @@ APK rilis signed, dan menerbitkan APK ke GitHub Releases untuk tag versi.
 - Tidak ada Web Push saat aplikasi tertutup (batasan WebView).
 - Deteksi username otomatis bersifat best-effort; sebagian situs tidak
   menampilkan penanda identitas publik, jadi akun kamu beri nama manual.
-- Download `blob:`/`data:` yang dibuat di dalam halaman tidak bisa
-  disimpan.
 - Sebagian situs memblokir login WebView; pakai "Open in external browser"
   untuk situs itu (browser eksternal punya sesinya sendiri).
 - Isolasi sesi butuh WebView 113+ (lihat di atas).
 - Workspace di background mempertahankan sesinya, tapi JavaScript/timer
-  halaman mungkin dijeda Android saat tidak terlihat.
+  halaman mungkin dijeda Android saat tidak terlihat; kembali ke
+  workspace membangunkan halaman supaya konten live bisa reconnect.
+- File backup berisi cookie sesi — anggap seperti kredensial; local
+  storage/IndexedDB tidak bisa diekspor, jadi sebagian situs mungkin
+  minta login sekali setelah impor.
+- Ekstensi Chrome tidak bisa jalan di WebView Android.
 
 ## Lisensi
 
@@ -167,6 +209,8 @@ Sans (SIL OFL 1.1), Eruda (MIT).
 
 ## Kredit
 
-Dibuat oleh **xshanev** — [github.com/xshanev/shanev-workspace](https://github.com/xshanev/shanev-workspace)
+Dibuat oleh **xshanev** — [github.com/xshanev](https://github.com/xshanev)
 
+- Source code: https://github.com/xshanev/shanev-workspace
+- Website: https://shanevspace.pages.dev
 - Saluran WhatsApp: https://whatsapp.com/channel/0029VbB4Kw8EFeXfeExaXc3Q

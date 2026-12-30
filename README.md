@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="site/logo.png" width="140" alt="Shanev Space logo">
+</p>
+
 # Shanev Space
 
 [English](README.md) · [Bahasa Indonesia](README.id.md)
@@ -10,10 +14,16 @@ accounts as you need, and switch between them instantly — each account
 keeps its own separate login session, so accounts never mix. Everything
 stays on your phone: no server, no Shanev account, no analytics.
 
-[![Download APK](https://img.shields.io/badge/Download-APK%20(v1.0.12)-8b5cf6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/xshanev/shanev-workspace/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-APK%20(v1.0.15)-8b5cf6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/xshanev/shanev-workspace/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+[![Website](https://img.shields.io/badge/Website-shanevspace.pages.dev-8b5cf6?style=for-the-badge)](https://shanevspace.pages.dev)
 
-> Android 8.0+ · ~3.5 MB APK · MIT licensed · Created by [xshanev](https://github.com/xshanev)
+> Android 8.0+ · ~4 MB APK · MIT licensed · Created by [xshanev](https://github.com/xshanev)
+
+> **Official source only.** Shanev Space is distributed only through
+> [shanevspace.pages.dev](https://shanevspace.pages.dev) and the official
+> [GitHub Releases](https://github.com/xshanev/shanev-workspace/releases).
+> It is not on the Google Play Store or any third-party APK site.
 
 ## Screenshots
 
@@ -33,19 +43,37 @@ stays on your phone: no server, no Shanev account, no analytics.
 - **Genuine session isolation** — every account runs in its own AndroidX
   WebKit profile with separate cookies, local storage, IndexedDB and
   cache. Switching accounts never clears cookies and never mixes logins.
+- **Guided spotlight tour** — on first launch, a spotlight tour highlights
+  the real buttons and tabs step by step. Skip it anytime, and replay it
+  later from Settings.
 - **Centralized notifications** — one notification center grouped by
-  website and account, with filters, unread badge, and per-website Android
-  notification channels. Tap a notification to open the exact account.
+  website and account, with filters, unread badge, per-website Android
+  notification channels, and real status-bar notifications. Tap a
+  notification to open the exact account. A Home banner reminds you to
+  allow notification permission, and turning notifications on opens the
+  Android permission prompt (or system settings if permanently denied).
+- **Update notifications** — when a new version is available you get both
+  an in-app dialog and an Android notification: **Update**, **Later**, or
+  **Don't show this version again**.
 - **Link preview panel** — cross-site links open as a preview sheet with a
   full-page button, instead of losing your place.
+- **Edit URL** — change the current page address right from the viewer
+  More menu, prefilled with the current URL.
 - **Fullscreen + edge pill** — hide the app UI and use the website like a
   native app; a soft-black assistive pill stuck to the screen edge brings
   the controls back. The status bar stays, like a real app.
 - **Picture-in-picture** — shrink the open space to a floating window when
   you leave the app (optional, per settings).
+- **Live websites stay live** — streaming and live-updating pages are
+  woken up (visibility/focus/online events) when you return to a
+  workspace, so responses keep flowing instead of stalling until refresh.
 - **Developer tools** — built-in Eruda overlay that survives page changes,
   plus a native DevTools panel: preserved console and network logs,
   copy-as-cURL / copy-as-fetch, copy all as cURL, and HAR export.
+- **Downloads and uploads** — system DownloadManager with the account's
+  own cookies; `blob:`/`data:` downloads generated inside a page (for
+  example a site's "save image" button) are saved to the Downloads folder
+  like a normal browser; file picker uploads including multiple files.
 - **Backup export/import** — export your websites, accounts and cookies to
   a file and import them on another phone. Treat the file like a
   credential. (Local storage/IndexedDB cannot be exported from WebView, so
@@ -55,10 +83,12 @@ stays on your phone: no server, no Shanev account, no analytics.
 - **In-app updates** — check for and install new releases from inside the
   app, straight from GitHub Releases.
 - **Premium, lightweight UI** — deep black, amethyst accent, liquid-glass
-  bottom navigation, Inter / Plus Jakarta Sans, Lucide icons. No emoji
-  icons, no heavy effects.
-- **Downloads and uploads** — system DownloadManager with the account's
-  own cookies; file picker uploads including multiple files.
+  bottom navigation, splash animation with the name appearing letter by
+  letter, Inter / Plus Jakarta Sans, Lucide icons. No emoji icons, no
+  heavy effects.
+- **Developer credit** — Settings → Open-source licenses shows the
+  developer profile card, the full MIT license text, and links to GitHub
+  and the WhatsApp channel.
 
 ## How session isolation works (and its limits)
 
@@ -86,11 +116,16 @@ Android WebView has no Web Push. Shanev Space provides two real sources
 and never claims real-time push:
 
 1. **In-page notifications** — while an account is open, the page's
-   `new Notification(...)` calls are forwarded to the notification center,
-   tagged with the right website and account.
+   `new Notification(...)` calls are forwarded to the notification center
+   and posted as Android status-bar notifications, tagged with the right
+   website and account.
 2. **Badge polling (optional)** — periodically (15–180 min) fetches the
    site with that account's cookies and watches the unread badge in the
    page title, e.g. `(3) GitHub`. Periodic, not real-time.
+
+Status-bar notifications need the Android notification permission; the
+app asks for it properly and never crashes if you decline. App-update
+notifications use their own channel and appear once per version.
 
 ## Privacy
 
@@ -108,10 +143,12 @@ and never claims real-time push:
 
 Get the latest signed APK from
 [GitHub Releases](https://github.com/xshanev/shanev-workspace/releases/latest)
-(current: **v1.0.12**). After installing, future updates can be installed
-from inside the app (Settings → Check for updates). Android may ask you to
-allow installs from your browser/files app for the first install — that is
-normal for APKs outside the Play Store.
+(current: **v1.0.15**), or from the landing page at
+[shanevspace.pages.dev](https://shanevspace.pages.dev). After installing,
+future updates can be installed from inside the app (Settings → Check for
+updates, or the update dialog/notification when a new version appears).
+Android may ask you to allow installs from your browser/files app for the
+first install — that is normal for APKs outside the Play Store.
 
 ## Build from source
 
@@ -120,8 +157,9 @@ Versions are pinned in `gradle/libs.versions.toml` (AGP 8.13.2,
 Kotlin 2.3.10, Compose BOM 2025.12.01, Room 2.7.2, AndroidX WebKit
 1.15.0). Package `id.web.shanev.space`, min SDK 26, target SDK 36.
 
-Binary assets (Gradle wrapper jar, bundled fonts) are not committed;
-fetch them once after cloning:
+Binary assets (Gradle wrapper jar, bundled fonts, launcher icons
+generated from `site/logo.png`) are not committed; fetch them once after
+cloning:
 
 ```bash
 pip install fonttools
@@ -147,12 +185,16 @@ for version tags.
 - No Web Push while the app is closed (WebView limitation).
 - Username auto-detection is best-effort; some sites expose no public
   identity marker, so you name the account manually.
-- `blob:`/`data:` downloads generated inside a page cannot be saved.
 - Some sites block WebView sign-in; use "Open in external browser" for
   those (the external browser has its own session).
 - Session isolation needs WebView 113+ (see above).
 - Background workspaces keep their session, but page JavaScript/timers
-  may be paused by Android while not visible.
+  may be paused by Android while not visible; returning to the workspace
+  wakes the page so live content can reconnect.
+- Backup files contain session cookies — treat them like credentials;
+  local storage/IndexedDB cannot be exported, so some sites may ask you
+  to sign in once after import.
+- Chrome extensions cannot run in Android WebView.
 
 ## License
 
@@ -162,6 +204,8 @@ MIT — see [LICENSE](LICENSE). Built with Kotlin/Jetpack Compose/AndroidX
 
 ## Credit
 
-Created by **xshanev** — [github.com/xshanev/shanev-workspace](https://github.com/xshanev/shanev-workspace)
+Created by **xshanev** — [github.com/xshanev](https://github.com/xshanev)
 
+- Source code: https://github.com/xshanev/shanev-workspace
+- Website: https://shanevspace.pages.dev
 - WhatsApp channel: https://whatsapp.com/channel/0029VbB4Kw8EFeXfeExaXc3Q
