@@ -1,0 +1,377 @@
+package id.web.shanev.space.ui.components
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import id.web.shanev.space.R
+import id.web.shanev.space.browser.DownloadEntry
+import id.web.shanev.space.browser.DownloadStateLogic
+import id.web.shanev.space.browser.DownloadStatus
+import id.web.shanev.space.browser.DownloadStore
+import id.web.shanev.space.ui.theme.LocalShanevPalette
+import id.web.shanev.space.util.Format
+import kotlinx.coroutines.delay
+
+/**
+ * Non-blocking download banner, overlaid at app level so it is
+ * visible in the viewer, Browser tab and link preview alike.
+ * Appears the moment a download click is detected; DONE only after
+ * the file is saved. Finished cards auto-hide after 12 s (history
+ * keeps them), errors stay until dismissed or retried.
+ */
+@Composable
+fun DownloadIndicatorOverlay(modifier: Modifier = Modifier) {
+    val entries by DownloadStore.entries.collectAsState()
+    val now = System.currentTimeMillis()
+    val visible = entries.filter { entry ->
+        entry.status.active ||
+            entry.status == DownloadStatus.ERROR ||
+            (entry.finishedAt != null && now - entry.finishedAt < 12_000)
+    }.take(3)
+    if (visible.isEmpty()) return
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        visible.forEach { entry ->
+            DownloadCard(entry)
+        }
+    }
+}
+
+@Composable
+private fun DownloadCard(entry: DownloadEntry) {
+    val palette = LocalShanevPalette.current
+    val context = LocalContext.current
+    if (entry.status == DownloadStatus.DONE) {
+        LaunchedEffect(entry.id) {
+            delay(12_000)
+            DownloadStore.dismiss(entry.id)
+        }
+    }
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceRaised)
+            .border(1.dp, palette.border, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                painterResource(
+                    when (entry.status) {
+                        DownloadStatus.DONE -> R.drawable.ic_check
+                        DownloadStatus.ERROR,
+                        DownloadStatus.CANCELLED -> R.drawable.ic_x
+                        DownloadStatus.STALLED -> R.drawable.ic_timer
+                        else -> R.drawable.ic_download
+                    }
+                ),
+                contentDescription = null,
+                tint = when (entry.status) {
+                    DownloadStatus.DONE -> palette.success
+                    DownloadStatus.ERROR -> palette.danger
+                    DownloadStatus.STALLED -> palette.danger
+                    else -> palette.accent
+                },
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    detailLine(entry),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (entry.status == DownloadStatus.ERROR ||
+                        entry.status == DownloadStatus.STALLED
+                    ) palette.danger else palette.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!entry.status.active) {
+                Icon(
+                    painterResource(R.drawable.ic_x),
+                    contentDescription = "Dismiss",
+                    tint = palette.textSecondary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { DownloadStore.dismiss(entry.id) }
+                )
+            }
+        }
+        if (entry.status.active) {
+            Spacer(Modifier.height(10.dp))
+            val pct = entry.percent
+            if (pct != null) {
+                LinearProgressIndicator(
+                    progress = { pct / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = palette.accent,
+                    trackColor = palette.border
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = palette.accent,
+                    trackColor = palette.border
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when {
+                entry.status == DownloadStatus.DONE -> {
+                    ActionChip("Open file") {
+                        if (!DownloadStore.openFile(context, entry)) {
+                            Toast.makeText(
+                                context, "No app can open this file",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    ActionChip("Open folder") {
+                        if (!DownloadStore.openFolder(context)) {
+                            Toast.makeText(
+                                context,
+                                "Saved in ${entry.location}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+                entry.status.active -> {
+                    ActionChip("Cancel") { DownloadStore.cancel(entry.id) }
+                    if (entry.status == DownloadStatus.STALLED &&
+                        DownloadStore.canRetry(entry.id)
+                    ) {
+                        ActionChip("Retry") {
+                            DownloadStore.cancel(entry.id)
+                            DownloadStore.retry(entry.id)
+                        }
+                    }
+                }
+                entry.status == DownloadStatus.ERROR &&
+                    DownloadStore.canRetry(entry.id) -> {
+                    ActionChip("Retry") { DownloadStore.retry(entry.id) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionChip(label: String, onClick: () -> Unit) {
+    val palette = LocalShanevPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(palette.accent.copy(alpha = 0.16f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.accent,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+private fun detailLine(entry: DownloadEntry): String {
+    val size = buildString {
+        append(DownloadStateLogic.formatBytes(entry.downloadedBytes))
+        if (entry.totalBytes > 0) {
+            append(" / ")
+            append(DownloadStateLogic.formatBytes(entry.totalBytes))
+            entry.percent?.let { append(" · $it%") }
+        }
+        if (entry.speedBps > 0 && entry.status.active) {
+            append(" · ")
+            append(DownloadStateLogic.formatBytes(entry.speedBps))
+            append("/s")
+        }
+    }
+    return when (entry.status) {
+        DownloadStatus.DONE ->
+            "Saved · $size · ${entry.location}"
+        DownloadStatus.ERROR ->
+            "Failed at ${entry.stage}: ${entry.error ?: "unknown error"}"
+        DownloadStatus.CANCELLED -> "Cancelled · ${entry.location}"
+        DownloadStatus.STALLED ->
+            "Stalled at ${entry.stage} · $size · ${entry.location}"
+        DownloadStatus.WAITING ->
+            "Waiting · ${entry.location}"
+        DownloadStatus.SAVING ->
+            "Saving · $size · ${entry.location}"
+        DownloadStatus.DOWNLOADING ->
+            "Downloading · $size · ${entry.location}"
+    }
+}
+
+/** Recent downloads: name, size, location, time, status, reopen. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DownloadHistorySheet(onDismiss: () -> Unit) {
+    val palette = LocalShanevPalette.current
+    val context = LocalContext.current
+    val entries by DownloadStore.entries.collectAsState()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(),
+        containerColor = palette.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 6.dp)
+                .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text(
+                "Downloads",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.textPrimary,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(10.dp))
+            if (entries.isEmpty()) {
+                Text(
+                    "No downloads yet. Files you download from websites " +
+                        "will show up here with their size and location.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            }
+            entries.forEach { entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            enabled = entry.status == DownloadStatus.DONE
+                        ) {
+                            if (!DownloadStore.openFile(context, entry)) {
+                                Toast.makeText(
+                                    context, "No app can open this file",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_file_down),
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            entry.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            buildString {
+                                append(
+                                    DownloadStateLogic.statusLabel(entry)
+                                )
+                                append(" · ")
+                                append(
+                                    DownloadStateLogic.formatBytes(
+                                        entry.downloadedBytes
+                                    )
+                                )
+                                append(" · ")
+                                append(entry.location)
+                                append(" · ")
+                                append(
+                                    Format.relativeTime(
+                                        entry.finishedAt ?: entry.startedAt
+                                    )
+                                )
+                                if (entry.status == DownloadStatus.ERROR) {
+                                    append(" · ")
+                                    append(entry.error ?: entry.stage)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (entry.status.active) {
+                        ActionChip("Cancel") {
+                            DownloadStore.cancel(entry.id)
+                        }
+                    } else if (entry.status == DownloadStatus.ERROR &&
+                        DownloadStore.canRetry(entry.id)
+                    ) {
+                        ActionChip("Retry") { DownloadStore.retry(entry.id) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}

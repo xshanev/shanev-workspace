@@ -89,6 +89,7 @@ object FileDownloads {
         sourceLabel: String,
         askBeforeDownload: () -> Boolean
     ) {
+        DownloadStore.init(context)
         val bridge = FileDownloadBridge(
             view, context, profileIdProvider, sourceLabel, askBeforeDownload
         )
@@ -713,6 +714,8 @@ class FileDownloadBridge(
     private class ActiveBlob(
         val fileName: String, val mimeType: String,
         val pending: FileDownloads.PendingFile,
+        val entryId: Long, val totalBytes: Long,
+        @Volatile var receivedBytes: Long = 0,
         @Volatile var done: Boolean = false
     )
 
@@ -742,6 +745,12 @@ class FileDownloadBridge(
             "click kind=${kind ?: "anchor"} " +
                 "host=${hostOf(view.url ?: "")} name=$safeName"
         )
+        // Immediate visible feedback (<300 ms): WAITING banner entry
+        // before approval/streaming. Adopted by requestBlobDownload /
+        // DownloadListener; expires quietly if the site saves itself.
+        DownloadStore.detected(
+            safeName.ifBlank { "file" }, sourceLabel
+        )
     }
 
     /** Sanitised diagnostics from capture script (frame/worker/etc). */
@@ -758,6 +767,7 @@ class FileDownloadBridge(
     // into an iframe, which is why the old main-frame stream call
     // missed iframe-created blobs.
     private val approvals = ConcurrentHashMap<Long, Int>()
+    private val blobEntries = ConcurrentHashMap<Long, Long>()
     private val recentBlobUrls = ConcurrentHashMap<String, Long>()
 
     @JavascriptInterface
@@ -791,6 +801,27 @@ class FileDownloadBridge(
         }
         val id = ids.incrementAndGet()
         approvals[id] = 0
+        val entryId = DownloadStore.begin(
+            suggestedName?.takeIf { it.isNotBlank() } ?: "file",
+            sourceLabel
+        )
+        blobEntries[id] = entryId
+        DownloadStore.registerCancel(entryId) {
+            approvals[id] = -1
+            active.remove(id)?.let { entry ->
+                synchronized(entry) {
+                    entry.done = true
+                    FileDownloads.discardTarget(context, entry.pending)
+                }
+            }
+            log("cancelled", "blob id=$id by user")
+        }
+        DownloadStore.registerRetry(entryId) {
+            recentBlobUrls.remove(url)
+            main.post {
+                FileDownloads.requestBlob(view, url, suggestedName)
+            }
+        }
         log(
             "detected",
             "blob via=${via ?: "click"} host=${hostOf(view.url ?: "")}"
@@ -808,6 +839,7 @@ class FileDownloadBridge(
                 },
                 onCancelled = {
                     approvals[id] = -1
+                    DownloadStore.cancelled(entryId)
                     log("cancelled", "blob id=$id")
                 }
             )
@@ -825,6 +857,7 @@ class FileDownloadBridge(
         activity.launchCreateDocument(fileName, "*/*") { uri ->
             if (uri == null) {
                 approvals[id] = -1
+                blobEntries[id]?.let { DownloadStore.cancelled(it) }
                 log("cancelled", "saf blob id=$id")
             } else {
                 safTargets[id] = uri
@@ -852,10 +885,26 @@ class FileDownloadBridge(
             } else {
                 FileDownloads.openDownloadsTarget(context, fileName, mimeType)
             }
-            active[id] = ActiveBlob(fileName, mimeType, pending)
+            val entryId = blobEntries[id]
+                ?: DownloadStore.begin(fileName, sourceLabel)
+                    .also { blobEntries[id] = it }
+            active[id] = ActiveBlob(
+                fileName, mimeType, pending, entryId, size
+            )
+            DownloadStore.rename(entryId, fileName, mimeType)
+            DownloadStore.stage(
+                entryId, "data", pending.displayPath
+            )
+            DownloadStore.progress(entryId, 0, size)
             log("storage", "blob id=$id started")
         }.onFailure {
             log("failed:storage", "blob id=$id")
+            blobEntries[id]?.let {
+                DownloadStore.error(
+                    it, "storage",
+                    "Could not create the file in Downloads"
+                )
+            }
             FileDownloads.toast(context, "Could not save the file (storage).")
         }
     }
@@ -867,8 +916,14 @@ class FileDownloadBridge(
             if (entry.done) return
             runCatching {
                 if (!base64Chunk.isNullOrEmpty()) {
-                    entry.pending.out.write(
-                        Base64.decode(base64Chunk, Base64.DEFAULT)
+                    val bytes = Base64.decode(
+                        base64Chunk, Base64.DEFAULT
+                    )
+                    entry.pending.out.write(bytes)
+                    entry.receivedBytes += bytes.size
+                    DownloadStore.progress(
+                        entry.entryId, entry.receivedBytes,
+                        entry.totalBytes
                     )
                 }
                 if (isLast) {
@@ -880,17 +935,25 @@ class FileDownloadBridge(
                         }
                         if (result.isSuccess) {
                             log("saved", "blob id=$id ${entry.fileName}")
+                            // DONE only now: file is in storage.
+                            DownloadStore.done(
+                                entry.entryId,
+                                entry.pending.displayPath,
+                                entry.pending.uri, entry.mimeType,
+                                entry.receivedBytes
+                            )
                             FileDownloads.toast(
                                 context,
-                                "Saved ${entry.fileName} to Downloads"
-                            )
-                            FileDownloads.notifySaved(
-                                context, entry.fileName,
-                                entry.pending.uri, entry.mimeType
+                                "Saved ${entry.fileName} to " +
+                                    entry.pending.displayPath
                             )
                         } else {
                             log("failed:storage", "blob id=$id finish")
                             FileDownloads.discardTarget(context, entry.pending)
+                            DownloadStore.error(
+                                entry.entryId, "storage",
+                                "Could not finish writing the file"
+                            )
                             FileDownloads.toast(
                                 context, "Could not save the file (storage)."
                             )
@@ -901,6 +964,10 @@ class FileDownloadBridge(
                 entry.done = true
                 active.remove(id)
                 FileDownloads.discardTarget(context, entry.pending)
+                DownloadStore.error(
+                    entry.entryId, "data",
+                    "Data transfer from the page failed"
+                )
                 log("failed:data", "blob id=$id")
                 FileDownloads.toast(
                     context, "Could not save the file (data transfer)."
@@ -919,6 +986,13 @@ class FileDownloadBridge(
             }
         }
         log("failed:${stage ?: "captured"}", "blob id=$id")
+        (entry?.entryId ?: blobEntries[id])?.let {
+            DownloadStore.error(
+                it, stage ?: "captured",
+                "The page could not provide the file " +
+                    "(${stage ?: "capture"} stage)"
+            )
+        }
         FileDownloads.toast(
             context,
             "Could not save the file (${stage ?: "capture"} stage)."
@@ -980,21 +1054,37 @@ class FileDownloadBridge(
                 val fileName = DownloadLogic.resolveFileName(
                     null, url, contentDisposition, mimeType
                 )
+                val entryId = DownloadStore.begin(fileName, sourceLabel)
+                DownloadStore.registerRetry(entryId) {
+                    main.post {
+                        startHttp(
+                            url, userAgent, contentDisposition,
+                            mimeType, fileName, false, entryId
+                        )
+                    }
+                }
                 main.post {
                     confirmIfNeeded(
                         fileName,
                         onApproved = { chooseLocation ->
                             startHttp(
                                 url, userAgent, contentDisposition,
-                                mimeType, fileName, chooseLocation
+                                mimeType, fileName, chooseLocation, entryId
                             )
                         },
-                        onCancelled = { log("cancelled", "http $fileName") }
+                        onCancelled = {
+                            DownloadStore.cancelled(entryId)
+                            log("cancelled", "http $fileName")
+                        }
                     )
                 }
             }
             else -> {
                 log("failed:detected", "unsupported scheme")
+                val entryId = DownloadStore.begin("file", sourceLabel)
+                DownloadStore.error(
+                    entryId, "detected", "Unsupported download link"
+                )
                 FileDownloads.toast(context, "Unsupported download link.")
             }
         }
@@ -1061,7 +1151,8 @@ class FileDownloadBridge(
 
     private fun startHttp(
         url: String, userAgent: String?, contentDisposition: String?,
-        mimeType: String?, fileName: String, chooseLocation: Boolean
+        mimeType: String?, fileName: String, chooseLocation: Boolean,
+        entryId: Long
     ) {
         val rec = replayCandidate(url)?.also { recorded.remove(url) }
         val needsReplay = rec != null
@@ -1082,32 +1173,36 @@ class FileDownloadBridge(
                         settled = true
                         proceedHttp(
                             url, userAgent, mimeType, fileName,
-                            chooseLocation, rec
+                            chooseLocation, rec, entryId
                         )
                     }
                 }
                 .setNegativeButton("Cancel") { _, _ ->
                     if (!settled) {
                         settled = true
+                        DownloadStore.cancelled(entryId)
                         log("cancelled", "post-replay $fileName")
                     }
                 }
                 .setOnCancelListener {
                     if (!settled) {
                         settled = true
+                        DownloadStore.cancelled(entryId)
                         log("cancelled", "post-replay $fileName")
                     }
                 }
                 .show()
             return
         }
-        proceedHttp(url, userAgent, mimeType, fileName, chooseLocation, rec)
+        proceedHttp(
+            url, userAgent, mimeType, fileName, chooseLocation, rec, entryId
+        )
     }
 
     private fun proceedHttp(
         url: String, userAgent: String?, mimeType: String?,
         fileName: String, chooseLocation: Boolean,
-        rec: RecordedRequest?
+        rec: RecordedRequest?, entryId: Long
     ) {
         val needsReplay = rec != null
         if (chooseLocation) {
@@ -1117,12 +1212,13 @@ class FileDownloadBridge(
                     fileName, mimeType ?: "*/*"
                 ) { uri ->
                     if (uri == null) {
+                        DownloadStore.cancelled(entryId)
                         log("cancelled", "saf http $fileName")
                     } else {
                         Thread {
                             streamHttp(
                                 url, userAgent, rec, mimeType,
-                                fileName, uri
+                                fileName, uri, entryId
                             )
                         }.start()
                     }
@@ -1133,7 +1229,9 @@ class FileDownloadBridge(
         if (needsReplay && rec != null) {
             log("captured", "replay ${rec.method} host=${hostOf(url)}")
             Thread {
-                streamHttp(url, userAgent, rec, mimeType, fileName, null)
+                streamHttp(
+                    url, userAgent, rec, mimeType, fileName, null, entryId
+                )
             }.start()
             return
         }
@@ -1158,12 +1256,21 @@ class FileDownloadBridge(
                 setAllowedOverMetered(true)
                 setAllowedOverRoaming(true)
             }
-            context.getSystemService(DownloadManager::class.java)
-                .enqueue(request)
+            val dm = context.getSystemService(DownloadManager::class.java)
+            val dmId = dm.enqueue(request)
             log("storage", "downloadmanager $fileName")
+            DownloadStore.stage(entryId, "data", "Downloads/$fileName")
+            DownloadStore.registerCancel(entryId) {
+                runCatching { dm.remove(dmId) }
+            }
+            Thread { pollDownloadManager(dm, dmId, entryId, fileName) }
+                .start()
             FileDownloads.toast(context, "Downloading $fileName")
         }.onFailure {
             log("failed:storage", "downloadmanager $fileName")
+            DownloadStore.error(
+                entryId, "storage", "Download could not start"
+            )
             FileDownloads.toast(context, "Download could not start.")
         }
     }
@@ -1178,7 +1285,7 @@ class FileDownloadBridge(
     private fun streamHttp(
         originalUrl: String, userAgent: String?,
         rec: RecordedRequest?, mimeHint: String?,
-        suggestedName: String, safUri: Uri?
+        suggestedName: String, safUri: Uri?, entryId: Long
     ) {
         val client = OkHttpClient.Builder()
             .followRedirects(false)
@@ -1220,7 +1327,11 @@ class FileDownloadBridge(
                         )
                     )
                 }
-                client.newCall(builder.build()).execute().use { response ->
+                val call = client.newCall(builder.build())
+                DownloadStore.registerCancel(entryId) {
+                    runCatching { call.cancel() }
+                }
+                call.execute().use { response ->
                     val location = response.header("Location")
                     if (response.code in 301..308 && location != null &&
                         hops < 10
@@ -1263,24 +1374,38 @@ class FileDownloadBridge(
                     }
                     pending = target
                     log("storage", "http $fileName started")
+                    DownloadStore.rename(entryId, fileName, mimeType)
+                    DownloadStore.stage(
+                        entryId, "data", target.displayPath
+                    )
+                    val total = response.body?.contentLength() ?: -1
+                    DownloadStore.progress(entryId, 0, total)
                     val source = response.body?.byteStream()
                         ?: error("data: empty body")
+                    var received = 0L
                     source.use { input ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
                             val read = input.read(buffer)
                             if (read < 0) break
                             target.out.write(buffer, 0, read)
+                            received += read
+                            DownloadStore.progress(
+                                entryId, received, total
+                            )
                         }
                     }
+                    DownloadStore.stage(entryId, "saving")
                     FileDownloads.finishTarget(context, target)
                     pending = null
                     log("saved", "http $fileName")
-                    FileDownloads.toast(
-                        context, "Saved $fileName to Downloads"
+                    DownloadStore.done(
+                        entryId, target.displayPath, target.uri,
+                        mimeType, received
                     )
-                    FileDownloads.notifySaved(
-                        context, fileName, target.uri, mimeType
+                    FileDownloads.toast(
+                        context,
+                        "Saved $fileName to ${target.displayPath}"
                     )
                     return
                 }
@@ -1291,9 +1416,104 @@ class FileDownloadBridge(
                 ?.takeIf { it in listOf("metadata", "data", "storage") }
                 ?: "data"
             log("failed:$stage", "http host=${hostOf(originalUrl)}")
+            if (DownloadStore.entry(entryId)?.status !=
+                DownloadStatus.CANCELLED
+            ) {
+                DownloadStore.error(
+                    entryId, stage,
+                    e.message?.substringAfter(": ")?.take(120)
+                        ?: "Download failed"
+                )
+            }
             FileDownloads.toast(
                 context, "Download failed ($stage stage)."
             )
+        }
+    }
+
+    /**
+     * DownloadManager runs in the system process; poll its cursor so
+     * the banner/notification show real bytes, percent and the final
+     * saved location instead of silence until the system toast.
+     */
+    private fun pollDownloadManager(
+        dm: DownloadManager, dmId: Long, entryId: Long, fileName: String
+    ) {
+        while (true) {
+            val entry = DownloadStore.entry(entryId) ?: return
+            if (!entry.status.active) return
+            val cursor = runCatching {
+                dm.query(DownloadManager.Query().setFilterById(dmId))
+            }.getOrNull()
+            if (cursor == null || !cursor.moveToFirst()) {
+                cursor?.close()
+                if (entry.status.active) {
+                    DownloadStore.error(
+                        entryId, "data", "Download was removed"
+                    )
+                }
+                return
+            }
+            val status = cursor.getInt(
+                cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+            )
+            val downloaded = cursor.getLong(
+                cursor.getColumnIndexOrThrow(
+                    DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR
+                )
+            )
+            val total = cursor.getLong(
+                cursor.getColumnIndexOrThrow(
+                    DownloadManager.COLUMN_TOTAL_SIZE_BYTES
+                )
+            )
+            when (status) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    val localUri = runCatching {
+                        cursor.getString(
+                            cursor.getColumnIndexOrThrow(
+                                DownloadManager.COLUMN_LOCAL_URI
+                            )
+                        )
+                    }.getOrNull()
+                    val mime = runCatching {
+                        cursor.getString(
+                            cursor.getColumnIndexOrThrow(
+                                DownloadManager.COLUMN_MEDIA_TYPE
+                            )
+                        )
+                    }.getOrNull() ?: "application/octet-stream"
+                    cursor.close()
+                    log("saved", "downloadmanager $fileName")
+                    DownloadStore.done(
+                        entryId, "Downloads/$fileName",
+                        localUri?.let { Uri.parse(it) }, mime,
+                        if (total > 0) total else downloaded
+                    )
+                    return
+                }
+                DownloadManager.STATUS_FAILED -> {
+                    val reason = cursor.getInt(
+                        cursor.getColumnIndexOrThrow(
+                            DownloadManager.COLUMN_REASON
+                        )
+                    )
+                    cursor.close()
+                    log("failed:data", "downloadmanager reason=$reason")
+                    DownloadStore.error(
+                        entryId, "data",
+                        "Download failed (system code $reason)"
+                    )
+                    return
+                }
+                DownloadManager.STATUS_PAUSED -> {
+                    DownloadStore.stage(entryId, "waiting")
+                    DownloadStore.progress(entryId, downloaded, total)
+                }
+                else -> DownloadStore.progress(entryId, downloaded, total)
+            }
+            cursor.close()
+            Thread.sleep(500)
         }
     }
 }

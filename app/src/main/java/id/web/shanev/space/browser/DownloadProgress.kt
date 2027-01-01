@@ -1,0 +1,549 @@
+package id.web.shanev.space.browser
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import id.web.shanev.space.util.AppLog
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+
+/**
+ * Download state machine + visible progress store.
+ *
+ * User symptom that created this: tapping Download showed nothing at
+ * all -- no size, no location, no error, no stall signal. Every
+ * download path (blob streaming, DownloadManager, OkHttp replay)
+ * now reports into this store from the moment the click is detected
+ * (<300 ms feedback, before any approval dialog), and the UI banner
+ * + Android notification render the same state. DONE is only ever
+ * set after the file is actually saved to storage.
+ */
+enum class DownloadStatus {
+    WAITING, DOWNLOADING, SAVING, STALLED, DONE, ERROR, CANCELLED;
+
+    val active: Boolean
+        get() = this == WAITING || this == DOWNLOADING ||
+            this == SAVING || this == STALLED
+}
+
+data class DownloadEntry(
+    val id: Long,
+    val name: String,
+    val status: DownloadStatus = DownloadStatus.WAITING,
+    val downloadedBytes: Long = 0,
+    val totalBytes: Long = -1,
+    val speedBps: Long = 0,
+    val stage: String = "detected",
+    val error: String? = null,
+    val location: String = "Downloads",
+    val uri: String? = null,
+    val mimeType: String = "application/octet-stream",
+    val source: String = "",
+    val startedAt: Long = System.currentTimeMillis(),
+    val lastProgressAt: Long = System.currentTimeMillis(),
+    val finishedAt: Long? = null
+) {
+    val percent: Int?
+        get() = if (totalBytes > 0) {
+            ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
+        } else null
+}
+
+/** Pure transitions, unit-testable without Android. */
+object DownloadStateLogic {
+    const val STALL_MS = 15_000L
+
+    fun isStalled(entry: DownloadEntry, now: Long): Boolean =
+        entry.status.active && entry.status != DownloadStatus.STALLED &&
+            now - entry.lastProgressAt >= STALL_MS
+
+    /** Speed EMA from a progress sample; 0 when no time elapsed. */
+    fun speed(prev: DownloadEntry, downloaded: Long, now: Long): Long {
+        val dt = now - prev.lastProgressAt
+        if (dt <= 0 || downloaded <= prev.downloadedBytes) {
+            return if (downloaded > prev.downloadedBytes) prev.speedBps else 0
+        }
+        val instant = (downloaded - prev.downloadedBytes) * 1000 / dt
+        return if (prev.speedBps == 0L) instant
+        else (prev.speedBps * 2 + instant) / 3
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes < 0) return "?"
+        if (bytes < 1024) return "$bytes B"
+        val units = listOf("KB", "MB", "GB")
+        var value = bytes / 1024.0
+        var unit = units[0]
+        for (u in units) {
+            unit = u
+            if (value < 1024) break
+            value /= 1024
+        }
+        return if (value >= 100) "${value.toInt()} $unit"
+        else String.format(java.util.Locale.US, "%.1f %s", value, unit)
+    }
+
+    fun statusLabel(entry: DownloadEntry): String = when (entry.status) {
+        DownloadStatus.WAITING -> "Waiting"
+        DownloadStatus.DOWNLOADING -> "Downloading"
+        DownloadStatus.SAVING -> "Saving"
+        DownloadStatus.STALLED -> "Stalled — no progress for 15s"
+        DownloadStatus.DONE -> "Saved"
+        DownloadStatus.ERROR -> "Failed"
+        DownloadStatus.CANCELLED -> "Cancelled"
+    }
+}
+
+object DownloadStore {
+    private val ids = AtomicLong(System.currentTimeMillis() % 1_000_000)
+    private val _entries = MutableStateFlow<List<DownloadEntry>>(emptyList())
+    val entries: StateFlow<List<DownloadEntry>> = _entries
+
+    private val cancelActions = ConcurrentHashMap<Long, () -> Unit>()
+    private val retryActions = ConcurrentHashMap<Long, () -> Unit>()
+    private val lastNotifyAt = ConcurrentHashMap<Long, Long>()
+    private var appContext: Context? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var stallLoopRunning = false
+
+    fun init(context: Context) {
+        if (appContext != null) return
+        appContext = context.applicationContext
+        loadHistory()
+        startStallLoop()
+    }
+
+    // ---- lifecycle -------------------------------------------------
+
+    /** Immediate WAITING entry at click detection time. */
+    fun detected(name: String, source: String): Long {
+        val clean = name.ifBlank { "file" }
+        // Reuse a just-detected entry for the same name so click +
+        // listener + bridge do not stack duplicates.
+        val now = System.currentTimeMillis()
+        _entries.value.firstOrNull {
+            it.status == DownloadStatus.WAITING &&
+                (it.stage == "detected" || it.stage == "waiting") &&
+                now - it.lastProgressAt < 5_000 &&
+                (it.name == clean || it.name == "file" || clean == "file")
+        }?.let { existing ->
+            if (clean != "file" && existing.name == "file") {
+                update(existing.id) { it.copy(name = clean) }
+            }
+            return existing.id
+        }
+        val entry = DownloadEntry(
+            id = ids.incrementAndGet(), name = clean, source = source
+        )
+        _entries.value = (listOf(entry) + _entries.value).take(40)
+        notify(entry, force = true)
+        return entry.id
+    }
+
+    fun begin(name: String, source: String, location: String = "Downloads"): Long {
+        val id = detected(name, source)
+        update(id) {
+            it.copy(
+                status = DownloadStatus.WAITING, stage = "waiting",
+                location = location,
+                lastProgressAt = System.currentTimeMillis()
+            )
+        }
+        return id
+    }
+
+    fun rename(id: Long, name: String, mimeType: String? = null) {
+        if (name.isBlank()) return
+        update(id) {
+            it.copy(name = name, mimeType = mimeType ?: it.mimeType)
+        }
+    }
+
+    fun stage(id: Long, stage: String, location: String? = null) {
+        update(id) {
+            it.copy(
+                stage = stage,
+                status = when (stage) {
+                    "waiting" -> DownloadStatus.WAITING
+                    "saving", "storage" -> DownloadStatus.SAVING
+                    else -> if (it.status == DownloadStatus.WAITING ||
+                        it.status == DownloadStatus.STALLED
+                    ) DownloadStatus.DOWNLOADING else it.status
+                },
+                location = location ?: it.location,
+                lastProgressAt = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun progress(id: Long, downloaded: Long, total: Long) {
+        val now = System.currentTimeMillis()
+        update(id) { prev ->
+            if (!prev.status.active) prev else prev.copy(
+                status = DownloadStatus.DOWNLOADING,
+                stage = "data",
+                downloadedBytes = max(prev.downloadedBytes, downloaded),
+                totalBytes = if (total > 0) total else prev.totalBytes,
+                speedBps = DownloadStateLogic.speed(prev, downloaded, now),
+                lastProgressAt = if (downloaded > prev.downloadedBytes) {
+                    now
+                } else prev.lastProgressAt
+            )
+        }
+    }
+
+    fun done(
+        id: Long, location: String, uri: Uri?, mimeType: String,
+        sizeBytes: Long
+    ) {
+        update(id) {
+            it.copy(
+                status = DownloadStatus.DONE, stage = "saved",
+                location = location, uri = uri?.toString(),
+                mimeType = mimeType,
+                downloadedBytes = if (sizeBytes > 0) {
+                    sizeBytes
+                } else it.downloadedBytes,
+                totalBytes = if (sizeBytes > 0) sizeBytes else it.totalBytes,
+                speedBps = 0, error = null,
+                finishedAt = System.currentTimeMillis()
+            )
+        }
+        cancelActions.remove(id)
+        persistHistory()
+        entry(id)?.let { notify(it, force = true) }
+    }
+
+    fun error(id: Long, stage: String, message: String) {
+        update(id) {
+            if (it.status == DownloadStatus.DONE ||
+                it.status == DownloadStatus.CANCELLED
+            ) it else it.copy(
+                status = DownloadStatus.ERROR, stage = stage,
+                error = message, speedBps = 0,
+                finishedAt = System.currentTimeMillis()
+            )
+        }
+        AppLog.log("download", "failed:$stage id=$id $message")
+        persistHistory()
+        entry(id)?.let { notify(it, force = true) }
+    }
+
+    fun cancelled(id: Long) {
+        update(id) {
+            if (!it.status.active) it else it.copy(
+                status = DownloadStatus.CANCELLED, stage = "cancelled",
+                speedBps = 0, finishedAt = System.currentTimeMillis()
+            )
+        }
+        cancelActions.remove(id)
+        persistHistory()
+        entry(id)?.let { notify(it, force = true) }
+    }
+
+    fun dismiss(id: Long) {
+        _entries.value = _entries.value.filterNot {
+            it.id == id && !it.status.active
+        }
+        appContext?.let { ctx ->
+            runCatching {
+                ctx.getSystemService(NotificationManager::class.java)
+                    .cancel(notificationId(id))
+            }
+        }
+    }
+
+    fun entry(id: Long): DownloadEntry? =
+        _entries.value.firstOrNull { it.id == id }
+
+    // ---- cancel / retry --------------------------------------------
+
+    fun registerCancel(id: Long, action: () -> Unit) {
+        cancelActions[id] = action
+    }
+
+    fun registerRetry(id: Long, action: () -> Unit) {
+        retryActions[id] = action
+    }
+
+    fun canRetry(id: Long): Boolean = retryActions.containsKey(id)
+
+    fun cancel(id: Long) {
+        val action = cancelActions.remove(id)
+        cancelled(id)
+        runCatching { action?.invoke() }
+    }
+
+    fun retry(id: Long) {
+        val action = retryActions[id] ?: return
+        update(id) {
+            it.copy(
+                status = DownloadStatus.WAITING, stage = "waiting",
+                downloadedBytes = 0, speedBps = 0, error = null,
+                finishedAt = null,
+                lastProgressAt = System.currentTimeMillis()
+            )
+        }
+        runCatching { action.invoke() }
+            .onFailure { error(id, "retry", it.message ?: "retry failed") }
+    }
+
+    // ---- stall detection --------------------------------------------
+
+    private fun startStallLoop() {
+        if (stallLoopRunning) return
+        stallLoopRunning = true
+        main.postDelayed(object : Runnable {
+            override fun run() {
+                val now = System.currentTimeMillis()
+                // Click detected but no download ever adopted it: the
+                // site handled saving itself. Remove quietly instead
+                // of showing a phantom stalled download.
+                _entries.value = _entries.value.filterNot {
+                    it.status == DownloadStatus.WAITING &&
+                        it.stage == "detected" &&
+                        now - it.startedAt > 6_000
+                }
+                _entries.value.filter {
+                    DownloadStateLogic.isStalled(it, now)
+                }.forEach { stalled ->
+                    update(stalled.id) {
+                        it.copy(status = DownloadStatus.STALLED, speedBps = 0)
+                    }
+                    AppLog.log(
+                        "download",
+                        "stalled id=${stalled.id} stage=${stalled.stage} " +
+                            "bytes=${stalled.downloadedBytes}/${stalled.totalBytes}"
+                    )
+                    entry(stalled.id)?.let { notify(it, force = true) }
+                }
+                main.postDelayed(this, 2_000)
+            }
+        }, 2_000)
+    }
+
+    // ---- internals ---------------------------------------------------
+
+    private fun update(id: Long, transform: (DownloadEntry) -> DownloadEntry) {
+        var changed: DownloadEntry? = null
+        _entries.value = _entries.value.map {
+            if (it.id == id) transform(it).also { e -> changed = e } else it
+        }
+        changed?.let { notify(it) }
+    }
+
+    private fun notificationId(id: Long): Int =
+        70_000 + (id % 10_000).toInt()
+
+    private fun notify(entry: DownloadEntry, force: Boolean = false) {
+        val context = appContext ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - (lastNotifyAt[entry.id] ?: 0) < 600) return
+        lastNotifyAt[entry.id] = now
+        runCatching {
+            val manager =
+                context.getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        "shanev_downloads", "Downloads",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                )
+            }
+            val sizeText = buildString {
+                append(DownloadStateLogic.formatBytes(entry.downloadedBytes))
+                if (entry.totalBytes > 0) {
+                    append(" / ")
+                    append(DownloadStateLogic.formatBytes(entry.totalBytes))
+                    entry.percent?.let { append(" ($it%)") }
+                }
+                if (entry.speedBps > 0 && entry.status.active) {
+                    append(" · ")
+                    append(DownloadStateLogic.formatBytes(entry.speedBps))
+                    append("/s")
+                }
+            }
+            val builder = NotificationCompat.Builder(context, "shanev_downloads")
+                .setSmallIcon(
+                    if (entry.status == DownloadStatus.DONE) {
+                        android.R.drawable.stat_sys_download_done
+                    } else android.R.drawable.stat_sys_download
+                )
+                .setContentTitle(
+                    when (entry.status) {
+                        DownloadStatus.DONE -> "Download complete"
+                        DownloadStatus.ERROR -> "Download failed"
+                        DownloadStatus.STALLED -> "Download stalled"
+                        DownloadStatus.CANCELLED -> "Download cancelled"
+                        else -> "Downloading ${entry.name}"
+                    }
+                )
+                .setContentText(
+                    when (entry.status) {
+                        DownloadStatus.DONE -> "${entry.name} · ${entry.location}"
+                        DownloadStatus.ERROR ->
+                            "${entry.name} · ${entry.error ?: entry.stage}"
+                        else -> "${entry.name} · $sizeText · ${entry.location}"
+                    }
+                )
+                .setOnlyAlertOnce(true)
+                .setSilent(entry.status.active)
+                .setOngoing(entry.status.active)
+                .setAutoCancel(!entry.status.active)
+            if (entry.status.active) {
+                val pct = entry.percent
+                if (pct != null) builder.setProgress(100, pct, false)
+                else builder.setProgress(0, 0, true)
+                val cancelIntent = Intent(
+                    context, DownloadActionReceiver::class.java
+                ).apply {
+                    action = DownloadActionReceiver.ACTION_CANCEL
+                    putExtra(DownloadActionReceiver.EXTRA_ID, entry.id)
+                }
+                builder.addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel, "Cancel",
+                    PendingIntent.getBroadcast(
+                        context, notificationId(entry.id) * 2, cancelIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+            }
+            if (entry.status == DownloadStatus.DONE && entry.uri != null) {
+                val open = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(Uri.parse(entry.uri), entry.mimeType)
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                    )
+                }
+                builder.setContentIntent(
+                    PendingIntent.getActivity(
+                        context, notificationId(entry.id), open,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+                builder.addAction(
+                    android.R.drawable.ic_menu_view, "Open",
+                    PendingIntent.getActivity(
+                        context, notificationId(entry.id) * 2 + 1, open,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+            }
+            manager.notify(notificationId(entry.id), builder.build())
+        }
+    }
+
+    // ---- history persistence ------------------------------------------
+
+    private fun prefs() = appContext?.getSharedPreferences(
+        "download_history", Context.MODE_PRIVATE
+    )
+
+    private fun persistHistory() {
+        val finished = _entries.value.filter { !it.status.active }.take(30)
+        val array = JSONArray()
+        finished.forEach { e ->
+            array.put(JSONObject().apply {
+                put("id", e.id); put("name", e.name)
+                put("status", e.status.name)
+                put("size", e.downloadedBytes)
+                put("location", e.location)
+                put("uri", e.uri ?: JSONObject.NULL)
+                put("mime", e.mimeType); put("source", e.source)
+                put("error", e.error ?: JSONObject.NULL)
+                put("stage", e.stage)
+                put("finishedAt", e.finishedAt ?: e.startedAt)
+            })
+        }
+        prefs()?.edit()?.putString("entries", array.toString())?.apply()
+    }
+
+    private fun loadHistory() {
+        runCatching {
+            val raw = prefs()?.getString("entries", null) ?: return
+            val array = JSONArray(raw)
+            val loaded = mutableListOf<DownloadEntry>()
+            for (i in 0 until array.length()) {
+                val o = array.getJSONObject(i)
+                loaded += DownloadEntry(
+                    id = o.optLong("id"),
+                    name = o.optString("name", "file"),
+                    status = runCatching {
+                        DownloadStatus.valueOf(o.optString("status"))
+                    }.getOrDefault(DownloadStatus.DONE),
+                    downloadedBytes = o.optLong("size"),
+                    totalBytes = o.optLong("size"),
+                    stage = o.optString("stage", "saved"),
+                    error = o.optString("error").ifBlank { null },
+                    location = o.optString("location", "Downloads"),
+                    uri = o.optString("uri").ifBlank { null },
+                    mimeType = o.optString(
+                        "mime", "application/octet-stream"
+                    ),
+                    source = o.optString("source"),
+                    startedAt = o.optLong("finishedAt"),
+                    lastProgressAt = o.optLong("finishedAt"),
+                    finishedAt = o.optLong("finishedAt")
+                )
+            }
+            if (loaded.isNotEmpty()) _entries.value = loaded
+        }
+    }
+
+    /** Open the saved file; returns false when no app can handle it. */
+    fun openFile(context: Context, entry: DownloadEntry): Boolean {
+        val uri = entry.uri ?: return false
+        return runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(Uri.parse(uri), entry.mimeType)
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                    )
+                }
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Open the Downloads folder (best effort across OEM file apps). */
+    fun openFolder(context: Context): Boolean {
+        val attempts = listOf(
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload"),
+                    "vnd.android.document/directory"
+                )
+            },
+            Intent("android.intent.action.VIEW_DOWNLOADS"),
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        )
+        for (intent in attempts) {
+            val ok = runCatching {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+}

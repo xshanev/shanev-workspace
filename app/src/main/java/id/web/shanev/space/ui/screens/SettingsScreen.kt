@@ -91,6 +91,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
     val accounts by viewModel.accounts.collectAsState()
 
     var showThemePicker by remember { mutableStateOf(false) }
+    var showDownloads by remember { mutableStateOf(false) }
     var showAccentPicker by remember { mutableStateOf(false) }
     var showFontPicker by remember { mutableStateOf(false) }
     var showHomepageEditor by remember { mutableStateOf(false) }
@@ -606,6 +607,13 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
             item { SectionHeader("Storage") }
             item {
                 GroupCard {
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_download,
+                        title = "Downloads",
+                        value = null,
+                        onClick = { showDownloads = true }
+                    )
+                    CardDivider()
                     val breakdown = storageBreakdown
                     SettingsNavRow(
                         iconRes = R.drawable.ic_database,
@@ -1082,6 +1090,11 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                 }
             }
         )
+    }
+    if (showDownloads) {
+        id.web.shanev.space.ui.components.DownloadHistorySheet {
+            showDownloads = false
+        }
     }
     if (showThemePicker) {
         OptionSheet(

@@ -78,6 +78,7 @@ import id.web.shanev.space.ui.components.BottomNavItem
 import id.web.shanev.space.ui.components.CustomBottomNavigation
 import id.web.shanev.space.ui.components.EmptyState
 import id.web.shanev.space.ui.components.ErrorReportDialog
+import id.web.shanev.space.ui.components.DownloadIndicatorOverlay
 import id.web.shanev.space.ui.screens.BrowserScreen
 import id.web.shanev.space.ui.screens.HomeScreen
 import id.web.shanev.space.ui.screens.LockScreen
@@ -192,6 +193,16 @@ fun AppRoot(
                         UpdatePrompt(viewModel = viewModel)
                     }
                     UpdateDownloadDialog()
+                    // Download banner: visible over viewer/Browser/
+                    // preview, above their bottom toolbars.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 92.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        DownloadIndicatorOverlay()
+                    }
                 }
             }
             AnimatedVisibility(

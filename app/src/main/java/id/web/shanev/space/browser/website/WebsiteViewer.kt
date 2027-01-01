@@ -251,6 +251,7 @@ fun WebsiteViewerScreen(
 
     var showMore by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
+    var showDownloads by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     var showChrome by remember { mutableStateOf(false) }
     var assistiveOffset by remember {
@@ -1468,6 +1469,12 @@ fun WebsiteViewerScreen(
         }
     }
 
+    if (showDownloads) {
+        id.web.shanev.space.ui.components.DownloadHistorySheet {
+            showDownloads = false
+        }
+    }
+
     // -- More menu --------------------------------------------------------------
     if (showMore) {
         ModalBottomSheet(
@@ -1505,6 +1512,10 @@ fun WebsiteViewerScreen(
                 MenuRow(R.drawable.ic_search, "Find in page") {
                     showMore = false
                     showFind = true
+                }
+                MenuRow(R.drawable.ic_download, "Downloads") {
+                    showMore = false
+                    showDownloads = true
                 }
                 MenuRow(R.drawable.ic_copy, "Copy URL") {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)

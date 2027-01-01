@@ -142,6 +142,7 @@ fun BrowserScreen(
     var desktopMode by remember { mutableStateOf(settings.desktopSiteByDefault) }
     var showMore by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
+    var showDownloads by remember { mutableStateOf(false) }
     var showDevTools by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var previewUrl by remember { mutableStateOf<String?>(null) }
@@ -1429,6 +1430,11 @@ fun BrowserScreen(
         )
     }
 
+    if (showDownloads) {
+        id.web.shanev.space.ui.components.DownloadHistorySheet {
+            showDownloads = false
+        }
+    }
     if (showMore) {
         ModalBottomSheet(
             onDismissRequest = { showMore = false },
@@ -1459,6 +1465,10 @@ fun BrowserScreen(
                 BrowserMenuRow(R.drawable.ic_search, "Find in page") {
                     showMore = false
                     showFind = true
+                }
+                BrowserMenuRow(R.drawable.ic_download, "Downloads") {
+                    showMore = false
+                    showDownloads = true
                 }
                 BrowserMenuRow(R.drawable.ic_house, "Home") {
                     showMore = false
