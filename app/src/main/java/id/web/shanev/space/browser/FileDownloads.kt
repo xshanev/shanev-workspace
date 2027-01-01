@@ -2,9 +2,7 @@ package id.web.shanev.space.browser
 
 import android.app.AlertDialog
 import android.app.DownloadManager
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -13,12 +11,14 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import id.web.shanev.space.data.preferences.DownloadDestinationMode
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
-import androidx.core.app.NotificationCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import id.web.shanev.space.MainActivity
@@ -95,6 +95,14 @@ import java.util.concurrent.atomic.AtomicLong
 object FileDownloads {
 
     const val BRIDGE_NAME = "ShanevDownload"
+
+    /** Destination setting snapshot supplied by the surface. */
+    data class DestinationConfig(
+        val mode: DownloadDestinationMode =
+            DownloadDestinationMode.AUTO,
+        val folderUri: String = "",
+        val folderLabel: String = ""
+    )
     private const val CHANNEL_ID = "shanev_downloads"
     private val docStartInstalled: MutableSet<WebView> =
         Collections.newSetFromMap(WeakHashMap<WebView, Boolean>())
@@ -112,6 +120,16 @@ object FileDownloads {
     internal val sharedBeginSeen =
         Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
     internal val sharedAckRetries = ConcurrentHashMap<Long, Int>()
+    // REMOVE-AFTER-PROOF: parallel capture attempts per download
+    // id, keyed "id:strategy". First verified-complete attempt is
+    // promoted to sharedActive; the rest are cancelled/deleted.
+    internal val sharedAttempts =
+        ConcurrentHashMap<String, ActiveBlob>()
+    internal val sharedExpected =
+        ConcurrentHashMap<Long, Set<String>>()
+    internal val sharedFailedStrategies =
+        ConcurrentHashMap<Long, MutableSet<String>>()
+    internal val sharedWinner = ConcurrentHashMap<Long, String>()
 
     private fun log(stage: String, detail: String) {
         AppLog.log("download", "$stage $detail")
@@ -122,12 +140,14 @@ object FileDownloads {
         context: Context,
         profileIdProvider: () -> String?,
         sourceLabel: String,
-        askBeforeDownload: () -> Boolean
+        askBeforeDownload: () -> Boolean,
+        destination: () -> DestinationConfig = { DestinationConfig() }
     ) {
         DownloadStore.init(context)
         cleanupStaleBlobCache(context)
         val bridge = FileDownloadBridge(
-            view, context, profileIdProvider, sourceLabel, askBeforeDownload
+            view, context, profileIdProvider, sourceLabel,
+            askBeforeDownload, destination
         )
         view.removeJavascriptInterface(BRIDGE_NAME)
         view.addJavascriptInterface(bridge, BRIDGE_NAME)
@@ -168,7 +188,8 @@ object FileDownloads {
     private fun cleanupStaleBlobCache(context: Context) {
         runCatching {
             val dir = File(context.cacheDir, "shanev-downloads")
-            val activePaths = sharedActive.values
+            val activePaths = (sharedActive.values +
+                sharedAttempts.values)
                 .map { it.cacheFile.absolutePath }.toSet()
             val cutoff = System.currentTimeMillis() - 6 * 60 * 60 * 1000L
             dir.listFiles()?.forEach { file ->
@@ -219,44 +240,21 @@ object FileDownloads {
         }
     }
 
+    /**
+     * Legacy completion notification removed: DownloadStore posts
+     * exactly one notification per download and updates it in
+     * place. This only cancels the old separate-tag entry so an
+     * upgrade cannot leave a duplicate behind.
+     */
     internal fun notifySaved(
         context: Context, fileName: String, uri: Uri?, mimeType: String
     ) {
         runCatching {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID, "Downloads",
-                        NotificationManager.IMPORTANCE_DEFAULT
-                    )
+            context.getSystemService(NotificationManager::class.java)
+                .cancel(
+                    "shanev:download-file:" +
+                        (uri?.toString() ?: fileName), 16
                 )
-            }
-            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("Download complete")
-                .setContentText(fileName)
-                .setAutoCancel(true)
-            if (uri != null) {
-                val open = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, mimeType)
-                    addFlags(
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_ACTIVITY_NEW_TASK
-                    )
-                }
-                builder.setContentIntent(
-                    PendingIntent.getActivity(
-                        context, fileName.hashCode(), open,
-                        PendingIntent.FLAG_UPDATE_CURRENT or
-                            PendingIntent.FLAG_IMMUTABLE
-                    )
-                )
-            }
-            manager.notify(
-                "shanev:download-file:" + (uri?.toString() ?: fileName),
-                16, builder.build()
-            )
         }
     }
 
@@ -276,7 +274,9 @@ object FileDownloads {
         @Volatile var captureDone: Boolean = false,
         @Volatile var saveStarted: Boolean = false,
         @Volatile var done: Boolean = false,
-        @Volatile var safUri: Uri? = null
+        @Volatile var safUri: Uri? = null,
+        val strategy: String = "B",
+        val startedAt: Long = System.currentTimeMillis()
     )
 
     internal val sharedActive = ConcurrentHashMap<Long, ActiveBlob>()
@@ -290,29 +290,87 @@ object FileDownloads {
         context: Context, fileName: String, mimeType: String
     ): PendingFile {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(
-                    MediaStore.Downloads.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS
-                )
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val uri = context.contentResolver.insert(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
-            ) ?: error("storage: could not create Downloads entry")
-            val out = context.contentResolver.openOutputStream(uri)
-                ?: run {
-                    runCatching {
-                        context.contentResolver.delete(uri, null, null)
+            // MediaStore on some OEM builds rejects exotic MIME
+            // types / duplicate display names at insert time even
+            // though scoped storage needs no permission. Retry
+            // with a clean MIME, then a unique name, before
+            // giving up to the next fallback.
+            val cleanMime = DownloadLogic.mediaStoreMime(mimeType)
+            val attempts = listOf(
+                fileName to cleanMime,
+                fileName to "application/octet-stream",
+                uniqueName(fileName) to cleanMime
+            ).distinct()
+            var lastError: Exception? = null
+            for ((name, mime) in attempts) {
+                try {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, name)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(
+                            MediaStore.Downloads.RELATIVE_PATH,
+                            Environment.DIRECTORY_DOWNLOADS
+                        )
+                        put(MediaStore.Downloads.IS_PENDING, 1)
                     }
-                    error("storage: could not open Downloads entry")
+                    val uri = context.contentResolver.insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                    ) ?: error("insert returned null")
+                    val out = context.contentResolver
+                        .openOutputStream(uri, "wt")
+                        ?: run {
+                            runCatching {
+                                context.contentResolver
+                                    .delete(uri, null, null)
+                            }
+                            error("openOutputStream returned null")
+                        }
+                    log(
+                        "storage",
+                        "target=mediastore-downloads name=$name " +
+                            "mime=$mime"
+                    )
+                    return PendingFile(uri, null, out, "Downloads/$name")
+                } catch (e: Exception) {
+                    lastError = e
+                    log(
+                        "storage",
+                        "target=mediastore-downloads failed " +
+                            "name=$name mime=$mime " +
+                            "error=${e.javaClass.simpleName}:" +
+                            "${e.message?.take(80)}"
+                    )
                 }
-            return PendingFile(uri, null, out, "Downloads/$fileName")
+            }
+            throw IllegalStateException(
+                "storage: MediaStore Downloads refused the file",
+                lastError
+            )
         }
-        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: context.filesDir
+        return openAppExternalTarget(context, fileName)
+    }
+
+    private fun uniqueName(fileName: String): String {
+        val base = fileName.substringBeforeLast('.', fileName)
+        val ext = fileName.substringAfterLast('.', "")
+        val stamp = System.currentTimeMillis() % 100000
+        return if (ext.isEmpty()) "$base ($stamp)"
+        else "$base ($stamp).$ext"
+    }
+
+    /**
+     * App-external Downloads: always writable without permission
+     * on every Android/OEM. Not the public Downloads folder, so
+     * the display path says so honestly; the file is openable via
+     * FileProvider and survives in Android/data/<pkg>/files/Download.
+     */
+    internal fun openAppExternalTarget(
+        context: Context, fileName: String
+    ): PendingFile {
+        val dir = context.getExternalFilesDir(
+            Environment.DIRECTORY_DOWNLOADS
+        ) ?: File(context.filesDir, "Download")
+        dir.mkdirs()
         var target = File(dir, fileName)
         var counter = 1
         while (target.exists()) {
@@ -325,29 +383,84 @@ object FileDownloads {
             )
             counter++
         }
-        return PendingFile(
-            null, target, target.outputStream(), target.absolutePath
+        val uri = runCatching {
+            FileProvider.getUriForFile(
+                context, context.packageName + ".fileprovider", target
+            )
+        }.getOrNull()
+        log(
+            "storage",
+            "target=app-external-downloads name=${target.name}"
         )
+        return PendingFile(
+            uri, target, target.outputStream(),
+            "App Downloads/${target.name} " +
+                "(Android/data/${context.packageName}/files/Download)"
+        )
+    }
+
+    /** Create a document inside the user's persisted SAF folder. */
+    internal fun openFolderTarget(
+        context: Context, treeUri: Uri, fileName: String,
+        mimeType: String, folderLabel: String
+    ): PendingFile {
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val parent = DocumentsContract.buildDocumentUriUsingTree(
+            treeUri, treeDocId
+        )
+        val created = DocumentsContract.createDocument(
+            context.contentResolver, parent,
+            DownloadLogic.mediaStoreMime(mimeType), fileName
+        ) ?: error("storage: folder refused the file")
+        val out = context.contentResolver.openOutputStream(created, "wt")
+            ?: error("storage: could not open folder document")
+        val label = folderLabel.ifBlank { "Chosen folder" }
+        log("storage", "target=chosen-folder name=$fileName")
+        return PendingFile(created, null, out, "$label/$fileName")
+    }
+
+    internal fun openChosenDocumentTarget(
+        context: Context, uri: Uri, fileName: String
+    ): PendingFile {
+        val out = context.contentResolver.openOutputStream(uri, "wt")
+            ?: error("storage: could not open chosen location")
+        log("storage", "target=chosen-document name=$fileName")
+        return PendingFile(uri, null, out, fileName)
     }
 
     internal fun finishTarget(context: Context, pending: PendingFile) {
         pending.out.flush()
         pending.out.close()
         if (pending.uri != null &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            pending.displayPath.startsWith("Downloads/")
         ) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.IS_PENDING, 0)
             }
-            context.contentResolver.update(pending.uri, values, null, null)
+            val rows = context.contentResolver
+                .update(pending.uri, values, null, null)
+            // A silently-ignored IS_PENDING clear leaves the file
+            // invisible in Downloads -- treat it as a save failure
+            // so the fallback chain runs with the cache intact.
+            check(rows > 0) {
+                "storage: IS_PENDING clear affected 0 rows"
+            }
+            log("storage", "target=mediastore-downloads published")
         }
     }
 
     internal fun discardTarget(context: Context, pending: PendingFile?) {
         if (pending == null) return
         runCatching { pending.out.close() }
-        pending.uri?.let {
-            runCatching { context.contentResolver.delete(it, null, null) }
+        // FileProvider URIs are not deletable via ContentResolver;
+        // the file branch below handles those.
+        if (pending.file == null) {
+            pending.uri?.let {
+                runCatching {
+                    context.contentResolver.delete(it, null, null)
+                }
+            }
         }
         pending.file?.let { runCatching { it.delete() } }
     }
@@ -371,8 +484,12 @@ window.__shanevFileCapture=true;
 // or recorded requests land in a stale bridge the DownloadListener
 // no longer consults.
 var bridge={
-  requestBlobDownload:function(u,n,v,z){
-    return window.ShanevDownload.requestBlobDownload(u,n,v||'click',z||-1); },
+  requestBlobDownload:function(u,n,v,z,st){
+    return window.ShanevDownload.requestBlobDownload(u,n,v||'click',z||-1,st||'B,C'); },
+  strategyDiag:function(i,st,ev,d){
+    try{ window.ShanevDownload.strategyDiag(i,st,ev,d||''); }catch(e){} },
+  strategyState:function(i,st){
+    try{ return window.ShanevDownload.strategyState(i,st); }catch(e){ return 2; } },
   blobCaptureState:function(i){
     return window.ShanevDownload.blobCaptureState(i); },
   diag:function(k,d){
@@ -388,12 +505,12 @@ var bridge={
   recordFormCaptureFailure:function(u,k,t){
     try{ window.ShanevDownload.recordFormCaptureFailure(u,k,t); }
     catch(e){} },
-  beginBlob:function(i,n,m,z){
-    return window.ShanevDownload.beginBlob(i,n,m,z); },
-  chunkBlob:function(i,c,l){
-    return window.ShanevDownload.chunkBlob(i,c,l); },
-  onBlobError:function(i,s){
-    window.ShanevDownload.onBlobError(i,s); },
+  beginBlob:function(i,n,m,z,st){
+    return window.ShanevDownload.beginBlob(i,n,m,z,st||'B'); },
+  chunkBlob:function(i,c,l,st){
+    return window.ShanevDownload.chunkBlob(i,c,l,st||'B'); },
+  onBlobError:function(i,s,st,d){
+    window.ShanevDownload.onBlobError(i,s,st||'B',d||''); },
   clickDetected:function(k,u,n,z){
     window.ShanevDownload.clickDetected(k,u,n,z||-1); }
 };
@@ -446,91 +563,92 @@ try{
 // the stream call in the MAIN frame: blobs created in iframes
 // (artifact/file previews are cross-origin iframes on AI sites)
 // were never found there.
-var pendingResolved={};
 var streamingIds={};
-// Hand the Blob itself to the top frame, synchronously, at click
-// time. The chunk loop is JS-driven (slice -> arrayBuffer -> next),
-// so it dies with its frame: AI sites close the artifact panel /
-// remove the cross-origin iframe right after a download click, and
-// a stream running in that iframe stops mid-file with the banner
-// stuck (the v1.0.26 device symptom: approval and beginBlob ack
-// were fixed, chunks still stopped). A Blob is structured-cloneable,
-// so one postMessage call enqueues ownership transfer to the
-// long-lived top frame; even if this iframe is removed in the same
-// task, the queued message still delivers and the top frame streams
-// from its own capture script. Returns true when handed off.
+// REMOVE-AFTER-PROOF: redundant capture strategies raced in
+// parallel, each into its own native cache file. First complete
+// verified file wins; native cancels the losers and logs which
+// strategy won/failed and why. Delete losing strategies once
+// device logs prove the winner.
+//   A transfer Blob to top frame, stream there
+//   B stream resolved Blob object in originating frame
+//   C independent fetch(blobUrl) immediately, stream result
+//   D stream registry object (createObjectURL hook) directly
+//   E anchor-click intercept (detection; logged, no bytes)
+function strategyFail(id,st,reason){
+  try{ bridge.onBlobError(id,'captured',st,String(reason||'failed').slice(0,120)); }catch(e){}
+}
 function transferToTop(id,url,name,via,blob){
-  if(window.top===window) return false;
+  if(window.top===window){ strategyFail(id,'A','top-frame'); return false; }
   try{
+    bridge.strategyDiag(id,'A','start','iframe-to-top');
     window.top.postMessage({__shanevBlobTransfer:1,id:id,url:url,
-      name:name||'',via:via||'click',blob:blob},'*');
-    bridge.diag('blob-transfer-send',location.host);
-  }catch(e){ return false; }
-  // If the top frame has no capture script (loaded before install,
-  // no document-start), nobody begins the capture. While this frame
-  // is still alive, fall back to streaming locally after 1.5 s;
-  // native beginBlob/chunkBlob return values arbitrate any race
-  // where both frames stream the same id.
+      name:name||'',via:via||'click',blob:blob,strategy:'A'},'*');
+  }catch(e){ strategyFail(id,'A','postMessage:'+(e&&e.name)); return false; }
   setTimeout(function(){
-    var state=0;
-    try{ state=bridge.blobCaptureState(id); }catch(e){}
-    if(state===0){
-      bridge.diag('blob-transfer-noack',String(id));
-      window.__shanevStreamBlobObject(id,url,name||'',blob);
-    }
+    var state=2;
+    try{ state=bridge.strategyState(id,'A'); }catch(e){}
+    if(state===0) strategyFail(id,'A','no-ack-1500ms');
   },1500);
   return true;
 }
 window.__shanevStartBlobDownload=function(url,name,via){
-  // Resolve the Blob NOW, at click time. Registry hits are already
-  // safe from revokeObjectURL; a registry miss (worker/iframe-minted
-  // or pre-capture blob) is fetched immediately, before the site
-  // revokes the URL or tears the frame down.
-  var resolved=null;
-  try{
-    if(blobs[url]) resolved=blobs[url];
-    else resolved=fetch(url).then(function(r){
-      if(!r.ok) throw new Error('blob fetch '+r.status);
+  var registryBlob=blobs[url]||null;
+  var isIframe=window.top!==window;
+  var expected=['B','C','E'];
+  if(isIframe) expected.unshift('A');
+  if(registryBlob) expected.push('D');
+  var knownSize=(registryBlob&&registryBlob.size)||-1;
+  // Strategy C fetch starts NOW, before native round-trip, so a
+  // revoke/teardown right after the click races against an
+  // already in-flight read. A second independent fetch feeds B/A
+  // when there is no registry object.
+  function fetchBlob(){
+    return fetch(url).then(function(r){
+      if(!r.ok) throw new Error('fetch-'+r.status);
       return r.blob();
     });
-    if(resolved&&resolved.catch) resolved.catch(function(){});
-  }catch(e){}
-  var knownSize=(blobs[url]&&blobs[url].size)||-1;
-  var id;
-  try{ id=bridge.requestBlobDownload(url,name||'',via||'click',knownSize); }
-  catch(e){ return; }
-  if(!id||id<=0) return; // deduped natively
-  // Capture starts immediately, in parallel with any approval
-  // dialog: native streams into app-private cache and only the
-  // final copy to Downloads waits for the user's decision. The old
-  // flow polled approval on a 150 ms interval in this frame, so a
-  // dialog (or a hidden/dying frame throttling that interval) held
-  // the whole transfer hostage.
-  function deliver(blob){
-    if(transferToTop(id,url,name,via,blob)) return;
-    window.__shanevStreamBlobObject(id,url,name||'',blob);
   }
-  if(resolved&&typeof resolved.then==='function'){
-    pendingResolved[id]=resolved;
-    resolved.then(function(blob){
-      delete pendingResolved[id];
-      deliver(blob);
-    }).catch(function(){
-      delete pendingResolved[id];
-      try{ bridge.onBlobError(id,'captured'); }catch(e){}
+  var fetchC=null, fetchB=null;
+  try{ fetchC=fetchBlob(); fetchC.catch(function(){}); }catch(e){}
+  if(!registryBlob){
+    try{ fetchB=fetchBlob(); fetchB.catch(function(){}); }catch(e){}
+  }
+  var id;
+  try{ id=bridge.requestBlobDownload(url,name||'',via||'click',
+    knownSize,expected.join(',')); }
+  catch(e){ return; }
+  if(!id||id<=0) return;
+  bridge.strategyDiag(id,'E','detected','via='+(via||'click'));
+  // D: registry object, immediate, immune to revoke.
+  if(registryBlob){
+    bridge.strategyDiag(id,'D','start','registry-hit');
+    window.__shanevStreamBlobObject(id,url,name||'',registryBlob,'D');
+  }
+  // C: independent fetch result.
+  if(fetchC){
+    bridge.strategyDiag(id,'C','start','fetch-immediate');
+    fetchC.then(function(blob){
+      window.__shanevStreamBlobObject(id,url,name||'',blob,'C');
+    }).catch(function(e){ strategyFail(id,'C',e&&e.message); });
+  } else strategyFail(id,'C','fetch-unavailable');
+  // A+B: resolved object (registry or fetchB).
+  function deliverAB(blob){
+    if(isIframe) transferToTop(id,url,name,via,blob);
+    bridge.strategyDiag(id,'B','start','origin-stream');
+    window.__shanevStreamBlobObject(id,url,name||'',blob,'B');
+  }
+  if(registryBlob) deliverAB(registryBlob);
+  else if(fetchB){
+    fetchB.then(deliverAB).catch(function(e){
+      if(isIframe) strategyFail(id,'A','resolve:'+(e&&e.message));
+      strategyFail(id,'B','resolve:'+(e&&e.message));
     });
-  } else if(resolved){
-    deliver(resolved);
   } else {
-    try{ bridge.onBlobError(id,'captured'); }catch(e){}
+    if(isIframe) strategyFail(id,'A','resolve-unavailable');
+    strategyFail(id,'B','resolve-unavailable');
   }
 };
-// Top frame receives blobs transferred out of dying iframes and
-// streams them from here. Duck-typed Blob check: a structured
-// clone arrives as this realm's Blob, but instanceof across realms
-// is not guaranteed. A forged message gains a site nothing it
-// could not already do with a programmatic anchor click, and
-// native only accepts ids it allocated itself.
+// Top frame receives strategy-A blobs and streams them here.
 try{
   window.addEventListener('message',function(ev){
     try{
@@ -541,14 +659,11 @@ try{
       if(!blob||typeof blob.size!=='number'||
           typeof blob.slice!=='function') return;
       if(!d.id||d.id<=0) return;
-      bridge.diag('blob-transfer-recv',location.host);
-      // Keep the blob in the top registry under its URL so a
-      // native retry (evaluated in the main frame) can re-stream
-      // it even though the originating iframe is gone.
+      bridge.strategyDiag(d.id,'A','recv','top-frame');
       if(d.url&&String(d.url).indexOf('blob:')===0)
         remember(String(d.url),blob);
       window.__shanevStreamBlobObject(d.id,String(d.url||''),
-        String(d.name||''),blob);
+        String(d.name||''),blob,'A');
     }catch(e){}
   });
 }catch(e){}
@@ -928,35 +1043,34 @@ document.addEventListener('submit',function(ev){
 // The loop is promise-driven (no timers), so a merely hidden frame
 // keeps flowing; native return values stop the loop promptly when
 // the download was cancelled or another frame won the same id.
-window.__shanevStreamBlobObject=function(id,url,name,blob){
-  if(streamingIds[id]) return; // one stream per id per frame
-  streamingIds[id]=true;
-  function fail(stage){
-    delete streamingIds[id];
-    try{bridge.onBlobError(id,stage);}catch(e){}
+window.__shanevStreamBlobObject=function(id,url,name,blob,strategy){
+  var st=strategy||'B';
+  var key=id+':'+st;
+  if(streamingIds[key]) return;
+  streamingIds[key]=true;
+  function fail(stage,reason){
+    delete streamingIds[key];
+    try{bridge.onBlobError(id,stage,st,String(reason||stage).slice(0,120));}catch(e){}
   }
   var mime=blob.type||'application/octet-stream';
-  // File objects carry their own name when the anchor has none.
   var fileName=name||blob.name||'';
   var accepted=false;
-  try{ accepted=bridge.beginBlob(id,fileName,mime,blob.size); }
-  catch(e){ fail('captured'); return; }
-  if(!accepted){ delete streamingIds[id]; return; }
+  try{ accepted=bridge.beginBlob(id,fileName,mime,blob.size,st); }
+  catch(e){ fail('captured','begin:'+(e&&e.name)); return; }
+  if(!accepted){ delete streamingIds[key]; return; }
   var CHUNK=256*1024; var offset=0;
   function finish(){
-    delete streamingIds[id];
+    delete streamingIds[key];
     if(url) forget(url);
   }
   function next(){
     if(offset>=blob.size){
-      try{ bridge.chunkBlob(id,'',true); }catch(e){}
+      try{ bridge.chunkBlob(id,'',true,st); }catch(e){}
       finish();
       return;
     }
     var slice=blob.slice(offset,offset+CHUNK);
     offset+=CHUNK;
-    // arrayBuffer() is missing on older WebViews; FileReader is
-    // the community fallback for reading blob bytes in-page.
     var readSlice=slice.arrayBuffer?slice.arrayBuffer():
       new Promise(function(resolve,reject){
         var reader=new FileReader();
@@ -972,54 +1086,22 @@ window.__shanevStreamBlobObject=function(id,url,name,blob){
       }
       var last=offset>=blob.size;
       var cont=false;
-      try{ cont=bridge.chunkBlob(id,btoa(bin),last); }
-      catch(e){ fail('data'); return; }
+      try{ cont=bridge.chunkBlob(id,btoa(bin),last,st); }
+      catch(e){ fail('data','chunk:'+(e&&e.name)); return; }
       if(last||!cont){ finish(); return; }
       next();
-    }).catch(function(){ fail('data'); });
+    }).catch(function(e){ fail('data','read:'+(e&&e.name)); });
   }
   if(blob.size===0){
-    try{ bridge.chunkBlob(id,'',true); }catch(e){}
+    try{ bridge.chunkBlob(id,'',true,st); }catch(e){}
     finish();
   } else next();
 };
-// Native asks JS to stream a captured blob/data URL by download id
-// (retry / DownloadListener-only path, evaluated in the main frame).
+// Native retry / DownloadListener path, evaluated in main frame:
+// re-run the whole strategy race (native dedupe/arbitration makes
+// already-running attempts harmless).
 window.__shanevStreamBlob=function(id,url,name){
-  function fail(stage){ try{bridge.onBlobError(id,stage);}catch(e){} }
-  var began=false;
-  function stream(blob){
-    if(began) return; // ack-retry must never double-stream
-    began=true;
-    window.__shanevStreamBlobObject(id,url,name,blob);
-  }
-  setTimeout(function(){
-    if(began) return;
-    var state=0;
-    try{ state=bridge.blobCaptureState(id); }catch(e){}
-    if(state!==0) return;
-    // No beginBlob ack within 3 s: the prefetch promise hung or the
-    // frame lost the blob. Retry once from registry/fetch; native
-    // watchdog errors the entry if this also produces nothing.
-    try{ bridge.diag('stream-ack-retry',String(id)); }catch(e){}
-    try{
-      if(blobs[url]){ stream(blobs[url]); return; }
-      fetch(url).then(function(r){return r.blob();})
-        .then(stream).catch(function(){ fail('captured'); });
-    }catch(e){ fail('captured'); }
-  },3000);
-  try{
-    var pre=pendingResolved[id];
-    if(pre){
-      delete pendingResolved[id];
-      if(typeof pre.then!=='function'){ stream(pre); return; }
-      pre.then(stream).catch(function(){ fail('captured'); });
-      return;
-    }
-    if(blobs[url]){ stream(blobs[url]); return; }
-    fetch(url).then(function(r){return r.blob();})
-      .then(stream).catch(function(){ fail('captured'); });
-  }catch(e){ fail('captured'); }
+  window.__shanevStartBlobDownload(url,name,'retry');
 };
 })();
 """.trimIndent()
@@ -1030,7 +1112,9 @@ class FileDownloadBridge(
     private val context: Context,
     private val profileIdProvider: () -> String?,
     private val sourceLabel: String,
-    private val askBeforeDownload: () -> Boolean
+    private val askBeforeDownload: () -> Boolean,
+    private val destination: () -> FileDownloads.DestinationConfig =
+        { FileDownloads.DestinationConfig() }
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val ids = FileDownloads.sharedIds
@@ -1179,6 +1263,110 @@ class FileDownloadBridge(
         log("diag", "${kind ?: "?"} $safe surface=$sourceLabel")
     }
 
+    // REMOVE-AFTER-PROOF: strategy race arbitration helpers.
+    private fun attemptKey(id: Long, strategy: String) =
+        "$id:$strategy"
+
+    private fun diagEntry(id: Long, event: String) {
+        blobEntries[id]?.let { DownloadStore.diag(it, event) }
+            ?: log("diag", "blob id=$id $event")
+    }
+
+    private fun cancelAttempts(id: Long, except: String? = null) {
+        FileDownloads.sharedAttempts.entries
+            .filter { it.key.startsWith("$id:") &&
+                it.value.strategy != except }
+            .forEach { (key, attempt) ->
+                FileDownloads.sharedAttempts.remove(key)
+                synchronized(attempt) {
+                    if (!attempt.captureDone) {
+                        attempt.done = true
+                        discardActive(attempt)
+                    }
+                }
+                diagEntry(
+                    id,
+                    "strategy ${attempt.strategy} cancelled " +
+                        "bytes=${attempt.receivedBytes}/" +
+                        "${attempt.totalBytes} " +
+                        "chunks=${attempt.chunkCount}"
+                )
+            }
+    }
+
+    /** Mark a strategy failed; final error only if all failed. */
+    private fun strategyFailed(
+        id: Long, strategy: String, stage: String, reason: String
+    ) {
+        if (FileDownloads.sharedWinner.containsKey(id)) {
+            diagEntry(
+                id,
+                "strategy $strategy late-fail ignored " +
+                    "winner=${FileDownloads.sharedWinner[id]} " +
+                    "reason=$reason"
+            )
+            return
+        }
+        val failed = FileDownloads.sharedFailedStrategies
+            .computeIfAbsent(id) {
+                Collections.newSetFromMap(
+                    ConcurrentHashMap<String, Boolean>()
+                )
+            }
+        failed.add(strategy)
+        diagEntry(
+            id,
+            "strategy $strategy FAILED stage=$stage reason=$reason " +
+                "failed=${failed.sorted()} expected=" +
+                "${FileDownloads.sharedExpected[id]?.sorted()}"
+        )
+        val expected = (FileDownloads.sharedExpected[id]
+            ?: setOf("B", "C")) - "E"
+        val activeAttempts = FileDownloads.sharedAttempts.keys
+            .count { it.startsWith("$id:") }
+        if (DownloadLogic.allStrategiesFailed(
+                expected, failed, activeAttempts,
+                FileDownloads.sharedWinner.containsKey(id)
+            )
+        ) {
+            val entryId = blobEntries[id]
+            diagEntry(id, "ALL strategies failed stage=$stage")
+            entryId?.let {
+                DownloadStore.error(
+                    it, stage,
+                    "All download strategies failed " +
+                        "(${failed.sorted().joinToString(",")})"
+                )
+            }
+            FileDownloads.toast(
+                context, "Could not save the file ($stage stage)."
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun strategyDiag(
+        id: Long, strategy: String?, event: String?, detail: String?
+    ) {
+        val safe = (detail ?: "").take(100)
+            .replace(Regex("[^A-Za-z0-9._: /=-]"), "_")
+        diagEntry(
+            id,
+            "strategy ${strategy ?: "?"} ${event ?: "?"} $safe"
+        )
+    }
+
+    @JavascriptInterface
+    fun strategyState(id: Long, strategy: String?): Int = when {
+        FileDownloads.sharedWinner[id] == strategy -> 1
+        FileDownloads.sharedAttempts
+            .containsKey(attemptKey(id, strategy ?: "B")) -> 1
+        FileDownloads.sharedFailedStrategies[id]
+            ?.contains(strategy) == true -> 2
+        blobEntries.containsKey(id) -> 0
+        else -> 2
+    }
+
     // Save-approval state per blob download id: 0 decision pending
     // (dialog/SAF picker), 1 approved, -1 cancelled. Capture into
     // cache no longer waits for this: it starts at click time, in
@@ -1225,6 +1413,12 @@ class FileDownloadBridge(
     @JavascriptInterface
     fun requestBlobDownload(
         url: String, suggestedName: String?, via: String?, size: Long
+    ): Long = requestBlobDownload(url, suggestedName, via, size, "B,C")
+
+    @JavascriptInterface
+    fun requestBlobDownload(
+        url: String, suggestedName: String?, via: String?, size: Long,
+        strategies: String?
     ): Long {
         val now = System.currentTimeMillis()
         val previous = recentBlobUrls.put(url, now)
@@ -1243,8 +1437,18 @@ class FileDownloadBridge(
             sourceLabel, totalBytes = size
         )
         blobEntries[id] = entryId
+        // REMOVE-AFTER-PROOF: expected strategy set for race.
+        FileDownloads.sharedExpected[id] =
+            DownloadLogic.parseStrategies(strategies)
+        DownloadStore.diag(
+            entryId,
+            "click detected via=${via ?: "click"} size=$size " +
+                "strategies=" +
+                "${FileDownloads.sharedExpected[id]?.sorted()}"
+        )
         DownloadStore.registerCancel(entryId) {
             approvals[id] = -1
+            cancelAttempts(id)
             active.remove(id)?.let { entry ->
                 synchronized(entry) {
                     entry.done = true
@@ -1269,6 +1473,19 @@ class FileDownloadBridge(
         // whichever way the save decision goes; the ack watchdog
         // therefore arms now, not after the dialog.
         scheduleAckWatchdog(id, url, suggestedName, entryId)
+        val dest = destination()
+        log(
+            "storage",
+            "destination mode=${dest.mode} blob id=$id"
+        )
+        if (dest.mode == DownloadDestinationMode.ASK) {
+            // Capture first, ask where to put it afterwards --
+            // exactly what the user asked for. Approval stays
+            // pending; chunkBlob launches the SAF picker when
+            // the bytes are safely in native cache.
+            log("waiting", "blob id=$id destination=ask-after-capture")
+            return id
+        }
         if (!askBeforeDownload()) {
             approvals[id] = 1
             log("approved", "blob id=$id auto")
@@ -1288,6 +1505,7 @@ class FileDownloadBridge(
                 },
                 onCancelled = {
                     approvals[id] = -1
+                    cancelAttempts(id)
                     active.remove(id)?.let { entry ->
                         synchronized(entry) {
                             entry.done = true
@@ -1338,25 +1556,37 @@ class FileDownloadBridge(
     private fun approveBlobToSaf(id: Long, name: String?) {
         val activity = context as? MainActivity
         if (activity == null) {
+            // No picker possible: fall back to automatic saving
+            // rather than stranding a captured file.
+            log("storage", "saf picker unavailable blob id=$id auto")
             approvals[id] = 1
             maybeStartSave(id)
             return
         }
         val fileName = DownloadLogic.sanitiseFileName(name, null)
+        DownloadStore.registerRetry(blobEntries[id] ?: -1) {
+            approvals[id] = 0
+            approveBlobToSaf(id, name)
+        }
         activity.launchCreateDocument(fileName, "*/*") { uri ->
             if (uri == null) {
-                approvals[id] = -1
-                active.remove(id)?.let { entry ->
-                    synchronized(entry) {
-                        entry.done = true
-                        discardActive(entry)
-                    }
+                // Picker cancelled: the captured cache is KEPT.
+                // Retry reopens the picker; nothing is discarded
+                // just because a location was not chosen yet.
+                approvals[id] = 0
+                blobEntries[id]?.let { entryId ->
+                    DownloadStore.error(
+                        entryId, "storage",
+                        "No save location chosen. " +
+                            "Tap Retry to choose where to save " +
+                            fileName
+                    )
                 }
-                blobEntries[id]?.let { DownloadStore.cancelled(it) }
-                log("cancelled", "saf blob id=$id")
+                log("waiting", "saf picker cancelled blob id=$id cache kept")
             } else {
                 safTargets[id] = uri
                 approvals[id] = 1
+                log("approved", "blob id=$id saf")
                 maybeStartSave(id)
             }
         }
@@ -1382,77 +1612,104 @@ class FileDownloadBridge(
     @JavascriptInterface
     fun beginBlob(
         id: Long, name: String?, mime: String?, size: Long
+    ): Boolean = beginBlob(id, name, mime, size, "B")
+
+    /**
+     * REMOVE-AFTER-PROOF: one labelled capture attempt. Parallel
+     * attempts each write their own cache file; first verified
+     * complete attempt wins (see chunkBlob promotion).
+     */
+    @JavascriptInterface
+    fun beginBlob(
+        id: Long, name: String?, mime: String?, size: Long,
+        strategy: String?
     ): Boolean {
+        val st = strategy?.uppercase()
+            ?.takeIf { it in DownloadLogic.CAPTURE_STRATEGIES } ?: "B"
         val entryId = blobEntries[id]
         if (entryId == null || approvals[id] == -1) {
-            log("diag", "begin-unknown blob id=$id")
+            diagEntry(id, "strategy $st begin-rejected unknown/cancelled")
             return false
         }
-        if (active.containsKey(id) ||
-            active.values.any { it.entryId == entryId && !it.done }
-        ) {
-            log("diag", "begin-duplicate blob id=$id")
+        if (FileDownloads.sharedWinner.containsKey(id)) {
+            diagEntry(
+                id,
+                "strategy $st begin-rejected winner=" +
+                    "${FileDownloads.sharedWinner[id]}"
+            )
+            return false
+        }
+        val key = attemptKey(id, st)
+        if (FileDownloads.sharedAttempts.containsKey(key)) {
+            diagEntry(id, "strategy $st begin-duplicate")
             return false
         }
         FileDownloads.sharedBeginSeen.add(id)
-        // Prune retained begin acks by age (ids are monotonic).
         if (FileDownloads.sharedBeginSeen.size > 128) {
             FileDownloads.sharedBeginSeen.removeIf { it < id - 64 }
         }
         val mimeType = mime?.takeIf { it.isNotBlank() }
             ?: "application/octet-stream"
         val fileName = DownloadLogic.sanitiseFileName(name, mimeType)
-        log(
-            "metadata",
-            "blob id=$id name=$fileName mime=$mimeType size=$size"
-        )
         return runCatching {
             val dir = File(context.cacheDir, "shanev-downloads")
             dir.mkdirs()
             val cacheFile = File.createTempFile(
-                "blob-$id-", ".part", dir
+                "blob-$id-$st-", ".part", dir
             )
             val out = BufferedOutputStream(
                 FileOutputStream(cacheFile), 256 * 1024
             )
-            active[id] = FileDownloads.ActiveBlob(
-                fileName, mimeType, cacheFile, out, entryId, size
-            )
+            FileDownloads.sharedAttempts[key] =
+                FileDownloads.ActiveBlob(
+                    fileName, mimeType, cacheFile, out, entryId, size,
+                    strategy = st
+                )
             DownloadStore.rename(entryId, fileName, mimeType)
             DownloadStore.stage(
                 entryId, "capture", "Downloads/$fileName"
             )
             DownloadStore.progress(entryId, 0, size, stage = "capture")
-            log(
-                "streaming",
-                "blob id=$id stage=capture bytes=0/$size chunks=0"
+            diagEntry(
+                id,
+                "strategy $st begin name=$fileName mime=$mimeType " +
+                    "size=$size"
             )
             true
-        }.getOrElse {
-            log("failed:storage", "blob id=$id capture-cache")
-            DownloadStore.error(
-                entryId, "storage",
-                "Could not create the temporary file"
+        }.getOrElse { e ->
+            diagEntry(
+                id,
+                "strategy $st begin FAILED " +
+                    "${e.javaClass.simpleName}:${e.message?.take(80)}"
             )
-            FileDownloads.toast(
-                context, "Could not save the file (storage)."
-            )
+            strategyFailed(id, st, "storage", "capture-cache")
             false
         }
     }
 
-    /**
-     * One base64 chunk from JS. Returns whether JS should keep
-     * sending (false: cancelled, superseded, or final chunk).
-     * Byte log is throttled -- first chunk, every 1 MB, last -- so
-     * latest.log proves whether chunks flowed and where they
-     * stopped, without flooding on large files.
-     */
     @JavascriptInterface
     fun chunkBlob(
         id: Long, base64Chunk: String?, isLast: Boolean
+    ): Boolean = chunkBlob(id, base64Chunk, isLast, "B")
+
+    /**
+     * REMOVE-AFTER-PROOF: chunk for one labelled attempt. First
+     * byte, chunk count and completion are logged per strategy;
+     * first complete+size-verified attempt is promoted to the
+     * winner and every other attempt is cancelled/deleted.
+     */
+    @JavascriptInterface
+    fun chunkBlob(
+        id: Long, base64Chunk: String?, isLast: Boolean,
+        strategy: String?
     ): Boolean {
-        val entry = active[id] ?: return false
+        val st = strategy?.uppercase()
+            ?.takeIf { it in DownloadLogic.CAPTURE_STRATEGIES } ?: "B"
+        val key = attemptKey(id, st)
+        val entry = FileDownloads.sharedAttempts[key] ?: run {
+            // Winner already promoted: losers stop here.
+            return false
+        }
         synchronized(entry) {
             if (entry.done || entry.captureDone) return false
             return runCatching {
@@ -1468,14 +1725,22 @@ class FileDownloadBridge(
                         entry.entryId, entry.receivedBytes,
                         entry.totalBytes, stage = "capture"
                     )
+                    if (entry.chunkCount == 1L) {
+                        diagEntry(
+                            id,
+                            "strategy $st first-byte " +
+                                "bytes=${entry.receivedBytes}/" +
+                                "${entry.totalBytes}"
+                        )
+                    }
                     if (entry.chunkCount == 1L || isLast ||
                         entry.receivedBytes - entry.lastLoggedBytes >=
                         1024 * 1024
                     ) {
                         entry.lastLoggedBytes = entry.receivedBytes
-                        log(
-                            "streaming",
-                            "blob id=$id stage=capture " +
+                        diagEntry(
+                            id,
+                            "strategy $st streaming " +
                                 "bytes=${entry.receivedBytes}/" +
                                 "${entry.totalBytes} " +
                                 "chunks=${entry.chunkCount}"
@@ -1486,9 +1751,9 @@ class FileDownloadBridge(
                 entry.captureDone = true
                 entry.out.flush()
                 entry.out.close()
-                log(
-                    "captured",
-                    "blob id=$id stage=capture " +
+                diagEntry(
+                    id,
+                    "strategy $st capture-done " +
                         "bytes=${entry.receivedBytes}/" +
                         "${entry.totalBytes} " +
                         "chunks=${entry.chunkCount}"
@@ -1496,31 +1761,42 @@ class FileDownloadBridge(
                 if (entry.totalBytes > 0 &&
                     entry.receivedBytes != entry.totalBytes
                 ) {
-                    // Truncated stream (frame died but a final
-                    // chunk still arrived, or JS bug): never save
-                    // a partial file as if it were complete.
+                    FileDownloads.sharedAttempts.remove(key)
                     entry.done = true
-                    active.remove(id)
                     discardActive(entry)
-                    log(
-                        "failed:data",
-                        "blob id=$id incomplete " +
-                            "${entry.receivedBytes}/${entry.totalBytes}"
-                    )
-                    DownloadStore.error(
-                        entry.entryId, "data",
-                        "The page sent an incomplete file " +
-                            "(${entry.receivedBytes} of " +
-                            "${entry.totalBytes} bytes)"
-                    )
-                    FileDownloads.toast(
-                        context,
-                        "Could not save the file (incomplete)."
+                    strategyFailed(
+                        id, st, "data",
+                        "incomplete ${entry.receivedBytes}/" +
+                            "${entry.totalBytes}"
                     )
                     return@runCatching false
                 }
-                // Retry from cache from now on: the page/frame may
-                // be long gone, the bytes are already native.
+                // Winner promotion: exactly one strategy wins.
+                synchronized(FileDownloads.sharedWinner) {
+                    if (FileDownloads.sharedWinner.containsKey(id)) {
+                        FileDownloads.sharedAttempts.remove(key)
+                        entry.done = true
+                        discardActive(entry)
+                        diagEntry(
+                            id,
+                            "strategy $st completed but lost to " +
+                                "${FileDownloads.sharedWinner[id]}"
+                        )
+                        return@runCatching false
+                    }
+                    FileDownloads.sharedWinner[id] = st
+                }
+                FileDownloads.sharedAttempts.remove(key)
+                active[id] = entry
+                DownloadStore.strategyWinner(entry.entryId, st)
+                diagEntry(
+                    id,
+                    "strategy $st WINNER bytes=${entry.receivedBytes} " +
+                        "chunks=${entry.chunkCount} " +
+                        "elapsedMs=" +
+                        "${System.currentTimeMillis() - entry.startedAt}"
+                )
+                cancelAttempts(id, except = st)
                 DownloadStore.registerRetry(entry.entryId) {
                     if (!entry.cacheFile.exists()) {
                         DownloadStore.error(
@@ -1538,14 +1814,18 @@ class FileDownloadBridge(
                 }
                 if (approvals[id] == 1) {
                     maybeStartSave(id)
-                } else if (approvals[id] == 0) {
-                    // Captured, waiting on the dialog/SAF picker.
-                    // WAITING never stall-labels; the dialog owns
-                    // this state.
+                } else if (approvals[id] == 0 &&
+                    destination().mode ==
+                    DownloadDestinationMode.ASK
+                ) {
                     DownloadStore.stage(entry.entryId, "waiting")
-                    log(
-                        "waiting",
-                        "blob id=$id stage=approval " +
+                    diagEntry(id, "captured winner=$st asking destination")
+                    main.post { approveBlobToSaf(id, entry.fileName) }
+                } else if (approvals[id] == 0) {
+                    DownloadStore.stage(entry.entryId, "waiting")
+                    diagEntry(
+                        id,
+                        "captured winner=$st waiting approval " +
                             "bytes=${entry.receivedBytes}"
                     )
                 } else {
@@ -1554,23 +1834,17 @@ class FileDownloadBridge(
                     discardActive(entry)
                 }
                 false
-            }.getOrElse {
+            }.getOrElse { e ->
+                FileDownloads.sharedAttempts.remove(key)
                 entry.done = true
-                active.remove(id)
                 discardActive(entry)
-                DownloadStore.error(
-                    entry.entryId, "data",
-                    "Data transfer from the page failed"
-                )
-                log(
-                    "failed:data",
-                    "blob id=$id bytes=${entry.receivedBytes}/" +
+                strategyFailed(
+                    id, st, "data",
+                    "${e.javaClass.simpleName}:" +
+                        "${e.message?.take(80)} " +
+                        "bytes=${entry.receivedBytes}/" +
                         "${entry.totalBytes} " +
                         "chunks=${entry.chunkCount}"
-                )
-                FileDownloads.toast(
-                    context,
-                    "Could not save the file (data transfer)."
                 )
                 false
             }
@@ -1599,153 +1873,264 @@ class FileDownloadBridge(
     private fun saveCapturedBlob(
         id: Long, entry: FileDownloads.ActiveBlob
     ) {
-        var pending: FileDownloads.PendingFile? = null
-        var savedUri: Uri? = null
-        var savedPath = "Downloads/${entry.fileName}"
-        var lastLogged = 0L
-        val result = runCatching {
-            val safUri = entry.safUri ?: safTargets.remove(id)
-                .also { entry.safUri = it }
-            val target = if (safUri != null) {
-                val out = context.contentResolver
-                    .openOutputStream(safUri, "wt")
-                    ?: error("storage: could not open chosen location")
-                FileDownloads.PendingFile(
-                    safUri, null, out, entry.fileName
+        val safUri = entry.safUri ?: safTargets.remove(id)
+            .also { entry.safUri = it }
+        saveCacheFile(
+            entryId = entry.entryId,
+            fileName = entry.fileName,
+            mimeType = entry.mimeType,
+            cacheFile = entry.cacheFile,
+            totalBytes = entry.receivedBytes,
+            chosenDocument = safUri,
+            isCancelled = { entry.done },
+            onSaved = { copied, path, uri ->
+                active.remove(id)
+                discardActive(entry)
+                log("saved", "blob id=$id ${entry.fileName} bytes=$copied path=$path")
+                DownloadStore.done(
+                    entry.entryId, path, uri, entry.mimeType, copied
                 )
-            } else {
-                FileDownloads.openDownloadsTarget(
-                    context, entry.fileName, entry.mimeType
+                FileDownloads.toast(
+                    context, "Saved ${entry.fileName} to $path"
                 )
-            }
-            pending = target
-            savedUri = target.uri
-            savedPath = target.displayPath
-            DownloadStore.stage(
-                entry.entryId, "saving", target.displayPath
-            )
-            DownloadStore.savingProgress(
-                entry.entryId, 0, entry.receivedBytes
-            )
-            log(
-                "saving",
-                "blob id=$id stage=saving " +
-                    "bytes=0/${entry.receivedBytes}"
-            )
-            var copied = 0L
-            FileInputStream(entry.cacheFile).use { input ->
-                val buffer = ByteArray(256 * 1024)
-                while (true) {
-                    if (entry.done) error("cancelled")
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    target.out.write(buffer, 0, read)
-                    copied += read
-                    DownloadStore.savingProgress(
-                        entry.entryId, copied, entry.receivedBytes
-                    )
-                    if (copied - lastLogged >= 1024 * 1024 ||
-                        copied == entry.receivedBytes
-                    ) {
-                        lastLogged = copied
-                        log(
-                            "saving",
-                            "blob id=$id stage=saving " +
-                                "bytes=$copied/" +
-                                "${entry.receivedBytes}"
-                        )
-                    }
+            },
+            onAskUser = {
+                // Every automatic destination refused; cache is
+                // intact, ask the user where to put it.
+                entry.saveStarted = false
+                approvals[id] = 0
+                main.post {
+                    showChooseLocationDialog(id, entry)
                 }
+            },
+            onFailed = { message ->
+                entry.saveStarted = false
+                DownloadStore.error(entry.entryId, "storage", message)
+                FileDownloads.toast(context, message)
             }
-            FileDownloads.finishTarget(context, target)
-            pending = null
-            copied
-        }
+        )
         if (entry.done) {
-            // Cancelled mid-copy: remove partial target + cache,
-            // entry already reads CANCELLED.
-            FileDownloads.discardTarget(context, pending)
             active.remove(id)
             discardActive(entry)
             log("cancelled", "blob id=$id during saving")
-            return
-        }
-        result.onSuccess { copied ->
-            active.remove(id)
-            discardActive(entry)
-            log(
-                "saved",
-                "blob id=$id ${entry.fileName} bytes=$copied"
-            )
-            // DONE only now: file is in storage.
-            DownloadStore.done(
-                entry.entryId, savedPath,
-                savedUri ?: entry.safUri, entry.mimeType, copied
-            )
-            FileDownloads.toast(
-                context,
-                "Saved ${entry.fileName} to $savedPath"
-            )
-        }.onFailure {
-            FileDownloads.discardTarget(context, pending)
-            entry.saveStarted = false
-            log(
-                "failed:storage",
-                "blob id=$id saving bytes=${entry.receivedBytes}"
-            )
-            DownloadStore.error(
-                entry.entryId, "storage",
-                "Could not finish writing the file"
-            )
-            FileDownloads.toast(
-                context, "Could not save the file (storage)."
-            )
         }
     }
 
-    @JavascriptInterface
-    fun onBlobError(id: Long, stage: String?) {
-        val entry = active[id]
-        if (entry != null && (entry.captureDone || entry.done)) {
-            // Capture already completed natively; a late JS error
-            // (e.g. from the frame that lost the transfer race)
-            // must not kill a file we already hold.
-            log("diag", "late-error blob id=$id stage=${stage ?: "?"}")
-            return
+    /** Post-capture "choose where to save" dialog; cache kept. */
+    private fun showChooseLocationDialog(
+        id: Long, entry: FileDownloads.ActiveBlob
+    ) {
+        DownloadStore.stage(entry.entryId, "waiting")
+        DownloadStore.registerRetry(entry.entryId) {
+            approvals[id] = 0
+            approveBlobToSaf(id, entry.fileName)
         }
-        active.remove(id)
-        if (entry != null) {
-            synchronized(entry) {
-                entry.done = true
-                discardActive(entry)
-            }
+        var settled = false
+        runCatching {
+            AlertDialog.Builder(context)
+                .setTitle("Choose where to save")
+                .setMessage(
+                    "${entry.fileName} is downloaded but could " +
+                        "not be saved to Downloads automatically. " +
+                        "Choose a location to finish saving it."
+                )
+                .setPositiveButton("Choose location") { _, _ ->
+                    if (!settled) {
+                        settled = true
+                        approveBlobToSaf(id, entry.fileName)
+                    }
+                }
+                .setNegativeButton("Later") { _, _ ->
+                    if (!settled) {
+                        settled = true
+                        DownloadStore.error(
+                            entry.entryId, "storage",
+                            "Not saved yet. Tap Retry to choose " +
+                                "where to save ${entry.fileName}"
+                        )
+                    }
+                }
+                .setOnCancelListener {
+                    if (!settled) {
+                        settled = true
+                        DownloadStore.error(
+                            entry.entryId, "storage",
+                            "Not saved yet. Tap Retry to choose " +
+                                "where to save ${entry.fileName}"
+                        )
+                    }
+                }
+                .show()
+        }.onFailure {
+            // No window: go straight to the SAF picker queue.
+            approveBlobToSaf(id, entry.fileName)
         }
-        val entryId = entry?.entryId ?: blobEntries[id]
-        // A superseded id (watchdog retry) must not error the entry
-        // its replacement is now capturing into.
-        if (entryId != null && active.values.any {
-                it.entryId == entryId && !it.done
-            }
-        ) {
-            log("diag", "superseded-error blob id=$id")
-            return
-        }
-        log(
-            "failed:${stage ?: "captured"}",
-            "blob id=$id bytes=${entry?.receivedBytes ?: 0}/" +
-                "${entry?.totalBytes ?: -1} " +
-                "chunks=${entry?.chunkCount ?: 0}"
+    }
+
+    /**
+     * Copy a captured cache file through the layered destination
+     * chain. Each attempt is logged with its target and result;
+     * a failed attempt deletes only its own partial target, never
+     * the cache. ASK_USER is reported via [onAskUser] with the
+     * cache intact. Runs on a worker thread.
+     */
+    private fun saveCacheFile(
+        entryId: Long, fileName: String, mimeType: String,
+        cacheFile: File, totalBytes: Long, chosenDocument: Uri?,
+        isCancelled: () -> Boolean,
+        onSaved: (Long, String, Uri?) -> Unit,
+        onAskUser: () -> Unit,
+        onFailed: (String) -> Unit
+    ) {
+        val dest = destination()
+        val folderUri = dest.folderUri.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val attempts = DownloadLogic.saveAttempts(
+            dest.mode.name, chosenDocument != null, folderUri != null
         )
-        entryId?.let {
-            DownloadStore.error(
-                it, stage ?: "captured",
-                "The page could not provide the file " +
-                    "(${stage ?: "capture"} stage)"
-            )
+        log(
+            "storage",
+            "save file=$fileName bytes=$totalBytes mode=${dest.mode} " +
+                "attempts=${attempts.joinToString(",")}"
+        )
+        // REMOVE-AFTER-PROOF: save attempts labelled S1..Sn in
+        // order; keep only the destination that proves to work.
+        DownloadStore.diag(
+            entryId,
+            "save start file=$fileName bytes=$totalBytes " +
+                "mode=${dest.mode} attempts=" +
+                attempts.mapIndexed { i, a -> "S${i + 1}=$a" }
+                    .joinToString(",")
+        )
+        var lastError: String? = null
+        for ((attemptIndex, attempt) in attempts.withIndex()) {
+            val label = "S${attemptIndex + 1}"
+            if (isCancelled()) return
+            if (attempt == DownloadLogic.SaveAttempt.ASK_USER) {
+                DownloadStore.diag(
+                    entryId, "save $label=$attempt ask-user"
+                )
+                onAskUser()
+                return
+            }
+            var pending: FileDownloads.PendingFile? = null
+            val result = runCatching {
+                val target = when (attempt) {
+                    DownloadLogic.SaveAttempt.CHOSEN_DOCUMENT ->
+                        FileDownloads.openChosenDocumentTarget(
+                            context, chosenDocument!!, fileName
+                        )
+                    DownloadLogic.SaveAttempt.CHOSEN_FOLDER ->
+                        FileDownloads.openFolderTarget(
+                            context, folderUri!!, fileName,
+                            mimeType, dest.folderLabel
+                        )
+                    DownloadLogic.SaveAttempt.MEDIASTORE_DOWNLOADS ->
+                        FileDownloads.openDownloadsTarget(
+                            context, fileName, mimeType
+                        )
+                    DownloadLogic.SaveAttempt.APP_EXTERNAL_DOWNLOADS ->
+                        FileDownloads.openAppExternalTarget(
+                            context, fileName
+                        )
+                    DownloadLogic.SaveAttempt.ASK_USER ->
+                        error("unreachable")
+                }
+                pending = target
+                DownloadStore.stage(entryId, "saving", target.displayPath)
+                DownloadStore.savingProgress(entryId, 0, totalBytes)
+                var copied = 0L
+                var lastLogged = 0L
+                FileInputStream(cacheFile).use { input ->
+                    val buffer = ByteArray(256 * 1024)
+                    while (true) {
+                        if (isCancelled()) error("cancelled")
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        target.out.write(buffer, 0, read)
+                        copied += read
+                        DownloadStore.savingProgress(
+                            entryId, copied, totalBytes
+                        )
+                        if (copied - lastLogged >= 1024 * 1024 ||
+                            copied == totalBytes
+                        ) {
+                            lastLogged = copied
+                            DownloadStore.diag(
+                                entryId,
+                                "save $label=$attempt " +
+                                    "bytes=$copied/$totalBytes " +
+                                    "path=${target.displayPath}"
+                            )
+                        }
+                    }
+                }
+                check(copied == totalBytes || totalBytes <= 0) {
+                    "storage: copied $copied of $totalBytes bytes"
+                }
+                FileDownloads.finishTarget(context, target)
+                pending = null
+                Triple(copied, target.displayPath, target.uri)
+            }
+            result.onSuccess { (copied, path, uri) ->
+                DownloadStore.diag(
+                    entryId,
+                    "save $label=$attempt SAVED path=$path " +
+                        "bytes=$copied"
+                )
+                onSaved(copied, path, uri)
+                return
+            }.onFailure { e ->
+                FileDownloads.discardTarget(context, pending)
+                if (isCancelled()) return
+                lastError = e.message
+                DownloadStore.diag(
+                    entryId,
+                    "save $label=$attempt FAILED " +
+                        "${e.javaClass.simpleName}:" +
+                        "${e.message?.take(100)}"
+                )
+            }
         }
-        FileDownloads.toast(
-            context,
-            "Could not save the file (${stage ?: "capture"} stage)."
+        onFailed(
+            "Could not save $fileName to any location" +
+                (lastError?.let { " ($it)" } ?: "")
+        )
+    }
+
+    @JavascriptInterface
+    fun onBlobError(id: Long, stage: String?) =
+        onBlobError(id, stage, "B", "")
+
+    /**
+     * REMOVE-AFTER-PROOF: one strategy failed. Other attempts keep
+     * racing; final error only when every expected strategy has
+     * failed (see strategyFailed).
+     */
+    @JavascriptInterface
+    fun onBlobError(
+        id: Long, stage: String?, strategy: String?, detail: String?
+    ) {
+        val st = strategy?.uppercase()
+            ?.takeIf { it in DownloadLogic.CAPTURE_STRATEGIES } ?: "B"
+        val key = attemptKey(id, st)
+        val attempt = FileDownloads.sharedAttempts.remove(key)
+        if (attempt != null) {
+            synchronized(attempt) {
+                if (!attempt.captureDone) {
+                    attempt.done = true
+                    discardActive(attempt)
+                }
+            }
+        }
+        val safe = (detail ?: "").take(100)
+            .replace(Regex("[^A-Za-z0-9._: /=-]"), "_")
+        strategyFailed(
+            id, st, stage ?: "captured",
+            safe.ifBlank { "js-error" } +
+                " bytes=${attempt?.receivedBytes ?: 0}/" +
+                "${attempt?.totalBytes ?: -1} " +
+                "chunks=${attempt?.chunkCount ?: 0}"
         )
     }
 
@@ -2380,7 +2765,11 @@ class FileDownloadBridge(
         rec: RecordedRequest?, entryId: Long
     ) {
         val needsReplay = rec != null
-        if (chooseLocation) {
+        val dest = destination()
+        log("storage", "destination mode=${dest.mode} http $fileName")
+        if (chooseLocation ||
+            dest.mode == DownloadDestinationMode.ASK
+        ) {
             val activity = context as? MainActivity
             if (activity != null) {
                 activity.launchCreateDocument(
@@ -2405,6 +2794,14 @@ class FileDownloadBridge(
                 return
             }
         }
+        if (dest.mode == DownloadDestinationMode.FOLDER) {
+            Thread {
+                streamHttp(
+                    url, userAgent, rec, mimeType, fileName, null, entryId
+                )
+            }.start()
+            return
+        }
         if (needsReplay && rec != null) {
             log("captured", "replay ${rec.method} host=${hostOf(url)}")
             Thread {
@@ -2419,8 +2816,11 @@ class FileDownloadBridge(
             val request = DownloadManager.Request(Uri.parse(url)).apply {
                 setTitle(fileName)
                 setDescription("Downloading from $sourceLabel")
+                // Our own single in-place notification reports
+                // progress/completion; the system one on top of
+                // it was half the shade spam.
                 setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                    DownloadManager.Request.VISIBILITY_VISIBLE
                 )
                 setDestinationInExternalPublicDir(
                     Environment.DIRECTORY_DOWNLOADS, fileName
@@ -2446,12 +2846,111 @@ class FileDownloadBridge(
                 .start()
             FileDownloads.toast(context, "Downloading $fileName")
         }.onFailure {
-            log("failed:storage", "downloadmanager $fileName")
-            DownloadStore.error(
-                entryId, "storage", "Download could not start"
+            // DownloadManager refused (destination/OEM): fall
+            // back to native streaming into cache + layered save
+            // instead of failing the download outright.
+            log(
+                "storage",
+                "downloadmanager failed, native fallback $fileName"
             )
-            FileDownloads.toast(context, "Download could not start.")
+            Thread {
+                streamHttp(
+                    url, userAgent, rec, mimeType, fileName, null,
+                    entryId
+                )
+            }.start()
         }
+    }
+
+    /** Ask where to save an already-captured HTTP cache file. */
+    private fun showChooseLocationForCache(
+        entryId: Long, fileName: String, mimeType: String,
+        cacheFile: File, totalBytes: Long
+    ) {
+        fun pick() {
+            val activity = context as? MainActivity
+            if (activity == null) {
+                DownloadStore.error(
+                    entryId, "storage",
+                    "Downloaded but not saved. Tap Retry to " +
+                        "choose where to save $fileName"
+                )
+                return
+            }
+            activity.launchCreateDocument(fileName, "*/*") { uri ->
+                if (uri == null) {
+                    DownloadStore.error(
+                        entryId, "storage",
+                        "No save location chosen. Tap Retry to " +
+                            "choose where to save $fileName"
+                    )
+                } else {
+                    Thread {
+                        saveCacheFile(
+                            entryId, fileName, mimeType, cacheFile,
+                            totalBytes, uri,
+                            isCancelled = { false },
+                            onSaved = { copied, path, savedUri ->
+                                runCatching { cacheFile.delete() }
+                                DownloadStore.done(
+                                    entryId, path, savedUri,
+                                    mimeType, copied
+                                )
+                            },
+                            onAskUser = {
+                                main.post {
+                                    showChooseLocationForCache(
+                                        entryId, fileName, mimeType,
+                                        cacheFile, totalBytes
+                                    )
+                                }
+                            },
+                            onFailed = { message ->
+                                DownloadStore.error(
+                                    entryId, "storage", message
+                                )
+                            }
+                        )
+                    }.start()
+                }
+            }
+        }
+        DownloadStore.stage(entryId, "waiting")
+        DownloadStore.registerRetry(entryId) { main.post { pick() } }
+        var settled = false
+        runCatching {
+            AlertDialog.Builder(context)
+                .setTitle("Choose where to save")
+                .setMessage(
+                    "$fileName is downloaded but could not be " +
+                        "saved automatically. Choose a location " +
+                        "to finish saving it."
+                )
+                .setPositiveButton("Choose location") { _, _ ->
+                    if (!settled) { settled = true; pick() }
+                }
+                .setNegativeButton("Later") { _, _ ->
+                    if (!settled) {
+                        settled = true
+                        DownloadStore.error(
+                            entryId, "storage",
+                            "Not saved yet. Tap Retry to choose " +
+                                "where to save $fileName"
+                        )
+                    }
+                }
+                .setOnCancelListener {
+                    if (!settled) {
+                        settled = true
+                        DownloadStore.error(
+                            entryId, "storage",
+                            "Not saved yet. Tap Retry to choose " +
+                                "where to save $fileName"
+                        )
+                    }
+                }
+                .show()
+        }.onFailure { pick() }
     }
 
     /**
@@ -2478,7 +2977,7 @@ class FileDownloadBridge(
         // when a 301/302/303 turns the request into a GET, kept
         // for 307/308 which resend method+body per browser rules.
         var multipart = rec?.multipart
-        var pending: FileDownloads.PendingFile? = null
+        var httpCacheFile: File? = null
         try {
             var hops = 0
             while (true) {
@@ -2592,21 +3091,20 @@ class FileDownloadBridge(
                         "metadata",
                         "http name=$fileName mime=$mimeType host=${hostOf(url)}"
                     )
-                    val target = if (safUri != null) {
-                        val out = context.contentResolver
-                            .openOutputStream(safUri)
-                            ?: error("storage: could not open location")
-                        FileDownloads.PendingFile(safUri, null, out, fileName)
-                    } else {
-                        FileDownloads.openDownloadsTarget(
-                            context, fileName, mimeType
-                        )
-                    }
-                    pending = target
-                    log("storage", "http $fileName started")
+                    // Cache first, then the layered save chain:
+                    // a refused destination can no longer lose a
+                    // fully downloaded response body.
+                    val cacheDir = File(
+                        context.cacheDir, "shanev-downloads"
+                    ).apply { mkdirs() }
+                    val cacheFile = File.createTempFile(
+                        "http-$entryId-", ".part", cacheDir
+                    )
+                    httpCacheFile = cacheFile
+                    log("storage", "http $fileName capture-cache")
                     DownloadStore.rename(entryId, fileName, mimeType)
                     DownloadStore.stage(
-                        entryId, "data", target.displayPath
+                        entryId, "data", "Downloads/$fileName"
                     )
                     val total = response.body?.contentLength() ?: -1
                     DownloadStore.progress(entryId, 0, total)
@@ -2614,34 +3112,66 @@ class FileDownloadBridge(
                         ?: error("data: empty body")
                     var received = 0L
                     source.use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            target.out.write(buffer, 0, read)
-                            received += read
-                            DownloadStore.progress(
-                                entryId, received, total
-                            )
+                        BufferedOutputStream(
+                            FileOutputStream(cacheFile), 256 * 1024
+                        ).use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                out.write(buffer, 0, read)
+                                received += read
+                                DownloadStore.progress(
+                                    entryId, received, total
+                                )
+                            }
                         }
                     }
-                    DownloadStore.stage(entryId, "saving")
-                    FileDownloads.finishTarget(context, target)
-                    pending = null
-                    log("saved", "http $fileName")
-                    DownloadStore.done(
-                        entryId, target.displayPath, target.uri,
-                        mimeType, received
-                    )
-                    FileDownloads.toast(
-                        context,
-                        "Saved $fileName to ${target.displayPath}"
+                    saveCacheFile(
+                        entryId = entryId,
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        cacheFile = cacheFile,
+                        totalBytes = received,
+                        chosenDocument = safUri,
+                        isCancelled = {
+                            DownloadStore.entry(entryId)?.status ==
+                                DownloadStatus.CANCELLED
+                        },
+                        onSaved = { copied, path, uri ->
+                            runCatching { cacheFile.delete() }
+                            log("saved", "http $fileName path=$path")
+                            DownloadStore.done(
+                                entryId, path, uri, mimeType, copied
+                            )
+                            FileDownloads.toast(
+                                context,
+                                "Saved $fileName to $path"
+                            )
+                        },
+                        onAskUser = {
+                            main.post {
+                                showChooseLocationForCache(
+                                    entryId, fileName, mimeType,
+                                    cacheFile, received
+                                )
+                            }
+                        },
+                        onFailed = { message ->
+                            DownloadStore.error(
+                                entryId, "storage", message
+                            )
+                            FileDownloads.toast(context, message)
+                        }
                     )
                     return
                 }
             }
         } catch (e: Exception) {
-            FileDownloads.discardTarget(context, pending)
+            // Capture-phase failure: partial cache is useless.
+            // Save-phase failures never reach here (saveCacheFile
+            // reports them with the cache kept for the picker).
+            httpCacheFile?.let { runCatching { it.delete() } }
             val stage = e.message?.substringBefore(':')
                 ?.takeIf { it in listOf("metadata", "data", "storage") }
                 ?: "data"

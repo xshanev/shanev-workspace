@@ -27,6 +27,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -293,6 +299,7 @@ fun DownloadHistorySheet(onDismiss: () -> Unit) {
     val palette = LocalShanevPalette.current
     val context = LocalContext.current
     val entries by DownloadStore.entries.collectAsState()
+    var expandedId by remember { mutableStateOf<Long?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(),
@@ -390,6 +397,92 @@ fun DownloadHistorySheet(onDismiss: () -> Unit) {
                         DownloadStore.canRetry(entry.id)
                     ) {
                         ActionChip("Retry") { DownloadStore.retry(entry.id) }
+                    }
+                }
+                // REMOVE-AFTER-PROOF: per-download diagnostics.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(start = 34.dp)
+                ) {
+                    ActionChip(
+                        if (expandedId == entry.id) "Hide log"
+                        else "Diagnostics"
+                    ) {
+                        expandedId =
+                            if (expandedId == entry.id) null
+                            else entry.id
+                    }
+                    ActionChip("Copy log") {
+                        val text = buildString {
+                            appendLine("file: ${entry.name}")
+                            appendLine(
+                                "status: ${entry.status} " +
+                                    "stage: ${entry.stage}"
+                            )
+                            appendLine(
+                                "strategy winner: " +
+                                    (entry.strategyWinner ?: "-")
+                            )
+                            appendLine(
+                                "error: ${entry.error ?: "-"}"
+                            )
+                            appendLine(
+                                "bytes: ${entry.downloadedBytes}/" +
+                                    "${entry.totalBytes} " +
+                                    "chunks: ${entry.chunkCount}"
+                            )
+                            appendLine("location: ${entry.location}")
+                            entry.diagLog.forEach { appendLine(it) }
+                        }
+                        val clipboard = context.getSystemService(
+                            ClipboardManager::class.java
+                        )
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "download log", text
+                            )
+                        )
+                        Toast.makeText(
+                            context, "Download log copied",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                if (expandedId == entry.id) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 34.dp, top = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.surfaceRaised)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            "Strategy: " +
+                                (entry.strategyWinner ?: "-") +
+                                " · Stage: ${entry.stage}" +
+                                (entry.error?.let { " · $it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                        if (entry.diagLog.isEmpty()) {
+                            Text(
+                                "No diagnostic events recorded.",
+                                style =
+                                    MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                        entry.diagLog.forEach { line ->
+                            Text(
+                                line,
+                                style =
+                                    MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.textSecondary
+                            )
+                        }
                     }
                 }
             }

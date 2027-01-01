@@ -99,6 +99,7 @@ class MainActivity : FragmentActivity() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             )
         }
@@ -428,17 +429,32 @@ class MainActivity : FragmentActivity() {
                         ?: "application/octet-stream"
                     val safe = id.web.shanev.space.browser
                         .DownloadLogic.sanitiseFileName(name, mime)
-                    val pending = id.web.shanev.space.browser
-                        .FileDownloads.openDownloadsTarget(
-                            this, safe, mime
-                        )
-                    val input = contentResolver.openInputStream(uri)
-                        ?: error("no stream")
-                    input.use { stream ->
-                        stream.copyTo(pending.out)
+                    // Same layered destinations as downloads:
+                    // MediaStore Downloads, then app-external.
+                    val pending = runCatching {
+                        id.web.shanev.space.browser
+                            .FileDownloads.openDownloadsTarget(
+                                this, safe, mime
+                            )
+                    }.getOrElse {
+                        id.web.shanev.space.browser
+                            .FileDownloads.openAppExternalTarget(
+                                this, safe
+                            )
                     }
-                    id.web.shanev.space.browser.FileDownloads
-                        .finishTarget(this, pending)
+                    try {
+                        val input = contentResolver.openInputStream(uri)
+                            ?: error("no stream")
+                        input.use { stream ->
+                            stream.copyTo(pending.out)
+                        }
+                        id.web.shanev.space.browser.FileDownloads
+                            .finishTarget(this, pending)
+                    } catch (e: Exception) {
+                        id.web.shanev.space.browser.FileDownloads
+                            .discardTarget(this, pending)
+                        throw e
+                    }
                     saved++
                 }
             }
@@ -467,7 +483,33 @@ class MainActivity : FragmentActivity() {
             val nid = getLongExtra(
                 NotificationPoster.EXTRA_NOTIFICATION_ID, -1L
             )
-            if (nid > 0) NotificationPoster.cancelSite(this@MainActivity, nid)
+            if (nid > 0) {
+                NotificationPoster.cancelSite(this@MainActivity, nid)
+                // Content-tag twin (dedupe identity).
+                val wid = getLongExtra(
+                    NotificationPoster.EXTRA_WEBSITE_ID, -1L
+                )
+                if (wid > 0) {
+                    runCatching {
+                        getSystemService(
+                            android.app.NotificationManager::class.java
+                        ).cancel(
+                            id.web.shanev.space.notification
+                                .NotificationIds.siteContentTag(
+                                    wid, accountId,
+                                    getStringExtra(
+                                        NotificationPoster.EXTRA_TITLE
+                                    ) ?: "",
+                                    getStringExtra(
+                                        NotificationPoster.EXTRA_BODY
+                                    ) ?: ""
+                                ),
+                            id.web.shanev.space.notification
+                                .NotificationIds.ID_SITE
+                        )
+                    }
+                }
+            }
             return DeepLink(
                 accountId = accountId,
                 sourceUrl = getStringExtra(

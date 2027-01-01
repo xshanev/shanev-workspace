@@ -260,34 +260,27 @@ fun WebsiteViewerScreen(
     var usageLoading by remember { mutableStateOf(false) }
     var usageSnapshot by remember { mutableStateOf<UsageSnapshot?>(null) }
     var usageError by remember { mutableStateOf<String?>(null) }
+    var usageStage by remember { mutableStateOf("") }
     fun refreshUsage() {
         val view = webView ?: run {
-            usageError = "Page not ready yet"; return
+            usageError = "Page not ready yet (stage: start)"; return
         }
         usageLoading = true
         usageError = null
-        view.addJavascriptInterface(
-            AiUsageBridge { json ->
-                view.post {
-                    usageLoading = false
-                    AiUsage.parse(json, System.currentTimeMillis())
-                        .onSuccess { usageSnapshot = it }
-                        .onFailure {
-                            usageError = it.message ?: "Usage unavailable"
-                        }
+        usageStage = "start"
+        AiUsage.fetch(
+            view, UrlValidator.hostOf(currentUrl),
+            onStage = { usageStage = it }
+        ) { result ->
+            usageLoading = false
+            result.onSuccess { usageSnapshot = it }
+                .onFailure { e ->
+                    usageError =
+                        (e as? id.web.shanev.space.domain.UsageException)
+                            ?.detail() ?: e.message
+                            ?: "Usage unavailable"
                 }
-            },
-            AiUsageBridge.BRIDGE_NAME
-        )
-        view.evaluateJavascript(AiUsage.FETCH_SCRIPT, null)
-        view.postDelayed({
-            if (usageLoading) {
-                usageLoading = false
-                if (usageSnapshot == null) {
-                    usageError = "Timed out reading usage"
-                }
-            }
-        }, 20_000)
+        }
     }
     var fullscreen by remember { mutableStateOf(false) }
     var showChrome by remember { mutableStateOf(false) }
@@ -988,6 +981,7 @@ fun WebsiteViewerScreen(
                 // a download/permission in the first document must
                 // not race ahead of registration.
                 DevToolsBridge.install(temp, devToolsKey)
+                AiUsageBridge.install(temp)
                 id.web.shanev.space.browser.WebCompat.install(
                     temp, context
                 )
@@ -997,6 +991,15 @@ fun WebsiteViewerScreen(
                     sourceLabel = website.name,
                     askBeforeDownload = {
                         latestSettings.askBeforeDownload
+                    },
+                    destination = {
+                        id.web.shanev.space.browser.FileDownloads
+                            .DestinationConfig(
+                                latestSettings
+                                    .downloadDestinationMode,
+                                latestSettings.downloadFolderUri,
+                                latestSettings.downloadFolderLabel
+                            )
                     }
                 )
                 popupView = temp
@@ -1045,11 +1048,20 @@ fun WebsiteViewerScreen(
         // hard-coded permission "granted" and must not override it.
 
         DevToolsBridge.install(view, devToolsKey)
+        AiUsageBridge.install(view)
         id.web.shanev.space.browser.FileDownloads.install(
             view, context,
             profileIdProvider = { account.profileId },
             sourceLabel = website.name,
-            askBeforeDownload = { latestSettings.askBeforeDownload }
+            askBeforeDownload = { latestSettings.askBeforeDownload },
+            destination = {
+                id.web.shanev.space.browser.FileDownloads
+                    .DestinationConfig(
+                        latestSettings.downloadDestinationMode,
+                        latestSettings.downloadFolderUri,
+                        latestSettings.downloadFolderLabel
+                    )
+            }
         )
 
         id.web.shanev.space.browser.WebCompat.install(
@@ -1611,7 +1623,7 @@ fun WebsiteViewerScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Reading live usage from this account…",
+                        "Reading live usage… stage: " + usageStage,
                         color = palette.textSecondary
                     )
                 }
@@ -1683,9 +1695,15 @@ fun WebsiteViewerScreen(
                 usageError?.let { err ->
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "Could not read live usage: $err",
+                        "Could not read live usage:\n$err",
                         color = Color(0xFFE5484D)
                     )
+                }
+                if (usageError != null) {
+                    TextButton(
+                        onClick = { refreshUsage() },
+                        enabled = !usageLoading
+                    ) { Text("Retry") }
                 }
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = {

@@ -117,4 +117,4 @@ official usage page on any failure.
 | Grok | POST /rest/rate-limits per requestKind | Remaining/total queries, window | No reset timestamp reported |
 | Perplexity | GET /rest/rate-limit/all | Remaining Pro/Research/Labs/Agent counts | No totals, so no invented % |
 | DeepSeek | GET /api/v0/users/feature_quota with in-page userToken | Per-model quota if server reports it | Consumer quota may be absent (free chat) |
-| Muse | Next.js fetchSubscriptionAction discovery (bounded chunk scan) | Weekly % + reset, plan, tokens-left label | Action id changes per deploy; discovery may fail |
+| Muse | Next.js fetchSubscriptionAction: cached id (invalidated on failure) → observed site Next-Action → ranked chunk scan (exact createServerReference name match first) | Weekly % + reset, plan, tokens-left label | Action id changes per deploy; structured stage/endpoint/status error + attempts in panel and `[usage]` log; open Settings > General > Usage once to let the observer capture the id |

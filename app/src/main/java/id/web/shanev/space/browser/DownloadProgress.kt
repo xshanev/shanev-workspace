@@ -63,7 +63,13 @@ data class DownloadEntry(
     val lastChunkAt: Long = 0,
     // Bytes copied cache -> Downloads during the saving phase
     // (blob downloads capture to app-private cache first).
-    val savedBytes: Long = 0
+    val savedBytes: Long = 0,
+    // REMOVE-AFTER-PROOF: redundant-capture diagnostics. Which
+    // labelled strategy (A-E) produced the complete file, and the
+    // relative-timestamp event trail proving it. Removed once the
+    // winning strategy is proven on device.
+    val strategyWinner: String? = null,
+    val diagLog: List<String> = emptyList()
 ) {
     val percent: Int?
         get() = if (totalBytes > 0) {
@@ -160,6 +166,7 @@ object DownloadStore {
     private val cancelActions = ConcurrentHashMap<Long, () -> Unit>()
     private val retryActions = ConcurrentHashMap<Long, () -> Unit>()
     private val lastNotifyAt = ConcurrentHashMap<Long, Long>()
+    private val lastNotifySignature = ConcurrentHashMap<Long, String>()
     private val lastStaleDiagAt = ConcurrentHashMap<Long, Long>()
     private var appContext: Context? = null
     private val main = Handler(Looper.getMainLooper())
@@ -282,6 +289,23 @@ object DownloadStore {
                 lastChunkAt = now
             )
         }
+    }
+
+    /**
+     * REMOVE-AFTER-PROOF: append one diagnostic event with a
+     * relative timestamp (+ms since detection) to the entry and
+     * latest.log. No URL/query/credentials ever pass through here.
+     */
+    fun diag(id: Long, event: String) {
+        val entry = entry(id) ?: return
+        val rel = System.currentTimeMillis() - entry.startedAt
+        val line = "+${rel}ms $event"
+        AppLog.log("download", "diag id=$id $line")
+        update(id) { it.copy(diagLog = (it.diagLog + line).takeLast(80)) }
+    }
+
+    fun strategyWinner(id: Long, strategy: String) {
+        update(id) { it.copy(strategyWinner = strategy) }
     }
 
     /** Cache -> Downloads copy progress (blob saving phase). */
@@ -407,10 +431,16 @@ object DownloadStore {
                 // Click detected but no download ever adopted it: the
                 // site handled saving itself. Remove quietly instead
                 // of showing a phantom stalled download.
-                _entries.value = _entries.value.filterNot {
+                val expired = _entries.value.filter {
                     it.status == DownloadStatus.WAITING &&
                         it.stage == "detected" &&
                         now - it.startedAt > 6_000
+                }
+                if (expired.isNotEmpty()) {
+                    _entries.value = _entries.value - expired.toSet()
+                    appContext?.let { ctx ->
+                        expired.forEach { cancelNotification(ctx, it.id) }
+                    }
                 }
                 // Chunks flowing but progress figure stale: log
                 // the distinction (throttled) instead of stalling
@@ -490,12 +520,30 @@ object DownloadStore {
             context.getSystemService(NotificationManager::class.java)
                 .cancel(70_000 + (id % 10_000).toInt())
         }
+        lastNotifySignature.remove(id)
+        lastNotifyAt.remove(id)
     }
 
     private fun notify(entry: DownloadEntry, force: Boolean = false) {
         val context = appContext ?: return
         val now = System.currentTimeMillis()
-        if (!force && now - (lastNotifyAt[entry.id] ?: 0) < 600) return
+        // One notification per download, updated in place under a
+        // stable (tag,id): identical content never re-posts, and
+        // progress posts at most every 1.5 s. Only real status
+        // transitions force through. (Spam symptom: a fresh shade
+        // entry / re-alert on every progress tick.)
+        val signature = listOf(
+            entry.status.name, entry.stage,
+            (entry.percent ?: -1).toString(),
+            (entry.downloadedBytes / (1024 * 1024)).toString(),
+            entry.location, entry.error ?: ""
+        ).joinToString("|")
+        if (!DownloadLogic.shouldPostDownloadNotification(
+                lastNotifySignature[entry.id], signature,
+                lastNotifyAt[entry.id] ?: 0, now, force
+            )
+        ) return
+        lastNotifySignature[entry.id] = signature
         lastNotifyAt[entry.id] = now
         runCatching {
             val manager =
@@ -548,6 +596,14 @@ object DownloadStore {
                 .setSilent(entry.status.active)
                 .setOngoing(entry.status.active)
                 .setAutoCancel(!entry.status.active)
+                .apply {
+                    // Finished entries replace the progress one
+                    // under the same tag, then expire instead of
+                    // piling up in the shade forever.
+                    if (!entry.status.active) {
+                        setTimeoutAfter(120_000)
+                    }
+                }
             if (entry.status.active) {
                 val pct = entry.percent
                 if (pct != null) builder.setProgress(100, pct, false)
@@ -630,6 +686,8 @@ object DownloadStore {
                 put("mime", e.mimeType); put("source", e.source)
                 put("error", e.error ?: JSONObject.NULL)
                 put("stage", e.stage)
+                put("strategy", e.strategyWinner ?: JSONObject.NULL)
+                put("diag", JSONArray(e.diagLog))
                 put("finishedAt", e.finishedAt ?: e.startedAt)
             })
         }
@@ -661,7 +719,12 @@ object DownloadStore {
                     source = o.optString("source"),
                     startedAt = o.optLong("finishedAt"),
                     lastProgressAt = o.optLong("finishedAt"),
-                    finishedAt = o.optLong("finishedAt")
+                    finishedAt = o.optLong("finishedAt"),
+                    strategyWinner = o.optString("strategy")
+                        .ifBlank { null },
+                    diagLog = o.optJSONArray("diag")?.let { arr ->
+                        List(arr.length()) { arr.optString(it) }
+                    } ?: emptyList()
                 )
             }
             if (loaded.isNotEmpty()) _entries.value = loaded

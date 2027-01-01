@@ -319,6 +319,7 @@ fun BrowserScreen(
     var usageLoading by remember { mutableStateOf(false) }
     var usageSnapshot by remember { mutableStateOf<UsageSnapshot?>(null) }
     var usageError by remember { mutableStateOf<String?>(null) }
+    var usageStage by remember { mutableStateOf("") }
     var fullscreen by remember { mutableStateOf(false) }
     val activity = context as? android.app.Activity
     var previewUrl by remember { mutableStateOf<String?>(null) }
@@ -393,32 +394,24 @@ fun BrowserScreen(
     // session exactly like the viewer does for an account profile.
     fun refreshUsage() {
         val view = webView ?: run {
-            usageError = "Page not ready yet"; return
+            usageError = "Page not ready yet (stage: start)"; return
         }
         usageLoading = true
         usageError = null
-        view.addJavascriptInterface(
-            AiUsageBridge { json ->
-                view.post {
-                    usageLoading = false
-                    AiUsage.parse(json, System.currentTimeMillis())
-                        .onSuccess { usageSnapshot = it }
-                        .onFailure {
-                            usageError = it.message ?: "Usage unavailable"
-                        }
+        usageStage = "start"
+        AiUsage.fetch(
+            view, currentHost,
+            onStage = { usageStage = it }
+        ) { result ->
+            usageLoading = false
+            result.onSuccess { usageSnapshot = it }
+                .onFailure { e ->
+                    usageError =
+                        (e as? id.web.shanev.space.domain.UsageException)
+                            ?.detail() ?: e.message
+                            ?: "Usage unavailable"
                 }
-            },
-            AiUsageBridge.BRIDGE_NAME
-        )
-        view.evaluateJavascript(AiUsage.FETCH_SCRIPT, null)
-        view.postDelayed({
-            if (usageLoading) {
-                usageLoading = false
-                if (usageSnapshot == null) {
-                    usageError = "Timed out reading usage"
-                }
-            }
-        }, 20_000)
+        }
     }
 
     // Settle a permission request after the Android runtime check,
@@ -1151,6 +1144,7 @@ fun BrowserScreen(
                             // Bridges before transport load; see
                             // WebsiteViewer popup.
                             DevToolsBridge.install(temp, devToolsKey)
+                AiUsageBridge.install(temp)
                             id.web.shanev.space.browser.WebCompat
                                 .install(temp, context)
                             id.web.shanev.space.browser.FileDownloads
@@ -1163,6 +1157,18 @@ fun BrowserScreen(
                                     askBeforeDownload = {
                                         latestSettings
                                             .askBeforeDownload
+                                    },
+                                    destination = {
+                                        id.web.shanev.space.browser
+                                            .FileDownloads
+                                            .DestinationConfig(
+                                                latestSettings
+                                                    .downloadDestinationMode,
+                                                latestSettings
+                                                    .downloadFolderUri,
+                                                latestSettings
+                                                    .downloadFolderLabel
+                                            )
                                     }
                                 )
                             popupView = temp
@@ -1224,6 +1230,7 @@ fun BrowserScreen(
                         }
                     }
                     DevToolsBridge.install(view, devToolsKey)
+        AiUsageBridge.install(view)
                     // Auto-approve observer bridge: the page can only
                     // report that a button was clicked, for a toast.
                     // The observer itself only runs on known AI hosts
@@ -1350,6 +1357,16 @@ fun BrowserScreen(
                         sourceLabel = "Browser",
                         askBeforeDownload = {
                             latestSettings.askBeforeDownload
+                        },
+                        destination = {
+                            id.web.shanev.space.browser.FileDownloads
+                                .DestinationConfig(
+                                    latestSettings
+                                        .downloadDestinationMode,
+                                    latestSettings.downloadFolderUri,
+                                    latestSettings
+                                        .downloadFolderLabel
+                                )
                         }
                     )
                     // Safari behaviour: hide the floating bar while
@@ -2037,7 +2054,7 @@ fun BrowserScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Reading live usage from this Browser session…",
+                        "Reading live usage… stage: " + usageStage,
                         color = palette.textSecondary
                     )
                 }
@@ -2109,9 +2126,15 @@ fun BrowserScreen(
                 usageError?.let { err ->
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "Could not read live usage: $err",
+                        "Could not read live usage:\n$err",
                         color = Color(0xFFE5484D)
                     )
+                }
+                if (usageError != null) {
+                    TextButton(
+                        onClick = { refreshUsage() },
+                        enabled = !usageLoading
+                    ) { Text("Retry") }
                 }
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = {

@@ -370,7 +370,15 @@ fun LinkPreviewSheet(
                             view, context,
                             profileIdProvider = { profileId },
                             sourceLabel = "Preview",
-                            askBeforeDownload = { settings.askBeforeDownload }
+                            askBeforeDownload = { settings.askBeforeDownload },
+                            destination = {
+                                id.web.shanev.space.browser
+                                    .FileDownloads.DestinationConfig(
+                                        settings.downloadDestinationMode,
+                                        settings.downloadFolderUri,
+                                        settings.downloadFolderLabel
+                                    )
+                            }
                         )
                         view.webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(

@@ -55,6 +55,7 @@ import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.browser.proxy.ProxyCoreController
 import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.browser.session.WebViewPool
+import id.web.shanev.space.data.preferences.DownloadDestinationMode
 import id.web.shanev.space.data.preferences.FontChoice
 import id.web.shanev.space.data.preferences.ThemeMode
 import id.web.shanev.space.domain.AiSiteConfig
@@ -93,6 +94,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
 
     var showThemePicker by remember { mutableStateOf(false) }
     var showDownloads by remember { mutableStateOf(false) }
+    var showDestinationPicker by remember { mutableStateOf(false) }
     var showAccentPicker by remember { mutableStateOf(false) }
     var showFontPicker by remember { mutableStateOf(false) }
     var showHomepageEditor by remember { mutableStateOf(false) }
@@ -401,6 +403,56 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                             viewModel.updateSettings { it.copy(askBeforeDownload = enabled) }
                         }
                     )
+                    CardDivider()
+                    SettingsNavRow(
+                        iconRes = R.drawable.ic_folder_down,
+                        title = "Save downloads to",
+                        value = when (
+                            settings.downloadDestinationMode
+                        ) {
+                            DownloadDestinationMode.AUTO ->
+                                "Downloads (automatic)"
+                            DownloadDestinationMode.ASK ->
+                                "Ask every time"
+                            DownloadDestinationMode.FOLDER ->
+                                settings.downloadFolderLabel
+                                    .ifBlank { "Chosen folder" }
+                        },
+                        onClick = { showDestinationPicker = true }
+                    )
+                    if (settings.downloadDestinationMode ==
+                        DownloadDestinationMode.FOLDER
+                    ) {
+                        CardDivider()
+                        SettingsNavRow(
+                            iconRes = R.drawable.ic_folder_down,
+                            title = "Choose download folder",
+                            value = settings.downloadFolderLabel
+                                .ifBlank { "Not chosen yet" },
+                            onClick = {
+                                val activity = context as?
+                                    id.web.shanev.space.MainActivity
+                                activity?.launchOpenDocumentTree { uri ->
+                                    if (uri != null) {
+                                        val label = uri
+                                            .lastPathSegment
+                                            ?.substringAfterLast(':')
+                                            ?.substringAfterLast('/')
+                                            ?.ifBlank { null }
+                                            ?: "Chosen folder"
+                                        viewModel.updateSettings {
+                                            it.copy(
+                                                downloadFolderUri =
+                                                    uri.toString(),
+                                                downloadFolderLabel =
+                                                    label
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
                     CardDivider()
                     SettingsNavRow(
                         iconRes = R.drawable.ic_folder_down,
@@ -1235,6 +1287,51 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                             FontChoice.PLUS_JAKARTA_SANS
                         }
                     )
+                }
+            }
+        )
+    }
+
+    if (showDestinationPicker) {
+        val modes = DownloadDestinationMode.entries
+        OptionSheet(
+            title = "Save downloads to",
+            options = modes.map { mode ->
+                when (mode) {
+                    DownloadDestinationMode.AUTO ->
+                        "Downloads folder (automatic)"
+                    DownloadDestinationMode.ASK ->
+                        "Ask every time after downloading"
+                    DownloadDestinationMode.FOLDER ->
+                        "A folder I choose"
+                } to (settings.downloadDestinationMode == mode)
+            },
+            onDismiss = { showDestinationPicker = false },
+            onSelect = { index ->
+                showDestinationPicker = false
+                val mode = modes[index]
+                viewModel.updateSettings {
+                    it.copy(downloadDestinationMode = mode)
+                }
+                if (mode == DownloadDestinationMode.FOLDER &&
+                    settings.downloadFolderUri.isBlank()
+                ) {
+                    val activity = context as?
+                        id.web.shanev.space.MainActivity
+                    activity?.launchOpenDocumentTree { uri ->
+                        if (uri != null) {
+                            val label = uri.lastPathSegment
+                                ?.substringAfterLast(':')
+                                ?.substringAfterLast('/')
+                                ?.ifBlank { null } ?: "Chosen folder"
+                            viewModel.updateSettings {
+                                it.copy(
+                                    downloadFolderUri = uri.toString(),
+                                    downloadFolderLabel = label
+                                )
+                            }
+                        }
+                    }
                 }
             }
         )

@@ -14,6 +14,16 @@ import kotlinx.coroutines.flow.map
 enum class ThemeMode { DARK, LIGHT, SYSTEM }
 enum class FontChoice { INTER, PLUS_JAKARTA_SANS }
 
+/** Where finished downloads are saved. */
+enum class DownloadDestinationMode {
+    /** System Downloads automatically, with layered fallbacks. */
+    AUTO,
+    /** Ask for a location (SAF) after the file is captured. */
+    ASK,
+    /** A user-chosen SAF folder with a persisted grant. */
+    FOLDER
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     /** ARGB accent colour. Default is electric amethyst. */
@@ -24,6 +34,11 @@ data class AppSettings(
     val thirdPartyCookies: Boolean = true,
     val defaultHomepage: String = "",
     val askBeforeDownload: Boolean = false,
+    val downloadDestinationMode: DownloadDestinationMode =
+        DownloadDestinationMode.AUTO,
+    /** Persisted SAF tree URI for FOLDER mode; blank = not chosen. */
+    val downloadFolderUri: String = "",
+    val downloadFolderLabel: String = "",
     /** Open cross-site links in a preview panel instead of replacing the page. */
     val linkPreviewEnabled: Boolean = true,
     /** Eruda devtools overlay, re-injected on every page change. */
@@ -107,6 +122,12 @@ class SettingsStore(private val context: Context) {
         val thirdPartyCookies = booleanPreferencesKey("third_party_cookies")
         val homepage = stringPreferencesKey("default_homepage")
         val askDownload = booleanPreferencesKey("ask_before_download")
+        val downloadDestination =
+            stringPreferencesKey("download_destination_mode")
+        val downloadFolderUri =
+            stringPreferencesKey("download_folder_uri")
+        val downloadFolderLabel =
+            stringPreferencesKey("download_folder_label")
         val linkPreview = booleanPreferencesKey("link_preview_enabled")
         val eruda = booleanPreferencesKey("eruda_enabled")
         val preserveLog = booleanPreferencesKey("devtools_preserve_log")
@@ -161,6 +182,14 @@ class SettingsStore(private val context: Context) {
             thirdPartyCookies = prefs[Keys.thirdPartyCookies] ?: true,
             defaultHomepage = prefs[Keys.homepage] ?: "",
             askBeforeDownload = prefs[Keys.askDownload] ?: false,
+            downloadDestinationMode = prefs[Keys.downloadDestination]
+                ?.let {
+                    runCatching {
+                        DownloadDestinationMode.valueOf(it)
+                    }.getOrNull()
+                } ?: DownloadDestinationMode.AUTO,
+            downloadFolderUri = prefs[Keys.downloadFolderUri] ?: "",
+            downloadFolderLabel = prefs[Keys.downloadFolderLabel] ?: "",
             linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
             erudaEnabled = prefs[Keys.eruda] ?: false,
             devtoolsPreserveLog = prefs[Keys.preserveLog] ?: true,
@@ -217,6 +246,23 @@ class SettingsStore(private val context: Context) {
                 thirdPartyCookies = prefs[Keys.thirdPartyCookies] ?: true,
                 defaultHomepage = prefs[Keys.homepage] ?: "",
                 askBeforeDownload = prefs[Keys.askDownload] ?: false,
+                downloadDestinationMode =
+                    prefs[Keys.downloadDestination]?.let {
+                        runCatching {
+                            DownloadDestinationMode.valueOf(it)
+                        }.getOrNull()
+                    } ?: DownloadDestinationMode.AUTO,
+                downloadFolderUri = prefs[Keys.downloadFolderUri] ?: "",
+                downloadFolderLabel =
+                    prefs[Keys.downloadFolderLabel] ?: "",
+            downloadDestinationMode = prefs[Keys.downloadDestination]
+                ?.let {
+                    runCatching {
+                        DownloadDestinationMode.valueOf(it)
+                    }.getOrNull()
+                } ?: DownloadDestinationMode.AUTO,
+            downloadFolderUri = prefs[Keys.downloadFolderUri] ?: "",
+            downloadFolderLabel = prefs[Keys.downloadFolderLabel] ?: "",
             linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
             erudaEnabled = prefs[Keys.eruda] ?: false,
             devtoolsPreserveLog = prefs[Keys.preserveLog] ?: true,
@@ -264,6 +310,10 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.thirdPartyCookies] = next.thirdPartyCookies
             prefs[Keys.homepage] = next.defaultHomepage
             prefs[Keys.askDownload] = next.askBeforeDownload
+            prefs[Keys.downloadDestination] =
+                next.downloadDestinationMode.name
+            prefs[Keys.downloadFolderUri] = next.downloadFolderUri
+            prefs[Keys.downloadFolderLabel] = next.downloadFolderLabel
             prefs[Keys.linkPreview] = next.linkPreviewEnabled
             prefs[Keys.eruda] = next.erudaEnabled
             prefs[Keys.preserveLog] = next.devtoolsPreserveLog

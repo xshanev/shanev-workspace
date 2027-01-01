@@ -177,11 +177,39 @@ class SpaceRepository(private val context: Context) {
 
     // -- Notifications -----------------------------------------------------
 
-    suspend fun addNotification(notification: NotificationEntity): Long {
-        val id = db.notificationDao().insert(notification)
-        db.notificationDao().prune()
-        return id
+    data class RecordedNotification(val id: Long, val isDuplicate: Boolean)
+
+    /**
+     * Insert, or collapse into the identical recent row: same
+     * website + account + title + body inside the dedupe window
+     * updates that row (fresh timestamp, unread again) instead of
+     * stacking history entries. Different content always inserts.
+     */
+    suspend fun addNotificationDeduped(
+        notification: NotificationEntity
+    ): RecordedNotification {
+        val dao = db.notificationDao()
+        val existing = dao.findRecentDuplicate(
+            notification.websiteId, notification.accountId,
+            notification.title, notification.body,
+            notification.receivedAt -
+                id.web.shanev.space.browser.DownloadLogic
+                    .NOTIFICATION_DEDUPE_WINDOW_MS
+        )
+        if (existing != null) {
+            dao.touchDuplicate(
+                existing.id, notification.receivedAt,
+                notification.sourceUrl
+            )
+            return RecordedNotification(existing.id, true)
+        }
+        val id = dao.insert(notification)
+        dao.prune()
+        return RecordedNotification(id, false)
     }
+
+    suspend fun addNotification(notification: NotificationEntity): Long =
+        addNotificationDeduped(notification).id
 
     suspend fun markNotificationRead(id: Long) = db.notificationDao().markRead(id)
     suspend fun markAllNotificationsRead() = db.notificationDao().markAllRead()

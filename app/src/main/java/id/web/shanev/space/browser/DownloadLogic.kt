@@ -6,6 +6,26 @@ import java.nio.charset.Charset
 /** Pure, unit-testable download metadata / policy logic. No Android types. */
 object DownloadLogic {
 
+    // REMOVE-AFTER-PROOF: redundant blob-capture strategies raced
+    // in parallel until device evidence shows which one actually
+    // delivers complete files; losers are then deleted.
+    // A transfer-to-top-frame, B origin-frame stream,
+    // C independent fetch(blobUrl), D registry object stream,
+    // E anchor-click intercept (detection only).
+    val CAPTURE_STRATEGIES = listOf("A", "B", "C", "D", "E")
+
+    fun parseStrategies(raw: String?): Set<String> =
+        (raw ?: "").split(",").map { it.trim().uppercase() }
+            .filter { it in CAPTURE_STRATEGIES }.toSet()
+            .ifEmpty { setOf("B", "C") }
+
+    /** Final failure only when every expected strategy failed. */
+    fun allStrategiesFailed(
+        expected: Set<String>, failed: Set<String>,
+        activeAttempts: Int, hasWinner: Boolean
+    ): Boolean = !hasWinner && activeAttempts == 0 &&
+        expected.isNotEmpty() && failed.containsAll(expected)
+
     private val mimeExtensions = mapOf(
         "application/pdf" to "pdf", "application/zip" to "zip",
         "application/x-zip-compressed" to "zip",
@@ -220,5 +240,82 @@ object DownloadLogic {
             lines += "• $emptyCount empty file field(s)"
         }
         return lines.joinToString("\n")
+    }
+
+    // ---- save destination + notification dedupe (pure) ----
+
+    enum class SaveAttempt {
+        CHOSEN_DOCUMENT, CHOSEN_FOLDER, MEDIASTORE_DOWNLOADS,
+        APP_EXTERNAL_DOWNLOADS, ASK_USER
+    }
+
+    /**
+     * Ordered save fallbacks. A captured file is never thrown away
+     * because one destination refused it: chosen SAF document /
+     * folder first when the user picked one, then MediaStore
+     * Downloads, then app-external Downloads (always writable, no
+     * permission), and only then ask the user with the cache file
+     * still intact. ASK mode asks first by design.
+     */
+    fun saveAttempts(
+        mode: String, hasChosenDocument: Boolean,
+        hasChosenFolder: Boolean
+    ): List<SaveAttempt> = when {
+        hasChosenDocument -> listOf(
+            SaveAttempt.CHOSEN_DOCUMENT,
+            SaveAttempt.MEDIASTORE_DOWNLOADS,
+            SaveAttempt.APP_EXTERNAL_DOWNLOADS,
+            SaveAttempt.ASK_USER
+        )
+        mode == "ASK" -> listOf(
+            SaveAttempt.ASK_USER,
+            SaveAttempt.MEDIASTORE_DOWNLOADS,
+            SaveAttempt.APP_EXTERNAL_DOWNLOADS
+        )
+        mode == "FOLDER" && hasChosenFolder -> listOf(
+            SaveAttempt.CHOSEN_FOLDER,
+            SaveAttempt.MEDIASTORE_DOWNLOADS,
+            SaveAttempt.APP_EXTERNAL_DOWNLOADS,
+            SaveAttempt.ASK_USER
+        )
+        else -> listOf(
+            SaveAttempt.MEDIASTORE_DOWNLOADS,
+            SaveAttempt.APP_EXTERNAL_DOWNLOADS,
+            SaveAttempt.ASK_USER
+        )
+    }
+
+    /** MIME safe for MediaStore insert; parameters/wildcards dropped. */
+    fun mediaStoreMime(mimeType: String?): String {
+        val clean = mimeType?.substringBefore(';')?.trim()?.lowercase()
+            .orEmpty()
+        return if (clean.matches(
+                Regex("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+")
+            )
+        ) clean else "application/octet-stream"
+    }
+
+    /** Identical site notifications inside this window collapse. */
+    const val NOTIFICATION_DEDUPE_WINDOW_MS: Long = 10 * 60 * 1000L
+
+    fun isDuplicateNotification(
+        existingAt: Long, now: Long,
+        windowMs: Long = NOTIFICATION_DEDUPE_WINDOW_MS
+    ): Boolean = existingAt > 0 && now >= existingAt &&
+        now - existingAt <= windowMs
+
+    /**
+     * Progress notifications update in place at most this often;
+     * status transitions (done/error/stalled) always go through.
+     */
+    const val DOWNLOAD_NOTIFY_THROTTLE_MS: Long = 1_500L
+
+    fun shouldPostDownloadNotification(
+        lastSignature: String?, signature: String,
+        lastAt: Long, now: Long, force: Boolean
+    ): Boolean {
+        if (signature == lastSignature) return false
+        if (force) return true
+        return now - lastAt >= DOWNLOAD_NOTIFY_THROTTLE_MS
     }
 }

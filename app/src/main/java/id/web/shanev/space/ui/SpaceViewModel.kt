@@ -127,20 +127,24 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
         accountName: String
     ) {
         viewModelScope.launch {
-            val id = repository.addNotification(notification)
+            val recorded =
+                repository.addNotificationDeduped(notification)
             NotificationPoster.post(
                 context = getApplication(),
-                notification = notification.copy(id = id),
+                notification = notification.copy(id = recorded.id),
                 websiteName = websiteName,
                 accountName = accountName,
-                settings = settings.value
+                settings = settings.value,
+                isDuplicateUpdate = recorded.isDuplicate
             )
         }
     }
 
     fun markNotificationRead(id: Long) {
         if (settings.value.clearNotificationAfterOpening) {
-            NotificationPoster.cancelSite(getApplication(), id)
+            notifications.value.firstOrNull { it.id == id }?.let {
+                NotificationPoster.cancelSite(getApplication(), it)
+            } ?: NotificationPoster.cancelSite(getApplication(), id)
         }
         viewModelScope.launch { repository.markNotificationRead(id) }
     }
@@ -153,7 +157,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteNotification(notification: NotificationEntity) {
-        NotificationPoster.cancelSite(getApplication(), notification.id)
+        NotificationPoster.cancelSite(getApplication(), notification)
         viewModelScope.launch { repository.deleteNotification(notification) }
     }
 

@@ -14,6 +14,29 @@ object NotificationIds {
     const val ID_UPDATE = 14
 
     fun siteTag(notificationId: Long) = "shanev:site:$notificationId"
+
+    /**
+     * Stable identity for one logical site notification: same
+     * website + account + title + body always maps to the same
+     * (tag, id), so repeats UPDATE the shade entry in place
+     * instead of stacking identical notifications (device
+     * screenshot: five identical "needs approval" entries).
+     * Whitespace/case differences in title/body still collapse;
+     * any real content difference produces a different tag.
+     */
+    fun siteContentTag(
+        websiteId: Long, accountId: Long, title: String, body: String
+    ): String {
+        fun norm(v: String) = v.trim().lowercase()
+            .replace(Regex("\\s+"), " ")
+        val raw = "$websiteId|$accountId|${norm(title)}|${norm(body)}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(12).joinToString("") {
+            "%02x".format(it)
+        }
+        return "shanev:site-content:$hex"
+    }
     fun summaryTag(websiteId: Long, accountId: Long) =
         "shanev:summary:$websiteId:$accountId"
     fun permissionTag(key: String) = "shanev:permission:$key"

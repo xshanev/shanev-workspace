@@ -439,6 +439,14 @@ if(document.hasStorageAccess===undefined){
     this.tag=String(options.tag||'');
     this.onclick=null; this.onclose=null;
     this.onerror=null; this.onshow=null;
+    // Identical repeats collapse in-page first (sites re-fire
+    // the same approval notice on every poll/reconnect); native
+    // dedupe is the second layer. Different text always passes.
+    var key=this.title+'\n'+this.body;
+    var now=Date.now();
+    window.__shanevNotifSeen=window.__shanevNotifSeen||{};
+    if(now-(window.__shanevNotifSeen[key]||0)<30000) return;
+    window.__shanevNotifSeen[key]=now;
     try{ bridge.postWebNotification(this.title,this.body); }catch(e){}
   }
   Object.defineProperty(ShanevNotification,'permission',{

@@ -77,14 +77,32 @@ class BadgePollingWorker(
                         sourceUrl = targetUrl,
                         source = PollingNotificationSource.id
                     )
-                    val id = db.notificationDao().insert(notification)
-                    db.notificationDao().prune()
+                    val dao = db.notificationDao()
+                    val existing = dao.findRecentDuplicate(
+                        notification.websiteId, notification.accountId,
+                        notification.title, notification.body,
+                        notification.receivedAt -
+                            id.web.shanev.space.browser.DownloadLogic
+                                .NOTIFICATION_DEDUPE_WINDOW_MS
+                    )
+                    val recordedId: Long
+                    if (existing != null) {
+                        dao.touchDuplicate(
+                            existing.id, notification.receivedAt,
+                            notification.sourceUrl
+                        )
+                        recordedId = existing.id
+                    } else {
+                        recordedId = dao.insert(notification)
+                        dao.prune()
+                    }
                     NotificationPoster.post(
                         context = applicationContext,
-                        notification = notification.copy(id = id),
+                        notification = notification.copy(id = recordedId),
                         websiteName = website.name,
                         accountName = account.accountName,
-                        settings = settings
+                        settings = settings,
+                        isDuplicateUpdate = existing != null
                     )
                 }
                 badge != previous -> db.accountDao().setBadgeCount(account.id, badge)

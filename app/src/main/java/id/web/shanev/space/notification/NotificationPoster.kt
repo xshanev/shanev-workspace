@@ -30,6 +30,9 @@ object NotificationPoster {
     const val EXTRA_ACCOUNT_ID = "id.web.shanev.space.extra.ACCOUNT_ID"
     const val EXTRA_SOURCE_URL = "id.web.shanev.space.extra.SOURCE_URL"
     const val EXTRA_NOTIFICATION_ID = "id.web.shanev.space.extra.NOTIFICATION_ID"
+    const val EXTRA_WEBSITE_ID = "id.web.shanev.space.extra.WEBSITE_ID"
+    const val EXTRA_TITLE = "id.web.shanev.space.extra.TITLE"
+    const val EXTRA_BODY = "id.web.shanev.space.extra.BODY"
 
     // Recent titles per account for the group summary inbox style.
     private val recentByAccount =
@@ -90,7 +93,8 @@ object NotificationPoster {
         notification: NotificationEntity,
         websiteName: String,
         accountName: String,
-        settings: AppSettings
+        settings: AppSettings,
+        isDuplicateUpdate: Boolean = false
     ): PostResult {
         if (!settings.notificationsEnabled) return PostResult.DISABLED
         if (!hasPermission(context)) return PostResult.PERMISSION_MISSING
@@ -106,6 +110,9 @@ object NotificationPoster {
             putExtra(EXTRA_ACCOUNT_ID, notification.accountId)
             putExtra(EXTRA_SOURCE_URL, notification.sourceUrl)
             putExtra(EXTRA_NOTIFICATION_ID, notification.id)
+            putExtra(EXTRA_WEBSITE_ID, notification.websiteId)
+            putExtra(EXTRA_TITLE, notification.title)
+            putExtra(EXTRA_BODY, notification.body)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -128,6 +135,7 @@ object NotificationPoster {
             )
             .setSubText(notification.title.takeIf { it.isNotBlank() })
             .setAutoCancel(settings.clearNotificationAfterOpening)
+            .setOnlyAlertOnce(true)
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -135,7 +143,11 @@ object NotificationPoster {
             .setWhen(notification.receivedAt)
             .setShowWhen(true)
 
-        if (settings.notificationSound) {
+        if (isDuplicateUpdate) {
+            // Repeat of an identical notification: update the
+            // existing shade entry silently, never re-alert.
+            builder.setSilent(true)
+        } else if (settings.notificationSound) {
             builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
         } else {
             builder.setSilent(true)
@@ -154,7 +166,10 @@ object NotificationPoster {
         val manager = NotificationManagerCompat.from(context)
         val posted = runCatching {
             manager.notify(
-                NotificationIds.siteTag(notification.id),
+                NotificationIds.siteContentTag(
+                    notification.websiteId, notification.accountId,
+                    notification.title, notification.body
+                ),
                 NotificationIds.ID_SITE, builder.build()
             )
         }.isSuccess
@@ -163,9 +178,11 @@ object NotificationPoster {
             val key = "${notification.websiteId}:${notification.accountId}"
             val recent = recentByAccount.getOrPut(key) { ArrayDeque() }
             synchronized(recent) {
-                recent.addFirst(
+                val line =
                     notification.title.ifBlank { "New activity" }
-                )
+                // Identical repeats move to front, never stack.
+                recent.remove(line)
+                recent.addFirst(line)
                 while (recent.size > 5) recent.removeLast()
             }
             val lines = synchronized(recent) { recent.toList() }
@@ -186,6 +203,8 @@ object NotificationPoster {
                     )
                 )
                 .setGroupSummary(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(isDuplicateUpdate)
                 .setAutoCancel(settings.clearNotificationAfterOpening)
                 .setContentIntent(pendingIntent)
                 .build()
@@ -258,6 +277,21 @@ object NotificationPoster {
         }.getOrDefault(PostResult.FAILED)
     }
 
+    /** Cancel by entity: content tag + per-id tag + legacy twin. */
+    fun cancelSite(context: Context, notification: NotificationEntity) {
+        val manager = NotificationManagerCompat.from(context)
+        runCatching {
+            manager.cancel(
+                NotificationIds.siteContentTag(
+                    notification.websiteId, notification.accountId,
+                    notification.title, notification.body
+                ),
+                NotificationIds.ID_SITE
+            )
+        }
+        cancelSite(context, notification.id)
+    }
+
     /** Cancel exactly one site notification (+ legacy untagged twin). */
     fun cancelSite(context: Context, notificationId: Long) {
         val manager = NotificationManagerCompat.from(context)
@@ -295,7 +329,7 @@ object NotificationPoster {
         context: Context,
         notifications: List<NotificationEntity>
     ) {
-        notifications.forEach { cancelSite(context, it.id) }
+        notifications.forEach { cancelSite(context, it) }
         notifications.map { it.websiteId to it.accountId }.distinct()
             .forEach { (w, a) -> cancelSummary(context, w, a) }
     }

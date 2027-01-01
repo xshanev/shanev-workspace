@@ -52,4 +52,37 @@ class NotificationIdsTest {
         )
         assertEquals(777_001, NotificationIds.LEGACY_UPDATE_ID)
     }
+
+    @Test
+    fun identicalSiteNotificationsShareContentTag() {
+        val a = NotificationIds.siteContentTag(
+            1, 2, "ichi membutuhkan persetujuan", "Setujui?"
+        )
+        // Same content (whitespace/case noise) -> same shade entry.
+        assertEquals(
+            a,
+            NotificationIds.siteContentTag(
+                1, 2, "  ichi   membutuhkan persetujuan ", "setujui?"
+            )
+        )
+        // Different content/account/website -> different entry.
+        assertNotEquals(
+            a,
+            NotificationIds.siteContentTag(
+                1, 2, "ichi membutuhkan persetujuan", "Lain"
+            )
+        )
+        assertNotEquals(
+            a,
+            NotificationIds.siteContentTag(
+                1, 3, "ichi membutuhkan persetujuan", "Setujui?"
+            )
+        )
+        assertNotEquals(
+            a,
+            NotificationIds.siteContentTag(
+                9, 2, "ichi membutuhkan persetujuan", "Setujui?"
+            )
+        )
+    }
 }

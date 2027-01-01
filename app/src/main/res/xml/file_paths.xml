@@ -4,4 +4,7 @@
     <cache-path name="updates" path="updates/" />
     <!-- Shared crash/log reports. -->
     <cache-path name="shared" path="shared/" />
+    <!-- App-external Downloads fallback saves. -->
+    <external-files-path name="app_downloads" path="Download/" />
+    <files-path name="app_files_downloads" path="Download/" />
 </paths>

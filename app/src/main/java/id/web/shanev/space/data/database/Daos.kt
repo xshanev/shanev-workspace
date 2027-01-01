@@ -78,6 +78,24 @@ interface NotificationDao {
     @Insert
     suspend fun insert(notification: NotificationEntity): Long
 
+    /** Newest identical notification for dedupe (same site/account/text). */
+    @Query(
+        "SELECT * FROM notifications WHERE websiteId = :websiteId " +
+            "AND accountId = :accountId AND title = :title " +
+            "AND body = :body AND receivedAt >= :since " +
+            "ORDER BY receivedAt DESC LIMIT 1"
+    )
+    suspend fun findRecentDuplicate(
+        websiteId: Long, accountId: Long, title: String,
+        body: String, since: Long
+    ): NotificationEntity?
+
+    @Query(
+        "UPDATE notifications SET receivedAt = :at, isRead = 0, " +
+            "sourceUrl = :sourceUrl WHERE id = :id"
+    )
+    suspend fun touchDuplicate(id: Long, at: Long, sourceUrl: String?)
+
     @Query("UPDATE notifications SET isRead = 1 WHERE id = :id")
     suspend fun markRead(id: Long)
 

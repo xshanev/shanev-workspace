@@ -230,4 +230,116 @@ class DownloadLogicTest {
             )
         )
     }
+
+    @Test
+    fun saveAttemptsLayeredFallbacks() {
+        val auto = DownloadLogic.saveAttempts("AUTO", false, false)
+        assertEquals(
+            listOf(
+                DownloadLogic.SaveAttempt.MEDIASTORE_DOWNLOADS,
+                DownloadLogic.SaveAttempt.APP_EXTERNAL_DOWNLOADS,
+                DownloadLogic.SaveAttempt.ASK_USER
+            ), auto
+        )
+        assertEquals(
+            DownloadLogic.SaveAttempt.ASK_USER,
+            DownloadLogic.saveAttempts("ASK", false, false).first()
+        )
+        assertEquals(
+            DownloadLogic.SaveAttempt.CHOSEN_FOLDER,
+            DownloadLogic.saveAttempts("FOLDER", false, true).first()
+        )
+        // Folder mode without a folder falls back to automatic.
+        assertEquals(
+            DownloadLogic.SaveAttempt.MEDIASTORE_DOWNLOADS,
+            DownloadLogic.saveAttempts("FOLDER", false, false).first()
+        )
+        assertEquals(
+            DownloadLogic.SaveAttempt.CHOSEN_DOCUMENT,
+            DownloadLogic.saveAttempts("AUTO", true, false).first()
+        )
+    }
+
+    @Test
+    fun mediaStoreMimeCleaned() {
+        assertEquals(
+            "application/zip",
+            DownloadLogic.mediaStoreMime("application/zip; charset=binary")
+        )
+        assertEquals(
+            "application/octet-stream",
+            DownloadLogic.mediaStoreMime("*/*")
+        )
+        assertEquals(
+            "application/octet-stream",
+            DownloadLogic.mediaStoreMime(null)
+        )
+    }
+
+    @Test
+    fun duplicateNotificationWindow() {
+        val now = 1_000_000L
+        assertTrue(
+            DownloadLogic.isDuplicateNotification(now - 60_000, now)
+        )
+        assertFalse(
+            DownloadLogic.isDuplicateNotification(
+                now - DownloadLogic.NOTIFICATION_DEDUPE_WINDOW_MS - 1,
+                now
+            )
+        )
+        assertFalse(DownloadLogic.isDuplicateNotification(0, now))
+    }
+
+    @Test
+    fun downloadNotificationThrottleAndDedupe() {
+        // Identical signature never re-posts, even forced.
+        assertFalse(
+            DownloadLogic.shouldPostDownloadNotification(
+                "a", "a", 0, 10_000, force = true
+            )
+        )
+        // Progress inside throttle window is held.
+        assertFalse(
+            DownloadLogic.shouldPostDownloadNotification(
+                "a", "b", 10_000, 10_500, force = false
+            )
+        )
+        // After throttle, or forced transition, it posts.
+        assertTrue(
+            DownloadLogic.shouldPostDownloadNotification(
+                "a", "b", 10_000, 12_000, force = false
+            )
+        )
+        assertTrue(
+            DownloadLogic.shouldPostDownloadNotification(
+                "a", "done", 10_000, 10_100, force = true
+            )
+        )
+    }
+
+    // REMOVE-AFTER-PROOF: strategy race arbitration.
+    @Test
+    fun strategyRaceFinalFailureOnlyWhenAllFailed() {
+        val expected = DownloadLogic.parseStrategies("A,B,C,D,E") - "E"
+        assertEquals(setOf("A", "B", "C", "D"), expected)
+        assertFalse(
+            DownloadLogic.allStrategiesFailed(
+                expected, setOf("A", "B"), 1, false
+            )
+        )
+        assertFalse(
+            DownloadLogic.allStrategiesFailed(
+                expected, setOf("A", "B", "C", "D"), 0, true
+            )
+        )
+        assertTrue(
+            DownloadLogic.allStrategiesFailed(
+                expected, setOf("A", "B", "C", "D"), 0, false
+            )
+        )
+        assertEquals(
+            setOf("B", "C"), DownloadLogic.parseStrategies("x,,")
+        )
+    }
 }
