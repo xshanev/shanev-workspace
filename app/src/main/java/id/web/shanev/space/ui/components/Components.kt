@@ -360,13 +360,14 @@ fun AccountCard(
             )
         }
         val ringContext = LocalContext.current
-        val usagePct = remember(account.id, website?.url) {
+        val usagePct: Float? = remember(account.id, website?.url) {
             if (website?.url?.contains("muse.ai") == true) {
                 id.web.shanev.space.domain.UsageCache.percent(
                     ringContext, account.id)
             } else null
         }
         if (usagePct != null) {
+            val pct: Float = usagePct
             Box(contentAlignment = Alignment.Center,
                 modifier = Modifier.size(34.dp)) {
                 Canvas(Modifier.size(34.dp)) {
@@ -378,12 +379,12 @@ fun AccountCard(
                     drawArc(color = palette.accent,
                         startAngle = -90f,
                         sweepAngle = 360f *
-                            (usagePct / 100f).coerceIn(0f, 1f),
+                            (pct / 100f).coerceIn(0f, 1f),
                         useCenter = false,
                         style = Stroke(width = 3.5.dp.toPx(),
                             cap = StrokeCap.Round))
                 }
-                Text("${usagePct.toInt()}%",
+                Text("${pct.toInt()}%",
                     fontSize = 9.sp, color = palette.textPrimary,
                     fontWeight = FontWeight.Bold)
             }
