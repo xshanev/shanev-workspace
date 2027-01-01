@@ -1787,6 +1787,11 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                 WebView: ${webViewVersion(context)}
                 Session isolation: ${if (ProfileManager.isSupported) "active" else "unavailable on this WebView"}
 
+                Known limitation: "Login with Google" does not work inside
+                Space accounts because Google blocks sign-in from embedded
+                WebViews. Use email/password sign-in in Space, or open
+                Google-only websites in your browser.
+
                 Created by xshanev
                 github.com/xshanev/shanev-workspace
             """.trimIndent(),
