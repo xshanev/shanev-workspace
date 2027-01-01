@@ -1,6 +1,7 @@
 package id.web.shanev.space.data.repository
 
 import android.content.Context
+import id.web.shanev.space.browser.DownloadLogic
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.database.AccountEntity
@@ -193,8 +194,7 @@ class SpaceRepository(private val context: Context) {
             notification.websiteId, notification.accountId,
             notification.title, notification.body,
             notification.receivedAt -
-                id.web.shanev.space.browser.DownloadLogic
-                    .NOTIFICATION_DEDUPE_WINDOW_MS
+                DownloadLogic.NOTIFICATION_DEDUPE_WINDOW_MS
         )
         if (existing != null) {
             dao.touchDuplicate(

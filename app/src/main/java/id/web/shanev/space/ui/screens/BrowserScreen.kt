@@ -400,7 +400,7 @@ fun BrowserScreen(
         usageError = null
         usageStage = "start"
         AiUsage.fetch(
-            view, currentHost,
+            view, UrlValidator.hostOf(view.url ?: currentUrl),
             onStage = { usageStage = it }
         ) { result ->
             usageLoading = false

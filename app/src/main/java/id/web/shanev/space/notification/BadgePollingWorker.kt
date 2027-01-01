@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import id.web.shanev.space.browser.DownloadLogic
 import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.data.database.NotificationEntity
 import id.web.shanev.space.data.database.ShanevDatabase
@@ -82,8 +83,7 @@ class BadgePollingWorker(
                         notification.websiteId, notification.accountId,
                         notification.title, notification.body,
                         notification.receivedAt -
-                            id.web.shanev.space.browser.DownloadLogic
-                                .NOTIFICATION_DEDUPE_WINDOW_MS
+                            DownloadLogic.NOTIFICATION_DEDUPE_WINDOW_MS
                     )
                     val recordedId: Long
                     if (existing != null) {

@@ -255,14 +255,6 @@ class SettingsStore(private val context: Context) {
                 downloadFolderUri = prefs[Keys.downloadFolderUri] ?: "",
                 downloadFolderLabel =
                     prefs[Keys.downloadFolderLabel] ?: "",
-            downloadDestinationMode = prefs[Keys.downloadDestination]
-                ?.let {
-                    runCatching {
-                        DownloadDestinationMode.valueOf(it)
-                    }.getOrNull()
-                } ?: DownloadDestinationMode.AUTO,
-            downloadFolderUri = prefs[Keys.downloadFolderUri] ?: "",
-            downloadFolderLabel = prefs[Keys.downloadFolderLabel] ?: "",
             linkPreviewEnabled = prefs[Keys.linkPreview] ?: true,
             erudaEnabled = prefs[Keys.eruda] ?: false,
             devtoolsPreserveLog = prefs[Keys.preserveLog] ?: true,
