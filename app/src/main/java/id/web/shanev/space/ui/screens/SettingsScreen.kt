@@ -57,6 +57,7 @@ import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.preferences.FontChoice
 import id.web.shanev.space.data.preferences.ThemeMode
+import id.web.shanev.space.domain.AiSiteConfig
 import id.web.shanev.space.domain.SearchEngine
 import id.web.shanev.space.domain.UserAgentPreset
 import id.web.shanev.space.ui.components.UserAgentSheet
@@ -417,6 +418,88 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
+                        }
+                    )
+                }
+            }
+
+                        item { SectionHeader("Auto-allow default") }
+            item {
+                // Global default for every account; per-account
+                // overrides live in the viewer's More menu and win
+                // over this. Legacy per-website settings sit between.
+                val globalAutoAllow = AiSiteConfig.decodeGlobal(
+                    settings.autoAllowDefault
+                )
+                fun setGlobal(
+                    value: id.web.shanev.space.domain.SiteAutoAllow
+                ) {
+                    viewModel.updateSettings {
+                        it.copy(
+                            autoAllowDefault =
+                                AiSiteConfig.encodeGlobal(value)
+                        )
+                    }
+                }
+                GroupCard {
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_mic,
+                        title = "Auto-allow microphone",
+                        subtitle = "Default for all accounts",
+                        checked = globalAutoAllow.microphone,
+                        onCheckedChange = {
+                            setGlobal(
+                                globalAutoAllow.copy(microphone = it)
+                            )
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_video,
+                        title = "Auto-allow camera",
+                        subtitle = "Default for all accounts",
+                        checked = globalAutoAllow.camera,
+                        onCheckedChange = {
+                            setGlobal(globalAutoAllow.copy(camera = it))
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_map_pin,
+                        title = "Auto-allow location",
+                        subtitle = "Default for all accounts",
+                        checked = globalAutoAllow.location,
+                        onCheckedChange = {
+                            setGlobal(
+                                globalAutoAllow.copy(location = it)
+                            )
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_bell,
+                        title = "In-page notifications",
+                        subtitle = "Default for all accounts",
+                        checked = globalAutoAllow.notifications,
+                        onCheckedChange = {
+                            setGlobal(
+                                globalAutoAllow.copy(notifications = it)
+                            )
+                        }
+                    )
+                    CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_check,
+                        title = "Auto-approve AI prompts",
+                        subtitle = "Known AI sites only; per-account " +
+                            "override in the More menu wins",
+                        checked = globalAutoAllow.autoApprovePrompts,
+                        onCheckedChange = {
+                            setGlobal(
+                                globalAutoAllow.copy(
+                                    autoApprovePrompts = it
+                                )
+                            )
                         }
                     )
                 }

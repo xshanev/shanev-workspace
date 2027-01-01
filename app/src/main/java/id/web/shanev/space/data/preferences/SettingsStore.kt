@@ -63,8 +63,15 @@ data class AppSettings(
     val proxyLocation: String = "SINGAPORE",
     /** User-imported proxy links (vless/trojan/ss/vmess, one per line). */
     val proxyCustomConfig: String = "",
-    /** Per-website auto-allow flags, encoded by AiSiteConfig. */
+    /** Per-website auto-allow flags, encoded by AiSiteConfig.
+        Legacy entries act as the website default layer. */
     val siteAutoAllow: String = "",
+    /** Global auto-allow default for all accounts (AiSiteConfig). */
+    val autoAllowDefault: String = "",
+    /** Per-account auto-allow overrides (AiSiteConfig). */
+    val accountAutoAllow: String = "",
+    /** Cached update metadata: version|date|apkBytes|deltaBytes|from. */
+    val pendingWhatsNewMeta: String = "",
     /** Browser tab search engine (SearchEngine name). */
     val searchEngine: String = "GOOGLE",
     /** Browser homepage; blank means the search engine home page. */
@@ -125,6 +132,10 @@ class SettingsStore(private val context: Context) {
         val proxyLocation = stringPreferencesKey("proxy_location")
         val proxyCustom = stringPreferencesKey("proxy_custom_config")
         val siteAutoAllow = stringPreferencesKey("site_auto_allow")
+        val autoAllowDefault = stringPreferencesKey("auto_allow_default")
+        val accountAutoAllow = stringPreferencesKey("account_auto_allow")
+        val pendingWhatsNewMeta =
+            stringPreferencesKey("pending_whats_new_meta")
         val searchEngine = stringPreferencesKey("search_engine")
         val browserHomepage = stringPreferencesKey("browser_homepage")
         val browserShortcuts = stringPreferencesKey("browser_shortcuts")
@@ -174,6 +185,9 @@ class SettingsStore(private val context: Context) {
             proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
             proxyCustomConfig = prefs[Keys.proxyCustom] ?: "",
             siteAutoAllow = prefs[Keys.siteAutoAllow] ?: "",
+            autoAllowDefault = prefs[Keys.autoAllowDefault] ?: "",
+            accountAutoAllow = prefs[Keys.accountAutoAllow] ?: "",
+            pendingWhatsNewMeta = prefs[Keys.pendingWhatsNewMeta] ?: "",
             searchEngine = prefs[Keys.searchEngine] ?: "GOOGLE",
             browserHomepage = prefs[Keys.browserHomepage] ?: "",
             browserShortcuts = prefs[Keys.browserShortcuts] ?: "",
@@ -227,6 +241,10 @@ class SettingsStore(private val context: Context) {
                 proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
                 proxyCustomConfig = prefs[Keys.proxyCustom] ?: "",
                 siteAutoAllow = prefs[Keys.siteAutoAllow] ?: "",
+                autoAllowDefault = prefs[Keys.autoAllowDefault] ?: "",
+                accountAutoAllow = prefs[Keys.accountAutoAllow] ?: "",
+                pendingWhatsNewMeta =
+                    prefs[Keys.pendingWhatsNewMeta] ?: "",
                 searchEngine = prefs[Keys.searchEngine] ?: "GOOGLE",
                 browserHomepage = prefs[Keys.browserHomepage] ?: "",
                 browserShortcuts = prefs[Keys.browserShortcuts] ?: "",
@@ -274,6 +292,9 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxyLocation] = next.proxyLocation
             prefs[Keys.proxyCustom] = next.proxyCustomConfig
             prefs[Keys.siteAutoAllow] = next.siteAutoAllow
+            prefs[Keys.autoAllowDefault] = next.autoAllowDefault
+            prefs[Keys.accountAutoAllow] = next.accountAutoAllow
+            prefs[Keys.pendingWhatsNewMeta] = next.pendingWhatsNewMeta
             prefs[Keys.searchEngine] = next.searchEngine
             prefs[Keys.browserHomepage] = next.browserHomepage
             prefs[Keys.browserShortcuts] = next.browserShortcuts

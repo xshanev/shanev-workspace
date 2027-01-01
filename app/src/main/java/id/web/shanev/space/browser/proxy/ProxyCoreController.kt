@@ -1,6 +1,8 @@
 package id.web.shanev.space.browser.proxy
 
 import android.content.Context
+import android.net.TrafficStats
+import android.os.Process
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -104,6 +106,152 @@ object ProxyCoreController {
     val controllerReachable: StateFlow<Boolean?> = _controllerReachable
 
     /**
+     * Live VPN traffic, collected in the controller from the
+     * moment the proxy turns ON (not from when the status screen
+     * opens, which used to reset totals and show an empty graph).
+     * Two real sources are diffed every second:
+     * - Mihomo controller /connections downloadTotal/uploadTotal
+     *   (bytes the core itself moved; the authoritative VPN count)
+     * - TrafficStats app-UID counters (all app traffic; returns
+     *   UNSUPPORTED (-1) on some OEM builds, which previously
+     *   pinned the screen at 0 with no explanation)
+     * The source that has moved more bytes wins and is labelled;
+     * nothing is estimated.
+     */
+    data class VpnStats(
+        val downRate: Long = 0,
+        val upRate: Long = 0,
+        val totalDown: Long = 0,
+        val totalUp: Long = 0,
+        val source: String = "—",
+        val samples: List<Pair<Long, Long>> = emptyList()
+    )
+
+    private val _stats = MutableStateFlow(VpnStats())
+    val stats: StateFlow<VpnStats> = _stats
+
+    @Volatile
+    private var statsJob: Job? = null
+
+    private fun startStats(context: Context) {
+        statsJob?.cancel()
+        _stats.value = VpnStats()
+        statsJob = scope.launch {
+            val uid = Process.myUid()
+            var mihomoBase: Pair<Long, Long>? = null
+            var mihomoPrev: Pair<Long, Long>? = null
+            var uidBase: Pair<Long, Long>? = null
+            var uidPrev: Pair<Long, Long>? = null
+            var prevAt = System.currentTimeMillis()
+            var tick = 0
+            val samples = ArrayDeque<Pair<Long, Long>>()
+            while (isActive && _state.value == State.ON) {
+                delay(1000)
+                tick++
+                val nowMs = System.currentTimeMillis()
+                val elapsed = ((nowMs - prevAt) / 1000.0)
+                    .coerceAtLeast(0.001)
+                prevAt = nowMs
+                // Source 1: Mihomo core totals.
+                val mihomo = runCatching {
+                    val body = controllerClient().newCall(
+                        controllerRequest(context, "/connections")
+                            .build()
+                    ).execute().use { response ->
+                        if (!response.isSuccessful) null
+                        else response.body?.string()
+                    } ?: return@runCatching null
+                    val json = JSONObject(body)
+                    json.optLong("downloadTotal", -1) to
+                        json.optLong("uploadTotal", -1)
+                }.getOrNull()?.takeIf { it.first >= 0 && it.second >= 0 }
+                // Source 2: app UID counters.
+                val rx = TrafficStats.getUidRxBytes(uid)
+                val tx = TrafficStats.getUidTxBytes(uid)
+                val uidNow = if (rx >= 0 && tx >= 0) rx to tx else null
+                fun totals(
+                    base: Pair<Long, Long>?,
+                    now: Pair<Long, Long>?
+                ): Pair<Long, Long> =
+                    if (base == null || now == null) 0L to 0L
+                    else (now.first - base.first).coerceAtLeast(0) to
+                        (now.second - base.second).coerceAtLeast(0)
+                fun rate(
+                    prev: Pair<Long, Long>?,
+                    now: Pair<Long, Long>?
+                ): Pair<Long, Long> =
+                    if (prev == null || now == null) 0L to 0L
+                    else ((now.first - prev.first)
+                        .coerceAtLeast(0) / elapsed).toLong() to
+                        ((now.second - prev.second)
+                            .coerceAtLeast(0) / elapsed).toLong()
+                if (mihomo != null) {
+                    if (mihomoBase == null ||
+                        mihomo.first < (mihomoPrev?.first ?: 0)
+                    ) {
+                        mihomoBase = mihomo
+                    }
+                }
+                if (uidNow != null) {
+                    if (uidBase == null ||
+                        uidNow.first < (uidPrev?.first ?: 0)
+                    ) {
+                        uidBase = uidNow
+                    }
+                }
+                val mihomoTotals = totals(mihomoBase, mihomo)
+                val uidTotals = totals(uidBase, uidNow)
+                val useMihomo =
+                    mihomoTotals.first + mihomoTotals.second >=
+                        uidTotals.first + uidTotals.second
+                val chosenTotals =
+                    if (useMihomo) mihomoTotals else uidTotals
+                val chosenRate = if (useMihomo) {
+                    rate(mihomoPrev, mihomo)
+                } else {
+                    rate(uidPrev, uidNow)
+                }
+                val source = when {
+                    mihomo == null && uidNow == null ->
+                        "unavailable"
+                    useMihomo -> "Mihomo core"
+                    else -> "TrafficStats (app)"
+                }
+                samples.addLast(chosenRate)
+                while (samples.size > 60) samples.removeFirst()
+                _stats.value = VpnStats(
+                    downRate = chosenRate.first,
+                    upRate = chosenRate.second,
+                    totalDown = chosenTotals.first,
+                    totalUp = chosenTotals.second,
+                    source = source,
+                    samples = samples.toList()
+                )
+                if (tick % 10 == 0) {
+                    id.web.shanev.space.util.AppLog.log(
+                        "vpn-stats",
+                        "source=$source down=${chosenRate.first} " +
+                            "up=${chosenRate.second} " +
+                            "totalDown=${chosenTotals.first} " +
+                            "totalUp=${chosenTotals.second} " +
+                            "mihomo=${mihomo?.first}/${mihomo?.second} " +
+                            "uid=$rx/$tx"
+                    )
+                }
+                _controllerReachable.value = mihomo != null
+                if (mihomo != null) mihomoPrev = mihomo
+                if (uidNow != null) uidPrev = uidNow
+            }
+        }
+    }
+
+    private fun stopStats() {
+        statsJob?.cancel()
+        statsJob = null
+        _stats.value = VpnStats()
+    }
+
+    /**
      * Called when the proxy auto-disables itself (all nodes dead /
      * watchdog) so the persisted setting can be turned off too.
      * Registered by ShanevApp.
@@ -195,12 +343,14 @@ object ProxyCoreController {
                 _connectedSince.value = System.currentTimeMillis()
                 refreshExitInfo(appContext)
                 startWatchdog(appContext)
+                startStats(appContext)
             }
             withContext(Dispatchers.Main) { onDone(ok) }
         }
     }
 
     fun disable(onDone: () -> Unit = {}) {
+        stopStats()
         watchdogJob?.cancel()
         watchdogJob = null
         scope.launch {
@@ -311,6 +461,7 @@ object ProxyCoreController {
     }
 
     private suspend fun autoDisable(context: Context, message: String) {
+        stopStats()
         watchdogJob?.cancel()
         watchdogJob = null
         runCatching { clearProxyOverride() }

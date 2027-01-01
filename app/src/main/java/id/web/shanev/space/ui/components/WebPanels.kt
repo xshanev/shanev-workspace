@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +60,8 @@ import id.web.shanev.space.browser.ConsoleEntry
 import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.NetworkEntry
+import id.web.shanev.space.browser.PageErrorInfo
+import id.web.shanev.space.browser.PageErrors
 import id.web.shanev.space.browser.NetworkExport
 import id.web.shanev.space.browser.WebDiagnostic
 import id.web.shanev.space.browser.WebNavigation
@@ -94,6 +98,7 @@ fun LinkPreviewSheet(
     var currentUrl by remember(url) { mutableStateOf(url) }
     var progress by remember(url) { mutableIntStateOf(0) }
     var previewView by remember { mutableStateOf<WebView?>(null) }
+    var pageError by remember(url) { mutableStateOf<PageErrorInfo?>(null) }
     var compatPrompt by remember {
         mutableStateOf<Pair<String, (Boolean) -> Unit>?>(null)
     }
@@ -415,6 +420,32 @@ fun LinkPreviewSheet(
                                 favicon: android.graphics.Bitmap?
                             ) {
                                 if (url != null) currentUrl = url
+                                pageError = null
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                errorResponse:
+                                    android.webkit.WebResourceResponse
+                            ) {
+                                DevToolsStore.completeRequest(
+                                    devToolsKey,
+                                    request.url.toString(),
+                                    errorResponse.statusCode,
+                                    null, null, null
+                                )
+                                if (PageErrors.shouldShow(
+                                        request.isForMainFrame
+                                    ) && errorResponse.statusCode >= 400
+                                ) {
+                                    pageError = PageErrors.http(
+                                        request.url.toString(),
+                                        errorResponse.statusCode,
+                                        errorResponse.reasonPhrase
+                                    )
+                                    progress = 100
+                                }
                             }
 
                             override fun onPageFinished(
@@ -437,20 +468,22 @@ fun LinkPreviewSheet(
                                 request: WebResourceRequest,
                                 error: android.webkit.WebResourceError
                             ) {
-                                if (request.isForMainFrame) {
+                                if (PageErrors.shouldShow(
+                                        request.isForMainFrame
+                                    )
+                                ) {
                                     progress = 100
+                                    pageError = PageErrors.network(
+                                        request.url.toString(),
+                                        error.errorCode,
+                                        error.description?.toString()
+                                    )
                                     AppLog.log(
                                         "preview",
                                         "main-frame error " +
                                             "${error.errorCode} " +
                                             "${request.url.host}"
                                     )
-                                    Toast.makeText(
-                                        context,
-                                        error.description?.toString()
-                                            ?: "The page could not be loaded.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
                                 }
                             }
 
@@ -461,12 +494,9 @@ fun LinkPreviewSheet(
                             ) {
                                 handler.cancel()
                                 progress = 100
-                                Toast.makeText(
-                                    context,
-                                    "Connection is not private; " +
-                                        "page stopped.",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                pageError = PageErrors.ssl(
+                                    error.url, error.primaryError
+                                )
                             }
 
                             override fun onSafeBrowsingHit(
@@ -477,11 +507,9 @@ fun LinkPreviewSheet(
                                     android.webkit.SafeBrowsingResponse
                             ) {
                                 callback.backToSafety(true)
-                                Toast.makeText(
-                                    context,
-                                    "Safe Browsing blocked this page.",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                pageError = PageErrors.safeBrowsing(
+                                    request.url.toString(), threatType
+                                )
                             }
 
                             override fun onRenderProcessGone(
@@ -721,6 +749,17 @@ fun LinkPreviewSheet(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+                pageError?.let { error ->
+                    PageErrorView(
+                        error = error,
+                        onRetry = {
+                            pageError = null
+                            previewView?.reload()
+                        },
+                        onBack = onDismiss,
+                        onDismiss = { pageError = null }
+                    )
+                }
             }
 
             Row(
@@ -980,6 +1019,34 @@ fun DevToolsSheet(
     var selectedEntry by remember { mutableStateOf<NetworkEntry?>(null) }
     val context = LocalContext.current
     var loadingSource by remember { mutableStateOf(false) }
+
+    // Copies carry real header values (masking is display-only),
+    // so warn when the copied text contains credentials.
+    fun copyNetwork(
+        label: String,
+        text: String,
+        entry: NetworkEntry? = null
+    ) {
+        if (text.isEmpty()) return
+        context.getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText(label, text))
+        val sensitive = entry != null &&
+            NetworkExport.hasSensitiveHeaders(entry) &&
+            label != "Copy payload" && label != "Copy response" &&
+            label != "Copy URL"
+        Toast.makeText(
+            context,
+            if (sensitive) {
+                "$label copied - contains " +
+                    NetworkExport.sensitiveHeaderNames(entry!!)
+                        .joinToString(", ") +
+                    ", treat as credentials"
+            } else {
+                "$label copied"
+            },
+            if (sensitive) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+        ).show()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1340,9 +1407,10 @@ fun DevToolsSheet(
                     }
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(shown, key = { it.id }) { entry ->
+                          Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { selectedEntry = entry }
                                     .padding(vertical = 5.dp, horizontal = 6.dp)
@@ -1405,6 +1473,68 @@ fun DevToolsSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Box {
+                                var rowMenu by remember(entry.id) {
+                                    mutableStateOf(false)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { rowMenu = true }
+                                        .padding(8.dp)
+                                ) {
+                                    ShanevIcon(
+                                        R.drawable.ic_ellipsis,
+                                        "Copy options",
+                                        tint = palette.textSecondary,
+                                        size = 18.dp
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = rowMenu,
+                                    onDismissRequest = { rowMenu = false }
+                                ) {
+                                    val payload =
+                                        NetworkExport.payloadText(entry)
+                                    listOf(
+                                        "Copy payload" to payload,
+                                        "Copy full request" to
+                                            NetworkExport
+                                                .fullRequest(entry),
+                                        "Copy response" to
+                                            entry.responseBody
+                                                ?.takeIf {
+                                                    it.isNotEmpty()
+                                                },
+                                        "Copy as cURL" to
+                                            NetworkExport.asCurl(entry),
+                                        "Copy as fetch" to
+                                            NetworkExport.asFetch(entry),
+                                        "Copy URL" to entry.url
+                                    ).forEach { (label, text) ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (text == null) {
+                                                        "$label (none)"
+                                                    } else {
+                                                        label
+                                                    }
+                                                )
+                                            },
+                                            enabled = text != null,
+                                            onClick = {
+                                                rowMenu = false
+                                                copyNetwork(
+                                                    label, text ?: "",
+                                                    entry
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                          }
                         }
                     }
                 }
@@ -1706,10 +1836,58 @@ fun DevToolsSheet(
                                     }
                                 }
                                 section("Request payload")
-                                mono(entry.requestBody
-                                    ?: "(no payload captured)")
+                                val payload =
+                                    NetworkExport.payloadText(entry)
+                                mono(payload ?: "(no payload)")
                                 if (entry.requestTruncated) {
                                     mono("… truncated at 32K chars")
+                                }
+                                Row {
+                                    TextButton(
+                                        enabled = payload != null,
+                                        onClick = {
+                                            copyNetwork(
+                                                "Copy payload",
+                                                payload ?: "", entry
+                                            )
+                                        }
+                                    ) {
+                                        Text(
+                                            if (payload == null) {
+                                                "Copy payload (none)"
+                                            } else {
+                                                "Copy payload"
+                                            },
+                                            color = palette.accent
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            copyNetwork(
+                                                "Copy full request",
+                                                NetworkExport
+                                                    .fullRequest(entry),
+                                                entry
+                                            )
+                                        }
+                                    ) {
+                                        Text(
+                                            "Copy full request",
+                                            color = palette.accent
+                                        )
+                                    }
+                                }
+                                if (NetworkExport
+                                        .hasSensitiveHeaders(entry)
+                                ) {
+                                    mono(
+                                        "Full request includes " +
+                                            NetworkExport
+                                                .sensitiveHeaderNames(
+                                                    entry
+                                                ).joinToString(", ") +
+                                            " - treat as credentials."
+                                    )
                                 }
                             }
                             2 -> {
@@ -1768,29 +1946,27 @@ fun DevToolsSheet(
                         }
                     }
                     listOf(
+                        "Copy payload" to
+                            NetworkExport.payloadText(entry),
+                        "Copy full request" to
+                            NetworkExport.fullRequest(entry),
+                        "Copy response" to entry.responseBody
+                            ?.takeIf { it.isNotEmpty() },
                         "Copy as cURL" to NetworkExport.asCurl(entry),
                         "Copy as fetch" to NetworkExport.asFetch(entry),
-                        "Copy URL" to entry.url,
-                        "Copy response" to (entry.responseBody ?: "")
+                        "Copy URL" to entry.url
                     ).forEach { (label, text) ->
                         TextButton(
-                            enabled = text.isNotEmpty(),
+                            enabled = text != null,
                             onClick = {
-                                val clipboard = context.getSystemService(
-                                    ClipboardManager::class.java
-                                )
-                                clipboard.setPrimaryClip(
-                                    ClipData.newPlainText(label, text)
-                                )
-                                Toast.makeText(
-                                    context, "$label copied",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                copyNetwork(label, text ?: "", entry)
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                label, color = palette.accent,
+                                if (text == null) "$label (none)"
+                                else label,
+                                color = palette.accent,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

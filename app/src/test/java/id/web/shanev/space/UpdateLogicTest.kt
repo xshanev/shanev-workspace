@@ -1,6 +1,10 @@
 package id.web.shanev.space
 
+import id.web.shanev.space.util.ChangelogKind
+import id.web.shanev.space.util.UpdateInfoFormat
 import id.web.shanev.space.util.UpdateLogic
+import id.web.shanev.space.util.UpdateMeta
+import id.web.shanev.space.util.parseChangelog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,5 +62,106 @@ class UpdateLogicTest {
             UpdateLogic.shouldNotifyUpdate("1.0.24", "1.0.24", "")
         )
         assertFalse(UpdateLogic.shouldNotifyUpdate("", "", ""))
+    }
+
+    @Test
+    fun changelogSections() {
+        val log = parseChangelog(
+            """
+            Date: 2027-01-01
+            ## What's new
+            - **Download** indicator
+            ## Fixed
+            - Blob stall
+            [Removed] Old tour
+            Random line
+            """.trimIndent()
+        )
+        assertEquals("2027-01-01", log.date)
+        assertEquals(
+            listOf(
+                ChangelogKind.NEW, ChangelogKind.FIXED,
+                ChangelogKind.REMOVED, ChangelogKind.OTHER
+            ),
+            log.sections.map { it.kind }
+        )
+        assertEquals("Download indicator", log.sections[0].items[0])
+    }
+
+    @Test
+    fun changelogAllCategories() {
+        val log = parseChangelog(
+            """
+            stray
+            ## What's new
+            - A
+            ## Improved
+            - B
+            [Fixed] C
+            Performance: D
+            ## UI
+            - E
+            ## Security
+            - F
+            ## Breaking changes
+            - G
+            ## Removed
+            - H
+            """.trimIndent()
+        )
+        assertEquals(
+            listOf(
+                ChangelogKind.NEW, ChangelogKind.IMPROVED,
+                ChangelogKind.FIXED, ChangelogKind.PERFORMANCE,
+                ChangelogKind.UI, ChangelogKind.SECURITY,
+                ChangelogKind.BREAKING, ChangelogKind.REMOVED,
+                ChangelogKind.OTHER
+            ),
+            log.sections.map { it.kind }
+        )
+        assertEquals(listOf("stray"), log.sections.last().items)
+    }
+
+    @Test
+    fun changelogAliases() {
+        val log = parseChangelog(
+            "## Bug fixes\n- x\n## Design\n- y\n" +
+                "## Privacy\n- z\n[Perf] fast\n"
+        )
+        assertEquals(
+            listOf(
+                ChangelogKind.FIXED, ChangelogKind.PERFORMANCE,
+                ChangelogKind.UI, ChangelogKind.SECURITY
+            ),
+            log.sections.map { it.kind }
+        )
+    }
+
+    @Test
+    fun changelogPlainNotesKept() {
+        val log = parseChangelog("Just one line of notes.")
+        assertEquals(1, log.sections.size)
+        assertEquals(ChangelogKind.OTHER, log.sections[0].kind)
+    }
+
+    @org.junit.Test
+    fun updateMetaDeltaSummary() {
+        val meta = UpdateMeta(
+            versionName = "1.0.26", fromVersion = "1.0.25",
+            publishedAt = "2027-01-01T10:00:00Z",
+            apkSizeBytes = 27_000_000, deltaSizeBytes = 2_100_000
+        )
+        org.junit.Assert.assertTrue(meta.isDelta)
+        org.junit.Assert.assertEquals(2_100_000, meta.downloadSizeBytes)
+        org.junit.Assert.assertEquals(24_900_000, meta.savedBytes)
+        org.junit.Assert.assertEquals(meta, UpdateMeta.decode(meta.encode()))
+        val lines = UpdateInfoFormat.summaryLines(meta).toMap()
+        org.junit.Assert.assertEquals("1.0.25 \u2192 1.0.26", lines["Version"])
+        org.junit.Assert.assertTrue(lines["Download"]!!.contains("delta"))
+        org.junit.Assert.assertEquals("1 Jan 2027",
+            UpdateInfoFormat.date(meta.publishedAt).let {
+                // Zone-dependent day; only shape is asserted.
+                it.replace(Regex("^\\d+"), "1")
+            })
     }
 }

@@ -78,6 +78,20 @@ object FileDownloads {
     private val docStartInstalled: MutableSet<WebView> =
         Collections.newSetFromMap(WeakHashMap<WebView, Boolean>())
 
+    // Shared across bridge instances: install() replaces the JS
+    // bridge on pooled WebViews, and per-instance maps orphaned
+    // in-flight downloads -- approval polling landed on the new
+    // bridge, saw no state, and streaming never started while the
+    // banner sat at Waiting until the stall detector fired.
+    internal val sharedIds = AtomicLong(0)
+    internal val sharedApprovals = ConcurrentHashMap<Long, Int>()
+    internal val sharedBlobEntries = ConcurrentHashMap<Long, Long>()
+    internal val sharedRecentBlobUrls = ConcurrentHashMap<String, Long>()
+    internal val sharedSafTargets = ConcurrentHashMap<Long, Uri>()
+    internal val sharedBeginSeen =
+        Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    internal val sharedAckRetries = ConcurrentHashMap<Long, Int>()
+
     private fun log(stage: String, detail: String) {
         AppLog.log("download", "$stage $detail")
     }
@@ -194,6 +208,16 @@ object FileDownloads {
     }
 
     /** Opens a MediaStore Downloads entry for streaming writes. */
+    internal class ActiveBlob(
+        val fileName: String, val mimeType: String,
+        val pending: PendingFile,
+        val entryId: Long, val totalBytes: Long,
+        @Volatile var receivedBytes: Long = 0,
+        @Volatile var done: Boolean = false
+    )
+
+    internal val sharedActive = ConcurrentHashMap<Long, ActiveBlob>()
+
     internal class PendingFile(
         val uri: Uri?, val file: File?, val out: OutputStream,
         val displayPath: String
@@ -284,8 +308,8 @@ window.__shanevFileCapture=true;
 // or recorded requests land in a stale bridge the DownloadListener
 // no longer consults.
 var bridge={
-  requestBlobDownload:function(u,n,v){
-    return window.ShanevDownload.requestBlobDownload(u,n,v||'click'); },
+  requestBlobDownload:function(u,n,v,z){
+    return window.ShanevDownload.requestBlobDownload(u,n,v||'click',z||-1); },
   pollBlobApproval:function(i){
     return window.ShanevDownload.pollBlobApproval(i); },
   diag:function(k,d){
@@ -298,8 +322,8 @@ var bridge={
     window.ShanevDownload.chunkBlob(i,c,l); },
   onBlobError:function(i,s){
     window.ShanevDownload.onBlobError(i,s); },
-  clickDetected:function(k,u,n){
-    window.ShanevDownload.clickDetected(k,u,n); }
+  clickDetected:function(k,u,n,z){
+    window.ShanevDownload.clickDetected(k,u,n,z||-1); }
 };
 try{ bridge.diag('frame',
   (window.top===window?'top':'iframe')+' '+location.host); }catch(e){}
@@ -357,29 +381,50 @@ window.__shanevStartBlobDownload=function(url,name,via){
   // approval dialog, by which time the site has revoked the URL.
   var resolved=null;
   try{
-    if(blobs[url]) resolved=Promise.resolve(blobs[url]);
+    // Registry hit stays a raw Blob so an auto-approved download
+    // begins synchronously, not even a microtask later.
+    if(blobs[url]) resolved=blobs[url];
     else resolved=fetch(url).then(function(r){
       if(!r.ok) throw new Error('blob fetch '+r.status);
       return r.blob();
     });
-    resolved.catch(function(){});
+    if(resolved&&resolved.catch) resolved.catch(function(){});
   }catch(e){}
+  var knownSize=(blobs[url]&&blobs[url].size)||-1;
   var id;
-  try{ id=bridge.requestBlobDownload(url,name||'',via||'click'); }
+  try{ id=bridge.requestBlobDownload(url,name||'',via||'click',knownSize); }
   catch(e){ return; }
   if(!id||id<=0) return; // deduped natively
   if(resolved) pendingResolved[id]=resolved;
-  var waited=0;
-  var timer=setInterval(function(){
-    waited+=150;
+  // Ask-before-download OFF is approved synchronously natively, so
+  // check BEFORE arming the interval: streaming then starts in this
+  // same task, in this frame, even if the site immediately tears
+  // down the iframe/panel after the click (the stalled-at-waiting
+  // device symptom: interval polling in a dying frame never ran).
+  var settled=false;
+  function checkApproval(){
     var state=0;
     try{ state=bridge.pollBlobApproval(id); }catch(e){}
     if(state===1){
-      clearInterval(timer);
+      settled=true;
       window.__shanevStreamBlob(id,url,name||'');
-    }else if(state<0||waited>180000){
+      return true;
+    }
+    if(state<0){ settled=true; return true; }
+    return false;
+  }
+  if(checkApproval()) return;
+  var waited=0; var slowLogged=false;
+  var timer=setInterval(function(){
+    waited+=150;
+    if(checkApproval()){ clearInterval(timer); return; }
+    if(waited>=3000&&!slowLogged){
+      slowLogged=true;
+      bridge.diag('approval-slow',String(id));
+    }
+    if(waited>180000){
       clearInterval(timer);
-      if(waited>180000) bridge.diag('approval-timeout',String(id));
+      bridge.diag('approval-timeout',String(id));
     }
   },150);
 };
@@ -408,7 +453,8 @@ function clickCapture(ev){
     if(a.hasAttribute('download')||isBlob){
       try{ bridge.clickDetected(
         isBlob?'blob':(isData?'data':'anchor'),href,
-        a.getAttribute('download')||''); }catch(e){}
+        a.getAttribute('download')||'',
+        (blobs[href]&&blobs[href].size)||-1); }catch(e){}
     }
     if((isBlob||isData)&&(a.hasAttribute('download')||isBlob)){
       pendingClicks.set(ev,{href:href,
@@ -466,7 +512,8 @@ try{
       var name=this.getAttribute('download')||'';
       if((isBlob||isData)&&(this.hasAttribute('download')||isBlob)){
         try{ bridge.clickDetected(
-          isBlob?'blob':'data',href,name); }catch(e){}
+          isBlob?'blob':'data',href,name,
+          (blobs[href]&&blobs[href].size)||-1); }catch(e){}
         window.__shanevStartBlobDownload(href,name,'anchor-click');
         return;
       }
@@ -493,7 +540,8 @@ try{
           (this.hasAttribute('download')||isBlob)){
         var name=this.getAttribute('download')||'';
         try{ bridge.clickDetected(
-          isBlob?'blob':'data',href,name); }catch(e){}
+          isBlob?'blob':'data',href,name,
+          (blobs[href]&&blobs[href].size)||-1); }catch(e){}
         window.__shanevStartBlobDownload(href,name,'dispatch');
       }
     }catch(e){}
@@ -512,7 +560,8 @@ try{
       if(href.indexOf('blob:')===0||href.indexOf('data:')===0){
         bridge.diag('window-open-blob',location.host);
         try{ bridge.clickDetected(
-          href.indexOf('blob:')===0?'blob':'data',href,''); }catch(e){}
+          href.indexOf('blob:')===0?'blob':'data',href,'',
+          (blobs[href]&&blobs[href].size)||-1); }catch(e){}
         window.__shanevStartBlobDownload(href,'','window-open');
         return null;
       }
@@ -686,10 +735,26 @@ window.__shanevStreamBlob=function(id,url,name){
       forget(url);
     } else next();
   }
+  var began=false;
+  var origStream=stream;
+  stream=function(blob){ began=true; origStream(blob); };
+  setTimeout(function(){
+    if(began) return;
+    // No beginBlob ack within 3 s: the prefetch promise hung or the
+    // frame lost the blob. Retry once from registry/fetch; native
+    // watchdog errors the entry if this also produces nothing.
+    try{ bridge.diag('stream-ack-retry',String(id)); }catch(e){}
+    try{
+      if(blobs[url]){ stream(blobs[url]); return; }
+      fetch(url).then(function(r){return r.blob();})
+        .then(stream).catch(function(){ fail('captured'); });
+    }catch(e){ fail('captured'); }
+  },3000);
   try{
     var pre=pendingResolved[id];
     if(pre){
       delete pendingResolved[id];
+      if(pre instanceof Blob){ stream(pre); return; }
       pre.then(stream).catch(function(){ fail('captured'); });
       return;
     }
@@ -710,17 +775,9 @@ class FileDownloadBridge(
     private val askBeforeDownload: () -> Boolean
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val ids = AtomicLong(0)
-    private val active = ConcurrentHashMap<Long, ActiveBlob>()
+    private val ids = FileDownloads.sharedIds
+    private val active = FileDownloads.sharedActive
     private val recorded = ConcurrentHashMap<String, RecordedRequest>()
-
-    private class ActiveBlob(
-        val fileName: String, val mimeType: String,
-        val pending: FileDownloads.PendingFile,
-        val entryId: Long, val totalBytes: Long,
-        @Volatile var receivedBytes: Long = 0,
-        @Volatile var done: Boolean = false
-    )
 
     private data class RecordedRequest(
         val method: String, val headers: Map<String, String>,
@@ -741,7 +798,7 @@ class FileDownloadBridge(
      * only; never the full URL/query.
      */
     @JavascriptInterface
-    fun clickDetected(kind: String?, url: String?, name: String?) {
+    fun clickDetected(kind: String?, url: String?, name: String?, size: Long) {
         val safeName = DownloadLogic.sanitiseFileName(name, null)
         log(
             "detected",
@@ -752,7 +809,7 @@ class FileDownloadBridge(
         // before approval/streaming. Adopted by requestBlobDownload /
         // DownloadListener; expires quietly if the site saves itself.
         DownloadStore.detected(
-            safeName.ifBlank { "file" }, sourceLabel
+            safeName.ifBlank { "file" }, sourceLabel, size
         )
     }
 
@@ -769,9 +826,9 @@ class FileDownloadBridge(
     // the originating frame polls this; native cannot evaluate JS
     // into an iframe, which is why the old main-frame stream call
     // missed iframe-created blobs.
-    private val approvals = ConcurrentHashMap<Long, Int>()
-    private val blobEntries = ConcurrentHashMap<Long, Long>()
-    private val recentBlobUrls = ConcurrentHashMap<String, Long>()
+    private val approvals = FileDownloads.sharedApprovals
+    private val blobEntries = FileDownloads.sharedBlobEntries
+    private val recentBlobUrls = FileDownloads.sharedRecentBlobUrls
 
     @JavascriptInterface
     fun pollBlobApproval(id: Long): Int {
@@ -790,7 +847,7 @@ class FileDownloadBridge(
      */
     @JavascriptInterface
     fun requestBlobDownload(
-        url: String, suggestedName: String?, via: String?
+        url: String, suggestedName: String?, via: String?, size: Long
     ): Long {
         val now = System.currentTimeMillis()
         val previous = recentBlobUrls.put(url, now)
@@ -806,7 +863,7 @@ class FileDownloadBridge(
         approvals[id] = 0
         val entryId = DownloadStore.begin(
             suggestedName?.takeIf { it.isNotBlank() } ?: "file",
-            sourceLabel
+            sourceLabel, totalBytes = size
         )
         blobEntries[id] = entryId
         DownloadStore.registerCancel(entryId) {
@@ -826,19 +883,33 @@ class FileDownloadBridge(
             }
         }
         log(
-            "detected",
-            "blob via=${via ?: "click"} host=${hostOf(view.url ?: "")}"
+            "waiting",
+            "blob id=$id via=${via ?: "click"} " +
+                "host=${hostOf(view.url ?: "")} size=$size " +
+                "ask=${askBeforeDownload()}"
         )
+        if (!askBeforeDownload()) {
+            // Synchronous approval: JS polls once immediately after
+            // this call returns and streams in the same task, in the
+            // originating frame. The old main.post + 150 ms interval
+            // lost the race when the site tore down its iframe/panel
+            // right after the click -- banner stuck at Waiting.
+            approvals[id] = 1
+            log("approved", "blob id=$id auto")
+            scheduleAckWatchdog(id, url, suggestedName, entryId)
+            return id
+        }
         main.post {
             confirmIfNeeded(
                 suggestedName?.takeIf { it.isNotBlank() } ?: "file",
                 onApproved = { chooseLocation ->
-                    log("captured", "blob id=$id")
+                    log("approved", "blob id=$id dialog")
                     if (chooseLocation) {
                         approveBlobToSaf(id, suggestedName)
                     } else {
                         approvals[id] = 1
                     }
+                    scheduleAckWatchdog(id, url, suggestedName, entryId)
                 },
                 onCancelled = {
                     approvals[id] = -1
@@ -848,6 +919,35 @@ class FileDownloadBridge(
             )
         }
         return id
+    }
+
+    /**
+     * Approved but no beginBlob ack in 3 s: retry the start once
+     * (dedupe cleared), then fail the entry honestly instead of
+     * leaving it at Waiting until a stall label. Runs on main.
+     */
+    private fun scheduleAckWatchdog(
+        id: Long, url: String, name: String?, entryId: Long
+    ) {
+        main.postDelayed({
+            if (FileDownloads.sharedBeginSeen.contains(id)) return@postDelayed
+            val entry = DownloadStore.entry(entryId)
+            if (entry == null || !entry.status.active) return@postDelayed
+            val retries = FileDownloads.sharedAckRetries[id] ?: 0
+            log("ack-missing", "blob id=$id retries=$retries")
+            if (retries < 1) {
+                FileDownloads.sharedAckRetries[id] = retries + 1
+                recentBlobUrls.remove(url)
+                approvals.remove(id)
+                FileDownloads.requestBlob(view, url, name)
+            } else {
+                approvals[id] = -1
+                DownloadStore.error(
+                    entryId, "captured",
+                    "The page did not start sending the file"
+                )
+            }
+        }, 3_000)
     }
 
     private fun approveBlobToSaf(id: Long, name: String?) {
@@ -869,10 +969,12 @@ class FileDownloadBridge(
         }
     }
 
-    private val safTargets = ConcurrentHashMap<Long, Uri>()
+    private val safTargets = FileDownloads.sharedSafTargets
 
     @JavascriptInterface
     fun beginBlob(id: Long, name: String?, mime: String?, size: Long) {
+        FileDownloads.sharedBeginSeen.add(id)
+        log("streaming", "blob id=$id bytes=0/$size")
         val mimeType = mime?.takeIf { it.isNotBlank() }
             ?: "application/octet-stream"
         val fileName = DownloadLogic.sanitiseFileName(name, mimeType)
@@ -891,7 +993,7 @@ class FileDownloadBridge(
             val entryId = blobEntries[id]
                 ?: DownloadStore.begin(fileName, sourceLabel)
                     .also { blobEntries[id] = it }
-            active[id] = ActiveBlob(
+            active[id] = FileDownloads.ActiveBlob(
                 fileName, mimeType, pending, entryId, size
             )
             DownloadStore.rename(entryId, fileName, mimeType)
@@ -923,7 +1025,15 @@ class FileDownloadBridge(
                         base64Chunk, Base64.DEFAULT
                     )
                     entry.pending.out.write(bytes)
+                    val firstChunk = entry.receivedBytes == 0L
                     entry.receivedBytes += bytes.size
+                    if (firstChunk) {
+                        log(
+                            "streaming",
+                            "blob id=$id bytes=" +
+                                "${entry.receivedBytes}/${entry.totalBytes}"
+                        )
+                    }
                     DownloadStore.progress(
                         entry.entryId, entry.receivedBytes,
                         entry.totalBytes
@@ -937,6 +1047,7 @@ class FileDownloadBridge(
                             FileDownloads.finishTarget(context, entry.pending)
                         }
                         if (result.isSuccess) {
+                            FileDownloads.sharedBeginSeen.remove(id)
                             log("saved", "blob id=$id ${entry.fileName}")
                             // DONE only now: file is in storage.
                             DownloadStore.done(
@@ -988,6 +1099,7 @@ class FileDownloadBridge(
                 FileDownloads.discardTarget(context, entry.pending)
             }
         }
+        FileDownloads.sharedBeginSeen.remove(id)
         log("failed:${stage ?: "captured"}", "blob id=$id")
         (entry?.entryId ?: blobEntries[id])?.let {
             DownloadStore.error(
@@ -1109,6 +1221,7 @@ class FileDownloadBridge(
                 action()
             }
         }
+        runCatching {
         AlertDialog.Builder(context)
             .setTitle("Download file?")
             .setMessage("$fileName\nFrom $sourceLabel")
@@ -1121,6 +1234,13 @@ class FileDownloadBridge(
             .setNegativeButton("Cancel") { _, _ -> settle(onCancelled) }
             .setOnCancelListener { settle(onCancelled) }
             .show()
+        }.onFailure {
+            // No usable activity/window for the dialog: the user
+            // already tapped download, so approve rather than leave
+            // the entry at Waiting forever.
+            log("approved", "dialog unavailable, auto-approve")
+            settle { onApproved(false) }
+        }
     }
 
     /**

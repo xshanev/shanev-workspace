@@ -64,7 +64,8 @@ class UpdateCheckWorker(
         settingsStore.update {
             it.copy(
                 pendingWhatsNewVersion = update.versionName,
-                pendingWhatsNewNotes = update.releaseNotes
+                pendingWhatsNewNotes = update.releaseNotes,
+                pendingWhatsNewMeta = update.meta().encode()
             )
         }
         if (!UpdateLogic.shouldNotifyUpdate(

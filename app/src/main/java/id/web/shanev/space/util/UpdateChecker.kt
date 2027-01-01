@@ -32,8 +32,17 @@ data class AppUpdate(
     val apkUrl: String,
     val apkSizeBytes: Long,
     val deltaUrl: String? = null,
-    val deltaSizeBytes: Long = 0
+    val deltaSizeBytes: Long = 0,
+    val publishedAt: String = "",
+    val fromVersion: String = ""
 ) {
+    fun meta(): UpdateMeta = UpdateMeta(
+        versionName = versionName,
+        fromVersion = fromVersion,
+        publishedAt = publishedAt,
+        apkSizeBytes = apkSizeBytes,
+        deltaSizeBytes = if (deltaUrl != null) deltaSizeBytes else 0
+    )
     /** Bytes the user actually downloads (delta when available). */
     val downloadSizeBytes: Long
         get() = if (deltaUrl != null && deltaSizeBytes > 0) {
@@ -95,7 +104,9 @@ object UpdateChecker {
                         versionName = tag,
                         releaseNotes = json.optString("body"),
                         apkUrl = asset.optString("browser_download_url"),
-                        apkSizeBytes = asset.optLong("size")
+                        apkSizeBytes = asset.optLong("size"),
+                        publishedAt = json.optString("published_at"),
+                        fromVersion = currentVersion
                     )
                     name.endsWith(deltaSuffix, ignoreCase = true) -> {
                         deltaUrl = asset.optString("browser_download_url")
@@ -112,6 +123,64 @@ object UpdateChecker {
      * from its GitHub tag. Null when offline or the tag is unknown;
      * the caller falls back to cached or local text.
      */
+    data class ReleaseInfo(
+        val notes: String,
+        val meta: UpdateMeta
+    )
+
+    /** Notes + asset metadata for an installed version. */
+    suspend fun fetchReleaseInfo(
+        versionName: String,
+        fromVersion: String = ""
+    ): ReleaseInfo? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = "https://api.github.com/repos/xshanev/" +
+                    "shanev-workspace/releases/tags/v$versionName"
+                val connection =
+                    URL(url).openConnection() as HttpURLConnection
+                connection.setRequestProperty(
+                    "Accept", "application/vnd.github+json"
+                )
+                connection.setRequestProperty("User-Agent", "ShanevSpace")
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 10_000
+                if (connection.responseCode != 200) {
+                    return@runCatching null
+                }
+                val json = JSONObject(
+                    connection.inputStream.bufferedReader().readText()
+                )
+                var apkSize = 0L
+                var deltaSize = 0L
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.getJSONObject(i)
+                        val name = asset.optString("name")
+                        when {
+                            name.endsWith(".apk", true) ->
+                                apkSize = asset.optLong("size")
+                            name.endsWith(
+                                "-from-$fromVersion.delta", true
+                            ) && fromVersion.isNotBlank() ->
+                                deltaSize = asset.optLong("size")
+                        }
+                    }
+                }
+                ReleaseInfo(
+                    notes = json.optString("body"),
+                    meta = UpdateMeta(
+                        versionName = versionName,
+                        fromVersion = fromVersion,
+                        publishedAt = json.optString("published_at"),
+                        apkSizeBytes = apkSize,
+                        deltaSizeBytes = deltaSize
+                    )
+                )
+            }.getOrNull()
+        }
+
     suspend fun fetchReleaseNotes(versionName: String): String? =
         withContext(Dispatchers.IO) {
             runCatching {

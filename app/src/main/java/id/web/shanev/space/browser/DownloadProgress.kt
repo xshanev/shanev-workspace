@@ -66,7 +66,11 @@ object DownloadStateLogic {
     const val STALL_MS = 15_000L
 
     fun isStalled(entry: DownloadEntry, now: Long): Boolean =
-        entry.status.active && entry.status != DownloadStatus.STALLED &&
+        // Only a transfer that started moving bytes can stall.
+        // WAITING (approval/dialog) must never become "Stalled at
+        // waiting": approval has its own watchdog/timeout path.
+        (entry.status == DownloadStatus.DOWNLOADING ||
+            entry.status == DownloadStatus.SAVING) &&
             now - entry.lastProgressAt >= STALL_MS
 
     /** Speed EMA from a progress sample; 0 when no time elapsed. */
@@ -128,7 +132,7 @@ object DownloadStore {
     // ---- lifecycle -------------------------------------------------
 
     /** Immediate WAITING entry at click detection time. */
-    fun detected(name: String, source: String): Long {
+    fun detected(name: String, source: String, totalBytes: Long = -1): Long {
         val clean = name.ifBlank { "file" }
         // Reuse a just-detected entry for the same name so click +
         // listener + bridge do not stack duplicates.
@@ -139,25 +143,40 @@ object DownloadStore {
                 now - it.lastProgressAt < 5_000 &&
                 (it.name == clean || it.name == "file" || clean == "file")
         }?.let { existing ->
-            if (clean != "file" && existing.name == "file") {
-                update(existing.id) { it.copy(name = clean) }
+            update(existing.id) {
+                it.copy(
+                    name = if (clean != "file") clean else it.name,
+                    totalBytes = if (totalBytes > 0) totalBytes
+                        else it.totalBytes,
+                    location = if (clean != "file") "Downloads/$clean"
+                        else it.location
+                )
             }
             return existing.id
         }
         val entry = DownloadEntry(
-            id = ids.incrementAndGet(), name = clean, source = source
+            id = ids.incrementAndGet(), name = clean, source = source,
+            totalBytes = totalBytes,
+            location = if (clean != "file") "Downloads/$clean"
+                else "Downloads"
         )
         _entries.value = (listOf(entry) + _entries.value).take(40)
         notify(entry, force = true)
         return entry.id
     }
 
-    fun begin(name: String, source: String, location: String = "Downloads"): Long {
-        val id = detected(name, source)
+    fun begin(
+        name: String, source: String, location: String = "Downloads",
+        totalBytes: Long = -1
+    ): Long {
+        val id = detected(name, source, totalBytes)
         update(id) {
             it.copy(
                 status = DownloadStatus.WAITING, stage = "waiting",
-                location = location,
+                location = if (location == "Downloads" && name != "file")
+                    "Downloads/$name" else location,
+                totalBytes = if (totalBytes > 0) totalBytes
+                    else it.totalBytes,
                 lastProgressAt = System.currentTimeMillis()
             )
         }

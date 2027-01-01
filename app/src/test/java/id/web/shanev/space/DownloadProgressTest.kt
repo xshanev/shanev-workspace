@@ -49,6 +49,24 @@ class DownloadProgressTest {
     }
 
     @Test
+    fun waitingNeverStalls() {
+        // Approval/dialog waiting is not a byte stall; the ack
+        // watchdog owns that path.
+        assertFalse(
+            DownloadStateLogic.isStalled(
+                entry(DownloadStatus.WAITING, lastProgressAt = 0),
+                999_999
+            )
+        )
+        assertTrue(
+            DownloadStateLogic.isStalled(
+                entry(DownloadStatus.SAVING, lastProgressAt = 0),
+                999_999
+            )
+        )
+    }
+
+    @Test
     fun speedFromSamples() {
         val prev = entry(downloaded = 0, lastProgressAt = 0)
         assertEquals(1000L, DownloadStateLogic.speed(prev, 1000, 1000))

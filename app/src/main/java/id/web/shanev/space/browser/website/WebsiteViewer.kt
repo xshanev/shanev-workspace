@@ -42,7 +42,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -98,6 +97,8 @@ import id.web.shanev.space.browser.proxy.ProxyLocation
 import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.ErudaInjector
+import id.web.shanev.space.browser.PageErrorInfo
+import id.web.shanev.space.browser.PageErrors
 import id.web.shanev.space.browser.WebNavigation
 import id.web.shanev.space.browser.WebViewSetup
 import id.web.shanev.space.util.AppLog
@@ -110,7 +111,6 @@ import id.web.shanev.space.domain.AiUsage
 import id.web.shanev.space.domain.AiUsageBridge
 import id.web.shanev.space.domain.UsageSnapshot
 import id.web.shanev.space.domain.AutoApproveBridge
-import id.web.shanev.space.domain.SiteAutoAllow
 import id.web.shanev.space.domain.UrlResult
 import id.web.shanev.space.domain.UrlValidator
 import id.web.shanev.space.domain.SiteUserAgent
@@ -123,6 +123,7 @@ import id.web.shanev.space.ui.components.ConfirmationDialog
 import id.web.shanev.space.ui.components.DevToolsSheet
 import id.web.shanev.space.ui.components.IconCircleButton
 import id.web.shanev.space.ui.components.LinkPreviewSheet
+import id.web.shanev.space.ui.components.PageErrorView
 import id.web.shanev.space.ui.components.PrimaryButton
 import id.web.shanev.space.ui.components.ShanevIcon
 import id.web.shanev.space.ui.components.UserAgentSheet
@@ -249,7 +250,7 @@ fun WebsiteViewerScreen(
         }
         appliedUa = effectiveUa
     }
-    var pageError by remember { mutableStateOf<String?>(null) }
+    var pageError by remember { mutableStateOf<PageErrorInfo?>(null) }
     var crashed by remember { mutableStateOf(false) }
 
     var showMore by remember { mutableStateOf(false) }
@@ -397,18 +398,41 @@ fun WebsiteViewerScreen(
     val latestWebsite by rememberUpdatedState(website)
     val latestSettings by rememberUpdatedState(settings)
 
-    // Per-website auto-allow (AI sites ask for mic/camera repeatedly).
-    val siteAutoAllow = AiSiteConfig.decode(settings.siteAutoAllow, website.id)
+    // Auto-allow resolution: per-account override > legacy
+    // per-website default > global Settings default. Switching
+    // account re-resolves immediately; nothing leaks across
+    // accounts because the override key includes the account id.
+    val siteAutoAllow = AiSiteConfig.resolveFor(
+        settings.autoAllowDefault, settings.siteAutoAllow,
+        settings.accountAutoAllow, website.id, account.id
+    )
+    val accountOverride = AiSiteConfig.decodeAccount(
+        settings.accountAutoAllow, website.id, account.id
+    )
     val latestAutoAllow by rememberUpdatedState(siteAutoAllow)
-    fun setSiteAutoAllow(value: SiteAutoAllow) {
+    fun setAccountOverride(
+        value: id.web.shanev.space.domain.AccountAutoAllowOverride
+    ) {
         viewModel.updateSettings {
             it.copy(
-                siteAutoAllow = AiSiteConfig.encode(
-                    it.siteAutoAllow, website.id, value
+                accountAutoAllow = AiSiteConfig.encodeAccount(
+                    it.accountAutoAllow, website.id, account.id, value
                 )
             )
         }
     }
+    // Tri-state cycle for the More menu: inherit -> on -> off.
+    fun cycle(current: Boolean?): Boolean? = when (current) {
+        null -> true
+        true -> false
+        false -> null
+    }
+    fun triLabel(override: Boolean?, effective: Boolean): String =
+        when (override) {
+            null -> "Default (${if (effective) "On" else "Off"})"
+            true -> "On"
+            false -> "Off"
+        }
     fun applyAutoApprove(view: WebView?) {
         val host = UrlValidator.hostOf(webView?.url ?: currentUrl)
             ?: UrlValidator.hostOf(website.url)
@@ -583,6 +607,21 @@ fun WebsiteViewerScreen(
                     errorResponse.statusCode,
                     null, null, null
                 )
+                if (PageErrors.shouldShow(request.isForMainFrame) &&
+                    errorResponse.statusCode >= 400
+                ) {
+                    pageError = PageErrors.http(
+                        request.url.toString(),
+                        errorResponse.statusCode,
+                        errorResponse.reasonPhrase
+                    )
+                    progress = 100
+                    AppLog.log(
+                        "webview",
+                        "main-frame http ${errorResponse.statusCode} " +
+                            "${request.url.host}"
+                    )
+                }
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
@@ -649,9 +688,12 @@ fun WebsiteViewerScreen(
                 request: WebResourceRequest,
                 error: WebResourceError
             ) {
-                if (request.isForMainFrame) {
-                    pageError = error.description?.toString()
-                        ?: "The page could not be loaded."
+                if (PageErrors.shouldShow(request.isForMainFrame)) {
+                    pageError = PageErrors.network(
+                        request.url.toString(),
+                        error.errorCode,
+                        error.description?.toString()
+                    )
                     AppLog.log(
                         "webview",
                         "main-frame error ${error.errorCode} " +
@@ -1105,6 +1147,11 @@ fun WebsiteViewerScreen(
         )
     }
 
+    LaunchedEffect(account.id, siteAutoAllow.autoApprovePrompts) {
+        // Account switch or override change: stop/start the
+        // auto-approve observer for THIS account's setting.
+        applyAutoApprove(webView)
+    }
     LaunchedEffect(account.id) {
         viewModel.touchAccount(account.id, initialUrl ?: account.lastVisitedUrl)
     }
@@ -1272,41 +1319,21 @@ fun WebsiteViewerScreen(
                 )
             }
 
-            if (pageError != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(palette.background)
-                        .padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
-                ) {
-                    ShanevIcon(
-                        R.drawable.ic_wifi_off, null,
-                        tint = palette.accent, size = 44.dp
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "Page unavailable",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = palette.textPrimary
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        pageError ?: "",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textSecondary
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    PrimaryButton(
-                        text = "Reload",
-                        iconRes = R.drawable.ic_rotate_cw,
-                        onClick = {
+            pageError?.let { error ->
+                PageErrorView(
+                    error = error,
+                    onRetry = {
+                        pageError = null
+                        webView?.reload()
+                    },
+                    onBack = if (canGoBack) {
+                        {
                             pageError = null
-                            webView?.reload()
+                            webView?.goBack()
                         }
-                    )
-                }
+                    } else null,
+                    onDismiss = { pageError = null }
+                )
             }
 
             if (crashed) {
@@ -1424,11 +1451,11 @@ fun WebsiteViewerScreen(
         }
     }
 
-    // -- Edge assistive pill (fullscreen only) --------------------------------
-    // Soft-black elongated pill tucked against the screen edge, mostly
-    // transparent. Tap: expands and shows Shanev controls. Long-press
-    // (hold) then drag to move; on release it stays clear for 2 seconds,
-    // then smoothly tucks back to the nearest edge.
+    // -- Edge exit tab (fullscreen only) --------------------------------------
+    // Vertical flat tab hugging the screen edge: narrow, tall, mostly
+    // transparent, triangle-outline icon pointing at the edge.
+    // Tap: exit fullscreen (tab disappears with it). Long-press then
+    // drag to move to either edge / any height.
     if (fullscreen && !inPip) {
         var expanded by remember { mutableStateOf(false) }
         var dragging by remember { mutableStateOf(false) }
@@ -1440,7 +1467,7 @@ fun WebsiteViewerScreen(
             androidx.compose.ui.platform.LocalConfiguration.current
                 .screenWidthDp.dp.toPx()
         }
-        val pillWidthPx = with(density) { 54.dp.toPx() }
+        val pillWidthPx = with(density) { 24.dp.toPx() }
         LaunchedEffect(expanded, dragging) {
             if (expanded && !dragging) {
                 kotlinx.coroutines.delay(2000)
@@ -1450,9 +1477,8 @@ fun WebsiteViewerScreen(
         }
         val targetX = when {
             dragging -> pillX
-            expanded -> if (onLeftEdge) 10f else screenWidthPx - pillWidthPx - 10f
-            else -> if (onLeftEdge) -pillWidthPx * 0.45f
-                    else screenWidthPx - pillWidthPx * 0.55f
+            expanded -> if (onLeftEdge) 0f else screenWidthPx - pillWidthPx
+            else -> if (onLeftEdge) 0f else screenWidthPx - pillWidthPx
         }
         val animatedX by androidx.compose.animation.core.animateFloatAsState(
             targetValue = targetX,
@@ -1475,7 +1501,7 @@ fun WebsiteViewerScreen(
             label = "assistiveY"
         )
         val pillAlpha by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (expanded || dragging) 0.92f else 0.38f,
+            targetValue = if (expanded || dragging) 0.94f else 0.58f,
             label = "assistiveAlpha"
         )
         Box(
@@ -1485,25 +1511,30 @@ fun WebsiteViewerScreen(
                         animatedX.toInt(), animatedY.toInt()
                     )
                 }
-                .size(width = 54.dp, height = 34.dp)
-                .clip(RoundedCornerShape(17.dp))
-                .background(
-                    androidx.compose.ui.graphics.Color(0xFF111114)
-                        .copy(alpha = pillAlpha)
+                .size(width = 24.dp, height = 56.dp)
+                .clip(
+                    // Flush square edge against the screen, large
+                    // rounded outer corners (reference design).
+                    if (onLeftEdge) RoundedCornerShape(
+                        topStart = 0.dp, bottomStart = 0.dp,
+                        topEnd = 18.dp, bottomEnd = 18.dp
+                    ) else RoundedCornerShape(
+                        topStart = 18.dp, bottomStart = 18.dp,
+                        topEnd = 0.dp, bottomEnd = 0.dp
+                    )
                 )
-                .border(
-                    1.dp,
-                    androidx.compose.ui.graphics.Color.White
-                        .copy(alpha = 0.18f),
-                    RoundedCornerShape(17.dp)
+                .background(
+                    androidx.compose.ui.graphics.Color(0xFF2B2B31)
+                        .copy(alpha = pillAlpha)
                 )
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = {
-                            expanded = !expanded
-                            showChrome = expanded
-                        },
-                        onDoubleTap = { fullscreen = false }
+                            // Tap exits fullscreen; the tab is only
+                            // composed in fullscreen, so it vanishes.
+                            fullscreen = false
+                            showChrome = false
+                        }
                     )
                 }
                 .pointerInput(Unit) {
@@ -1530,11 +1561,12 @@ fun WebsiteViewerScreen(
             contentAlignment = Alignment.Center
         ) {
             ShanevIcon(
-                R.drawable.ic_arrow_left,
-                "Shanev Space controls",
-                tint = androidx.compose.ui.graphics.Color.White
-                    .copy(alpha = if (expanded) 0.95f else 0.6f),
-                size = 18.dp
+                if (onLeftEdge) R.drawable.ic_triangle_left
+                else R.drawable.ic_triangle_right,
+                "Exit fullscreen",
+                tint = androidx.compose.ui.graphics.Color(0xFFE8E8EC)
+                    .copy(alpha = if (expanded) 0.98f else 0.85f),
+                size = 14.dp
             )
         }
     }
@@ -1669,335 +1701,431 @@ fun WebsiteViewerScreen(
     if (showMore) {
         ModalBottomSheet(
             onDismissRequest = { showMore = false },
-            sheetState = rememberModalBottomSheetState(),
+            sheetState = rememberModalBottomSheetState(
+                skipPartiallyExpanded = true
+            ),
             containerColor = palette.surface
         ) {
-            Column(
+            androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .verticalScroll(rememberScrollState())
             ) {
-                Text(
-                    pageTitle.ifBlank { website.name },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    currentUrl,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable {
+                item(key = "more-0") {
+                    Text(
+                        pageTitle.ifBlank { website.name },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                item(key = "more-1") {
+                    Text(
+                        currentUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable {
+                            showMore = false
+                            showOpenUrl = true
+                        }
+                    )
+                }
+                item(key = "more-2") {
+                    Spacer(Modifier.height(14.dp))
+
+                }
+                item(key = "more-3") {
+                    MenuRow(R.drawable.ic_search, "Find in page") {
+                        showMore = false
+                        showFind = true
+                    }
+                }
+                item(key = "more-4") {
+                    MenuRow(R.drawable.ic_download, "Downloads") {
+                        showMore = false
+                        showDownloads = true
+                    }
+                }
+                item(key = "more-5") {
+                    MenuRow(R.drawable.ic_copy, "Copy URL") {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard.setPrimaryClip(ClipData.newPlainText("URL", currentUrl))
+                        Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
+                        showMore = false
+                    }
+                }
+                item(key = "more-6") {
+                    MenuRow(R.drawable.ic_pencil, "Edit URL") {
                         showMore = false
                         showOpenUrl = true
                     }
-                )
-                Spacer(Modifier.height(14.dp))
-
-                MenuRow(R.drawable.ic_search, "Find in page") {
-                    showMore = false
-                    showFind = true
                 }
-                MenuRow(R.drawable.ic_download, "Downloads") {
-                    showMore = false
-                    showDownloads = true
-                }
-                MenuRow(R.drawable.ic_copy, "Copy URL") {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard.setPrimaryClip(ClipData.newPlainText("URL", currentUrl))
-                    Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
-                    showMore = false
-                }
-                MenuRow(R.drawable.ic_pencil, "Edit URL") {
-                    showMore = false
-                    showOpenUrl = true
-                }
-                MenuRow(R.drawable.ic_share_2, "Share URL") {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, currentUrl)
-                        putExtra(Intent.EXTRA_SUBJECT, pageTitle)
-                    }
-                    context.startActivity(Intent.createChooser(intent, "Share URL"))
-                    showMore = false
-                }
-                MenuRow(R.drawable.ic_external_link, "Open in external browser") {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl))
-                        )
-                    }
-                    showMore = false
-                }
-                MenuRow(
-                    if (desktopMode) R.drawable.ic_smartphone else R.drawable.ic_monitor,
-                    if (desktopMode) "Mobile site" else "Desktop site",
-                    trailing = if (desktopMode) "On" else null
-                ) {
-                    desktopMode = !desktopMode
-                    webView?.let { view ->
-                        view.settings.userAgentString =
-                            WebViewSetup.resolveUserAgent(
-                                settings, desktopMode, website.id
-                            )
-                        view.reload()
-                    }
-                    showMore = false
-                }
-                MenuRow(
-                    R.drawable.ic_smartphone,
-                    "User agent",
-                    trailing = UserAgents.labelFor(
-                        settings.userAgentPreset,
-                        UserAgents.decodeSite(
-                            settings.siteUserAgents, website.id
-                        )
-                    )
-                ) {
-                    showMore = false
-                    showUserAgentPicker = true
-                }
-                MenuRow(R.drawable.ic_bookmark, "Add bookmark") {
-                    viewModel.addBookmark(website.id, account.id, pageTitle, currentUrl)
-                    Toast.makeText(context, "Bookmark saved", Toast.LENGTH_SHORT).show()
-                    showMore = false
-                }
-                MenuRow(R.drawable.ic_star, "Bookmarks") {
-                    showMore = false
-                    showBookmarks = true
-                }
-                if (settings.defaultHomepage.isNotBlank()) {
-                    MenuRow(R.drawable.ic_house, "Go to homepage") {
-                        webView?.loadUrl(settings.defaultHomepage)
+                item(key = "more-7") {
+                    MenuRow(R.drawable.ic_share_2, "Share URL") {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, currentUrl)
+                            putExtra(Intent.EXTRA_SUBJECT, pageTitle)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Share URL"))
                         showMore = false
                     }
                 }
-                MenuRow(R.drawable.ic_info, "Website information") {
-                    showMore = false
-                    showSiteInfo = true
+                item(key = "more-8") {
+                    MenuRow(R.drawable.ic_external_link, "Open in external browser") {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl))
+                            )
+                        }
+                        showMore = false
+                    }
                 }
-                MenuRow(R.drawable.ic_circle_user_round, "Account information") {
-                    showMore = false
-                    showAccountInfo = true
+                item(key = "more-9") {
+                    MenuRow(
+                        if (desktopMode) R.drawable.ic_smartphone else R.drawable.ic_monitor,
+                        if (desktopMode) "Mobile site" else "Desktop site",
+                        trailing = if (desktopMode) "On" else null
+                    ) {
+                        desktopMode = !desktopMode
+                        webView?.let { view ->
+                            view.settings.userAgentString =
+                                WebViewSetup.resolveUserAgent(
+                                    settings, desktopMode, website.id
+                                )
+                            view.reload()
+                        }
+                        showMore = false
+                    }
                 }
-                MenuRow(R.drawable.ic_users, "Switch account") {
-                    showMore = false
-                    showSwitcher = true
+                item(key = "more-10") {
+                    MenuRow(
+                        R.drawable.ic_smartphone,
+                        "User agent",
+                        trailing = UserAgents.labelFor(
+                            settings.userAgentPreset,
+                            UserAgents.decodeSite(
+                                settings.siteUserAgents, website.id
+                            )
+                        )
+                    ) {
+                        showMore = false
+                        showUserAgentPicker = true
+                    }
                 }
-                MenuRow(R.drawable.ic_refresh_ccw, "Reload") {
-                    webView?.reload()
-                    showMore = false
+                item(key = "more-11") {
+                    MenuRow(R.drawable.ic_bookmark, "Add bookmark") {
+                        viewModel.addBookmark(website.id, account.id, pageTitle, currentUrl)
+                        Toast.makeText(context, "Bookmark saved", Toast.LENGTH_SHORT).show()
+                        showMore = false
+                    }
                 }
-                MenuRow(R.drawable.ic_picture_in_picture_2, "Picture in picture") {
-                    showMore = false
-                    id.web.shanev.space.browser.PipState.enter(activity)
+                item(key = "more-12") {
+                    MenuRow(R.drawable.ic_star, "Bookmarks") {
+                        showMore = false
+                        showBookmarks = true
+                    }
                 }
-                MenuRow(R.drawable.ic_maximize_2, "Fullscreen") {
-                    fullscreen = true
-                    showMore = false
-                }
-                MenuRow(R.drawable.ic_history, "Hard reload (clear cache)") {
-                    webView?.clearCache(true)
-                    webView?.reload()
-                    showMore = false
-                }
-                MenuRow(R.drawable.ic_compass, "Open in browser") {
-                    showMore = false
-                    onOpenInBrowser(currentUrl)
-                }
-                MenuRow(R.drawable.ic_terminal, "Developer tools") {
-                    showMore = false
-                    showDevTools = true
-                }
-                MenuRow(
-                    R.drawable.ic_bug,
-                    "Eruda overlay",
-                    trailing = if (settings.erudaEnabled) "On" else "Off"
-                ) {
-                    val next = !settings.erudaEnabled
-                    viewModel.updateSettings { it.copy(erudaEnabled = next) }
-                    webView?.let { view ->
-                        if (next) {
-                            ErudaInjector.injectIfEnabled(view, true)
-                        } else {
-                            ErudaInjector.remove(view)
+                item(key = "more-13") {
+                    if (settings.defaultHomepage.isNotBlank()) {
+                        MenuRow(R.drawable.ic_house, "Go to homepage") {
+                            webView?.loadUrl(settings.defaultHomepage)
+                            showMore = false
                         }
                     }
                 }
-                MenuRow(
-                    R.drawable.ic_panel_bottom_open,
-                    "Link preview panel",
-                    trailing = if (settings.linkPreviewEnabled) "On" else "Off"
-                ) {
-                    viewModel.updateSettings {
-                        it.copy(linkPreviewEnabled = !it.linkPreviewEnabled)
+                item(key = "more-14") {
+                    MenuRow(R.drawable.ic_info, "Website information") {
+                        showMore = false
+                        showSiteInfo = true
                     }
                 }
-                val proxyState by ProxyCoreController.state.collectAsState()
-                MenuRow(
-                    R.drawable.ic_shield,
-                    "Proxy (all spaces)",
-                    trailing = when (proxyState) {
-                        ProxyCoreController.State.ON -> "On"
-                        ProxyCoreController.State.STARTING -> "Starting…"
-                        else -> "Off"
+                item(key = "more-15") {
+                    MenuRow(R.drawable.ic_circle_user_round, "Account information") {
+                        showMore = false
+                        showAccountInfo = true
                     }
-                ) {
-                    val next = proxyState != ProxyCoreController.State.ON &&
-                        proxyState != ProxyCoreController.State.STARTING
-                    viewModel.updateSettings { it.copy(proxyEnabled = next) }
-                    if (next) {
-                        ProxyCoreController.enable(
-                            context,
-                            runCatching {
-                                ProxyLocation.valueOf(settings.proxyLocation)
-                            }.getOrDefault(ProxyLocation.SINGAPORE),
-                            settings.proxyCustomConfig
-                        ) { ok ->
-                            if (ok) {
-                                webView?.reload()
-                            } else {
-                                viewModel.updateSettings {
-                                    it.copy(proxyEnabled = false)
-                                }
-                                Toast.makeText(
-                                    context,
-                                    ProxyCoreController.error.value
-                                        ?: "Could not start proxy",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        }
-                    } else {
-                        ProxyCoreController.disable { webView?.reload() }
-                    }
-                    showMore = false
                 }
-                MenuRow(R.drawable.ic_activity, "VPN status") {
-                    showMore = false
-                    onOpenVpnStatus()
+                item(key = "more-16") {
+                    MenuRow(R.drawable.ic_users, "Switch account") {
+                        showMore = false
+                        showSwitcher = true
+                    }
                 }
-                // -- AI site / auto-allow -----------------------------------
-                run {
-                    val host = UrlValidator.hostOf(currentUrl)
-                        ?: UrlValidator.hostOf(website.url)
-                    val knownAi = AiSiteConfig.isKnownAiHost(host)
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        if (knownAi) {
-                            "AI site · auto-allow for ${website.name}"
-                        } else {
-                            "Auto-allow for ${website.name}"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.accent
-                    )
-                    Text(
-                        "Skip Shanev's permission dialog for this website. " +
-                            "Android may still ask once for the system permission.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary
-                    )
-                    MenuRow(
-                        R.drawable.ic_mic, "Auto-allow microphone",
-                        trailing = if (siteAutoAllow.microphone) "On" else "Off"
-                    ) {
-                        setSiteAutoAllow(
-                            siteAutoAllow.copy(
-                                microphone = !siteAutoAllow.microphone
-                            )
-                        )
+                item(key = "more-17") {
+                    MenuRow(R.drawable.ic_refresh_ccw, "Reload") {
+                        webView?.reload()
+                        showMore = false
                     }
-                    MenuRow(
-                        R.drawable.ic_video, "Auto-allow camera",
-                        trailing = if (siteAutoAllow.camera) "On" else "Off"
-                    ) {
-                        setSiteAutoAllow(
-                            siteAutoAllow.copy(camera = !siteAutoAllow.camera)
-                        )
+                }
+                item(key = "more-18") {
+                    MenuRow(R.drawable.ic_picture_in_picture_2, "Picture in picture") {
+                        showMore = false
+                        id.web.shanev.space.browser.PipState.enter(activity)
                     }
-                    MenuRow(
-                        R.drawable.ic_map_pin, "Auto-allow location",
-                        trailing = if (siteAutoAllow.location) "On" else "Off"
-                    ) {
-                        setSiteAutoAllow(
-                            siteAutoAllow.copy(
-                                location = !siteAutoAllow.location
-                            )
-                        )
+                }
+                item(key = "more-19") {
+                    MenuRow(R.drawable.ic_maximize_2, "Fullscreen") {
+                        fullscreen = true
+                        showMore = false
                     }
-                    MenuRow(
-                        R.drawable.ic_bell, "In-page notifications",
-                        trailing = if (siteAutoAllow.notifications) "On" else "Off"
-                    ) {
-                        setSiteAutoAllow(
-                            siteAutoAllow.copy(
-                                notifications = !siteAutoAllow.notifications
-                            )
-                        )
+                }
+                item(key = "more-20") {
+                    MenuRow(R.drawable.ic_history, "Hard reload (clear cache)") {
+                        webView?.clearCache(true)
+                        webView?.reload()
+                        showMore = false
                     }
-                    if (knownAi) {
-                        MenuRow(
-                            R.drawable.ic_check,
-                            "Auto-approve in-page prompts",
-                            trailing = if (siteAutoAllow.autoApprovePrompts) {
-                                "On"
-                            } else {
-                                "Off"
-                            }
-                        ) {
-                            val next = !siteAutoAllow.autoApprovePrompts
-                            setSiteAutoAllow(
-                                siteAutoAllow.copy(autoApprovePrompts = next)
-                            )
+                }
+                item(key = "more-21") {
+                    MenuRow(R.drawable.ic_compass, "Open in browser") {
+                        showMore = false
+                        onOpenInBrowser(currentUrl)
+                    }
+                }
+                item(key = "more-22") {
+                    MenuRow(R.drawable.ic_terminal, "Developer tools") {
+                        showMore = false
+                        showDevTools = true
+                    }
+                }
+                item(key = "more-23") {
+                    MenuRow(
+                        R.drawable.ic_bug,
+                        "Eruda overlay",
+                        trailing = if (settings.erudaEnabled) "On" else "Off"
+                    ) {
+                        val next = !settings.erudaEnabled
+                        viewModel.updateSettings { it.copy(erudaEnabled = next) }
+                        webView?.let { view ->
                             if (next) {
-                                Toast.makeText(
-                                    context,
-                                    "Warning: Shanev will click Approve/Allow/" +
-                                        "Setuju buttons in approval dialogs " +
-                                        "for you. Turn this off if unsure.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                webView?.evaluateJavascript(
-                                    AutoApproveBridge.START_SCRIPT, null
-                                )
+                                ErudaInjector.injectIfEnabled(view, true)
                             } else {
-                                webView?.evaluateJavascript(
-                                    AutoApproveBridge.STOP_SCRIPT, null
-                                )
+                                ErudaInjector.remove(view)
                             }
-                        }
-                        val usageUrl = AiSiteConfig.usageUrlFor(host)
-                        if (usageUrl != null) {
-                            MenuRow(R.drawable.ic_gauge, "Usage / limits") {
-                                showMore = false
-                                showUsage = true
-                                refreshUsage()
-                            }
-                            Text(
-                                "Live % used, remaining and reset for this " +
-                                    "account, read from the site itself.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.textSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp)
-                            )
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
                 }
-                MenuRow(
-                    R.drawable.ic_trash_2, "Clear account data",
-                    destructive = true
-                ) {
-                    showMore = false
-                    showClearConfirm = true
+                item(key = "more-24") {
+                    MenuRow(
+                        R.drawable.ic_panel_bottom_open,
+                        "Link preview panel",
+                        trailing = if (settings.linkPreviewEnabled) "On" else "Off"
+                    ) {
+                        viewModel.updateSettings {
+                            it.copy(linkPreviewEnabled = !it.linkPreviewEnabled)
+                        }
+                    }
                 }
-                Spacer(Modifier.height(14.dp))
+                item(key = "more-25") {
+                    val proxyState by ProxyCoreController.state.collectAsState()
+                    MenuRow(
+                        R.drawable.ic_shield,
+                        "Proxy (all spaces)",
+                        trailing = when (proxyState) {
+                            ProxyCoreController.State.ON -> "On"
+                            ProxyCoreController.State.STARTING -> "Starting…"
+                            else -> "Off"
+                        }
+                    ) {
+                        val next = proxyState != ProxyCoreController.State.ON &&
+                            proxyState != ProxyCoreController.State.STARTING
+                        viewModel.updateSettings { it.copy(proxyEnabled = next) }
+                        if (next) {
+                            ProxyCoreController.enable(
+                                context,
+                                runCatching {
+                                    ProxyLocation.valueOf(settings.proxyLocation)
+                                }.getOrDefault(ProxyLocation.SINGAPORE),
+                                settings.proxyCustomConfig
+                            ) { ok ->
+                                if (ok) {
+                                    webView?.reload()
+                                } else {
+                                    viewModel.updateSettings {
+                                        it.copy(proxyEnabled = false)
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        ProxyCoreController.error.value
+                                            ?: "Could not start proxy",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        } else {
+                            ProxyCoreController.disable { webView?.reload() }
+                        }
+                        showMore = false
+                    }
+                }
+                item(key = "more-26") {
+                    MenuRow(R.drawable.ic_activity, "VPN status") {
+                        showMore = false
+                        onOpenVpnStatus()
+                    }
+                }
+                item(key = "more-27") {
+                    // -- AI site / auto-allow -----------------------------------
+                }
+                item(key = "more-28") {
+                    run {
+                        val host = UrlValidator.hostOf(currentUrl)
+                            ?: UrlValidator.hostOf(website.url)
+                        val knownAi = AiSiteConfig.isKnownAiHost(host)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            if (knownAi) {
+                                "AI site · auto-allow for " +
+                                    account.accountName
+                            } else {
+                                "Auto-allow for ${account.accountName}"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.accent
+                        )
+                        Text(
+                            "Per account: tap to cycle Default / On / " +
+                                "Off. Default comes from Settings (or " +
+                                "this website's older setting). Android " +
+                                "may still ask once for the system " +
+                                "permission.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                        MenuRow(
+                            R.drawable.ic_mic, "Auto-allow microphone",
+                            trailing = triLabel(
+                                accountOverride.microphone,
+                                siteAutoAllow.microphone
+                            )
+                        ) {
+                            setAccountOverride(
+                                accountOverride.copy(
+                                    microphone = cycle(
+                                        accountOverride.microphone
+                                    )
+                                )
+                            )
+                        }
+                        MenuRow(
+                            R.drawable.ic_video, "Auto-allow camera",
+                            trailing = triLabel(
+                                accountOverride.camera,
+                                siteAutoAllow.camera
+                            )
+                        ) {
+                            setAccountOverride(
+                                accountOverride.copy(
+                                    camera = cycle(accountOverride.camera)
+                                )
+                            )
+                        }
+                        MenuRow(
+                            R.drawable.ic_map_pin, "Auto-allow location",
+                            trailing = triLabel(
+                                accountOverride.location,
+                                siteAutoAllow.location
+                            )
+                        ) {
+                            setAccountOverride(
+                                accountOverride.copy(
+                                    location = cycle(
+                                        accountOverride.location
+                                    )
+                                )
+                            )
+                        }
+                        MenuRow(
+                            R.drawable.ic_bell, "In-page notifications",
+                            trailing = triLabel(
+                                accountOverride.notifications,
+                                siteAutoAllow.notifications
+                            )
+                        ) {
+                            setAccountOverride(
+                                accountOverride.copy(
+                                    notifications = cycle(
+                                        accountOverride.notifications
+                                    )
+                                )
+                            )
+                        }
+                        if (knownAi) {
+                            MenuRow(
+                                R.drawable.ic_check,
+                                "Auto-approve in-page prompts",
+                                trailing = triLabel(
+                                    accountOverride.autoApprovePrompts,
+                                    siteAutoAllow.autoApprovePrompts
+                                )
+                            ) {
+                                val nextOverride = cycle(
+                                    accountOverride.autoApprovePrompts
+                                )
+                                setAccountOverride(
+                                    accountOverride.copy(
+                                        autoApprovePrompts = nextOverride
+                                    )
+                                )
+                                val next = nextOverride
+                                    ?: AiSiteConfig.resolveFor(
+                                        settings.autoAllowDefault,
+                                        settings.siteAutoAllow, "",
+                                        website.id, account.id
+                                    ).autoApprovePrompts
+                                if (next) {
+                                    Toast.makeText(
+                                        context,
+                                        "Warning: Shanev will click Approve/Allow/" +
+                                            "Setuju buttons in approval dialogs " +
+                                            "for you. Turn this off if unsure.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    webView?.evaluateJavascript(
+                                        AutoApproveBridge.START_SCRIPT, null
+                                    )
+                                } else {
+                                    webView?.evaluateJavascript(
+                                        AutoApproveBridge.STOP_SCRIPT, null
+                                    )
+                                }
+                            }
+                            val usageUrl = AiSiteConfig.usageUrlFor(host)
+                            if (usageUrl != null) {
+                                MenuRow(R.drawable.ic_gauge, "Usage / limits") {
+                                    showMore = false
+                                    showUsage = true
+                                    refreshUsage()
+                                }
+                                Text(
+                                    "Live % used, remaining and reset for this " +
+                                        "account, read from the site itself.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+                item(key = "more-29") {
+                    MenuRow(
+                        R.drawable.ic_trash_2, "Clear account data",
+                        destructive = true
+                    ) {
+                        showMore = false
+                        showClearConfirm = true
+                    }
+                }
+                item(key = "more-30") {
+                    Spacer(Modifier.height(14.dp))
+                }
             }
         }
     }

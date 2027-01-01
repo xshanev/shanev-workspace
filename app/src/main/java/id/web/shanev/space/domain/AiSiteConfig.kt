@@ -13,6 +13,19 @@ import android.webkit.JavascriptInterface
  * remaining searches). Shanev opens that official page in the account's own
  * profile instead of scraping or guessing numbers.
  */
+/** Per-account override: null field = inherit website/global default. */
+data class AccountAutoAllowOverride(
+    val microphone: Boolean? = null,
+    val camera: Boolean? = null,
+    val location: Boolean? = null,
+    val notifications: Boolean? = null,
+    val autoApprovePrompts: Boolean? = null
+) {
+    fun isEmpty(): Boolean = microphone == null && camera == null &&
+        location == null && notifications == null &&
+        autoApprovePrompts == null
+}
+
 data class SiteAutoAllow(
     val microphone: Boolean = false,
     val camera: Boolean = false,
@@ -110,6 +123,117 @@ object AiSiteConfig {
         }
         return (rest + mine).joinToString(";")
     }
+    // -- Global default + per-account overrides ---------------------------
+    // Resolution order: account override > legacy per-website entry
+    // (migrated as the website default) > global Settings default.
+    // Global default uses the same flag encoding as one website entry
+    // without the id prefix; empty means factory defaults.
+    fun decodeGlobal(encoded: String): SiteAutoAllow {
+        if (encoded.isBlank()) return SiteAutoAllow()
+        val flags = encoded.split(',').toSet()
+        return SiteAutoAllow(
+            microphone = "mic" in flags,
+            camera = "camera" in flags,
+            location = "loc" in flags,
+            notifications = "nonotif" !in flags,
+            autoApprovePrompts = "approve" in flags
+        )
+    }
+
+    fun encodeGlobal(value: SiteAutoAllow): String = buildList {
+        if (value.microphone) add("mic")
+        if (value.camera) add("camera")
+        if (value.location) add("loc")
+        if (!value.notifications) add("nonotif")
+        if (value.autoApprovePrompts) add("approve")
+    }.joinToString(",")
+
+    private fun accountKey(websiteId: Long, accountId: Long) =
+        "w${websiteId}a$accountId"
+
+    // Override flags carry explicit on/off: mic/nomic, camera/nocamera,
+    // loc/noloc, notif/nonotif, approve/noapprove. Absent = inherit.
+    fun decodeAccount(
+        encoded: String, websiteId: Long, accountId: Long
+    ): AccountAutoAllowOverride {
+        val key = accountKey(websiteId, accountId)
+        val entry = encoded.split(';')
+            .firstOrNull { it.substringBefore(':') == key }
+            ?: return AccountAutoAllowOverride()
+        val flags = entry.substringAfter(':', "").split(',').toSet()
+        fun tri(on: String, off: String): Boolean? = when {
+            on in flags -> true
+            off in flags -> false
+            else -> null
+        }
+        return AccountAutoAllowOverride(
+            microphone = tri("mic", "nomic"),
+            camera = tri("camera", "nocamera"),
+            location = tri("loc", "noloc"),
+            notifications = tri("notif", "nonotif"),
+            autoApprovePrompts = tri("approve", "noapprove")
+        )
+    }
+
+    fun encodeAccount(
+        encoded: String, websiteId: Long, accountId: Long,
+        value: AccountAutoAllowOverride
+    ): String {
+        val key = accountKey(websiteId, accountId)
+        val flags = buildList {
+            fun addTri(v: Boolean?, on: String, off: String) {
+                if (v == true) add(on) else if (v == false) add(off)
+            }
+            addTri(value.microphone, "mic", "nomic")
+            addTri(value.camera, "camera", "nocamera")
+            addTri(value.location, "loc", "noloc")
+            addTri(value.notifications, "notif", "nonotif")
+            addTri(value.autoApprovePrompts, "approve", "noapprove")
+        }
+        val rest = encoded.split(';')
+            .filter { it.isNotBlank() && it.substringBefore(':') != key }
+        val mine = if (flags.isEmpty()) emptyList()
+            else listOf("$key:${flags.joinToString(",")}")
+        return (rest + mine).joinToString(";")
+    }
+
+    /** Effective setting for one account; never leaks across accounts. */
+    fun resolve(
+        globalDefault: SiteAutoAllow,
+        websiteDefault: SiteAutoAllow?,
+        account: AccountAutoAllowOverride
+    ): SiteAutoAllow {
+        val base = websiteDefault ?: globalDefault
+        return SiteAutoAllow(
+            microphone = account.microphone ?: base.microphone,
+            camera = account.camera ?: base.camera,
+            location = account.location ?: base.location,
+            notifications = account.notifications ?: base.notifications,
+            autoApprovePrompts = account.autoApprovePrompts
+                ?: base.autoApprovePrompts
+        )
+    }
+
+    /** Legacy entry exists? Distinguishes migrated website default
+        from "no website entry, use global". */
+    fun hasWebsiteEntry(encoded: String, websiteId: Long): Boolean =
+        encoded.split(';').any {
+            it.substringBefore(':') == websiteId.toString()
+        }
+
+    fun resolveFor(
+        globalEncoded: String,
+        websiteEncoded: String,
+        accountEncoded: String,
+        websiteId: Long,
+        accountId: Long
+    ): SiteAutoAllow = resolve(
+        decodeGlobal(globalEncoded),
+        if (hasWebsiteEntry(websiteEncoded, websiteId)) {
+            decode(websiteEncoded, websiteId)
+        } else null,
+        decodeAccount(accountEncoded, websiteId, accountId)
+    )
 }
 
 /**

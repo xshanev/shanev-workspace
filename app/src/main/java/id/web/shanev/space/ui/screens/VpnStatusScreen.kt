@@ -1,7 +1,5 @@
 package id.web.shanev.space.ui.screens
 
-import android.net.TrafficStats
-import android.os.Process
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -36,7 +34,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,10 +61,8 @@ import id.web.shanev.space.ui.components.PrimaryButton
 import id.web.shanev.space.ui.components.SectionHeader
 import id.web.shanev.space.ui.components.ShanevIcon
 import id.web.shanev.space.ui.theme.LocalShanevPalette
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private val DownColor = Color(0xFF2DD4BF)
@@ -103,8 +98,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
     var showRealIp by remember { mutableStateOf(false) }
     var showCountryPicker by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    // (downBytesPerSec, upBytesPerSec), last 60 samples.
-    val samples = remember { mutableStateListOf<Pair<Long, Long>>() }
+    val vpnStats by ProxyCoreController.stats.collectAsState()
 
     BackHandler { onBack() }
 
@@ -127,72 +121,15 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
         }
     }
 
-    // Live speeds. Primary source is app-UID TrafficStats diffed
-    // every second: it counts every byte the app (WebView + Mihomo
-    // child process traffic is attributed to the app UID) moves,
-    // including speedtests. The Mihomo controller /connections
-    // totals proved unreliable on device (reachable, but totals
-    // stayed 0 because Mihomo only counts connections it still
-    // tracks and resets them as connections close), and the old
-    // code only fell back when the controller was unreachable, so
-    // a reachable-but-zero controller pinned the graph at 0.
-    var totalDown by remember { mutableLongStateOf(0L) }
-    var totalUp by remember { mutableLongStateOf(0L) }
-    var statsSource by remember { mutableStateOf("TrafficStats") }
-    LaunchedEffect(state) {
-        if (state != ProxyCoreController.State.ON) {
-            samples.clear()
-            totalDown = 0L
-            totalUp = 0L
-            return@LaunchedEffect
-        }
-        val uid = Process.myUid()
-        var baseRx = TrafficStats.getUidRxBytes(uid)
-        var baseTx = TrafficStats.getUidTxBytes(uid)
-        if (baseRx < 0) baseRx = 0
-        if (baseTx < 0) baseTx = 0
-        var previousRx = baseRx
-        var previousTx = baseTx
-        var previousAt = System.currentTimeMillis()
-        var tick = 0
-        while (isActive) {
-            delay(1000)
-            tick++
-            val nowMs = System.currentTimeMillis()
-            val rx = TrafficStats.getUidRxBytes(uid)
-            val tx = TrafficStats.getUidTxBytes(uid)
-            if (rx >= 0 && tx >= 0) {
-                // Counter reset (reboot/UID change): re-baseline.
-                if (rx < previousRx || tx < previousTx) {
-                    baseRx = rx; baseTx = tx
-                    previousRx = rx; previousTx = tx
-                    previousAt = nowMs
-                    continue
-                }
-                val elapsedSec = ((nowMs - previousAt) / 1000.0)
-                    .coerceAtLeast(0.001)
-                val downRate = ((rx - previousRx) / elapsedSec).toLong()
-                val upRate = ((tx - previousTx) / elapsedSec).toLong()
-                samples.add(downRate to upRate)
-                while (samples.size > 60) samples.removeAt(0)
-                totalDown = (rx - baseRx).coerceAtLeast(0)
-                totalUp = (tx - baseTx).coerceAtLeast(0)
-                statsSource = "TrafficStats (app)"
-                previousRx = rx
-                previousTx = tx
-                previousAt = nowMs
-            }
-            // Secondary: probe controller reachability for debug row.
-            if (tick % 5 == 0) {
-                withContext(Dispatchers.IO) {
-                    ProxyCoreController.probeController(context)
-                }
-            }
-        }
-    }
-
-    val lastDown = samples.lastOrNull()?.first ?: 0L
-    val lastUp = samples.lastOrNull()?.second ?: 0L
+    // Live speeds come from ProxyCoreController.stats, collected
+    // since the proxy turned ON from Mihomo /connections totals
+    // and TrafficStats UID counters (whichever moved more).
+    val samples = vpnStats.samples
+    val totalDown = vpnStats.totalDown
+    val totalUp = vpnStats.totalUp
+    val statsSource = vpnStats.source
+    val lastDown = vpnStats.downRate
+    val lastUp = vpnStats.upRate
     val serverName = exit?.nodeName ?: location.label
 
     Column(
@@ -424,7 +361,7 @@ fun VpnStatusScreen(viewModel: SpaceViewModel, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.height(14.dp))
                     SpeedGraph(
-                        samples = samples.toList(),
+                        samples = samples,
                         gridColor = palette.border,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -769,7 +706,8 @@ private fun SpeedGraph(
         fun pathFor(selector: (Pair<Long, Long>) -> Long): Path {
             val path = Path()
             samples.forEachIndexed { index, sample ->
-                val x = size.width * index / 59f
+                val x = size.width * index /
+                    (samples.size - 1).coerceAtLeast(1).toFloat()
                 val y = size.height -
                     (selector(sample) / maxValue) * (size.height - 8f) - 4f
                 if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
@@ -778,7 +716,7 @@ private fun SpeedGraph(
         }
         fun fillFor(selector: (Pair<Long, Long>) -> Long): Path {
             val path = pathFor(selector)
-            val lastX = size.width * (samples.size - 1) / 59f
+            val lastX = size.width
             path.lineTo(lastX, size.height)
             path.lineTo(0f, size.height)
             path.close()

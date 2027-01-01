@@ -85,6 +85,8 @@ import id.web.shanev.space.browser.ConsoleEntry
 import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
 import id.web.shanev.space.browser.ErudaInjector
+import id.web.shanev.space.browser.PageErrorInfo
+import id.web.shanev.space.browser.PageErrors
 import id.web.shanev.space.browser.WebNavigation
 import id.web.shanev.space.browser.WebViewSetup
 import id.web.shanev.space.util.AppLog
@@ -97,6 +99,7 @@ import id.web.shanev.space.domain.UrlValidator
 import id.web.shanev.space.ui.SpaceViewModel
 import id.web.shanev.space.ui.components.DevToolsSheet
 import id.web.shanev.space.ui.components.LinkPreviewSheet
+import id.web.shanev.space.ui.components.PageErrorView
 import id.web.shanev.space.ui.components.ShanevIcon
 import id.web.shanev.space.ui.components.WebsiteAvatar
 import id.web.shanev.space.ui.components.liquidGlass
@@ -138,6 +141,7 @@ fun BrowserScreen(
     var pageTitle by remember { mutableStateOf("") }
     var progress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
+    var pageError by remember { mutableStateOf<PageErrorInfo?>(null) }
     var canGoForward by remember { mutableStateOf(false) }
     var desktopMode by remember { mutableStateOf(settings.desktopSiteByDefault) }
     var showMore by remember { mutableStateOf(false) }
@@ -403,6 +407,16 @@ fun BrowserScreen(
                                 errorResponse.statusCode,
                                 null, null, null
                             )
+                            if (PageErrors.shouldShow(request.isForMainFrame) &&
+                                errorResponse.statusCode >= 400
+                            ) {
+                                pageError = PageErrors.http(
+                                    request.url.toString(),
+                                    errorResponse.statusCode,
+                                    errorResponse.reasonPhrase
+                                )
+                                progress = 100
+                            }
                         }
 
                         override fun onPageStarted(
@@ -415,6 +429,7 @@ fun BrowserScreen(
                                 DevToolsStore.clearNetwork(devToolsKey)
                             }
                             currentUrl = url
+                            pageError = null
                             DevToolsStore.updateDiagnostic(devToolsKey) {
                                 it.copy(
                                     lastLifecycle = "onPageStarted",
@@ -479,19 +494,18 @@ fun BrowserScreen(
                             request: WebResourceRequest,
                             error: android.webkit.WebResourceError
                         ) {
-                            if (request.isForMainFrame) {
+                            if (PageErrors.shouldShow(request.isForMainFrame)) {
                                 progress = 100
+                                pageError = PageErrors.network(
+                                    request.url.toString(),
+                                    error.errorCode,
+                                    error.description?.toString()
+                                )
                                 AppLog.log(
                                     "browser",
                                     "main-frame error ${error.errorCode} " +
                                         "${request.url.host}"
                                 )
-                                Toast.makeText(
-                                    context,
-                                    error.description?.toString()
-                                        ?: "The page could not be loaded.",
-                                    Toast.LENGTH_LONG
-                                ).show()
                             }
                         }
 
@@ -507,11 +521,9 @@ fun BrowserScreen(
                                 "browser",
                                 "ssl error ${error.url}"
                             )
-                            Toast.makeText(
-                                context,
-                                "Connection is not private; page stopped.",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            pageError = PageErrors.ssl(
+                                error.url, error.primaryError
+                            )
                         }
 
                         override fun onSafeBrowsingHit(
@@ -521,11 +533,9 @@ fun BrowserScreen(
                             callback: android.webkit.SafeBrowsingResponse
                         ) {
                             callback.backToSafety(true)
-                            Toast.makeText(
-                                context,
-                                "Safe Browsing blocked this page.",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            pageError = PageErrors.safeBrowsing(
+                                request.url.toString(), threatType
+                            )
                         }
 
                         override fun onRenderProcessGone(
@@ -882,6 +892,23 @@ fun BrowserScreen(
                 modifier = Modifier.fillMaxSize()
             )
           }
+
+            pageError?.let { error ->
+                PageErrorView(
+                    error = error,
+                    onRetry = {
+                        pageError = null
+                        webView?.reload()
+                    },
+                    onBack = if (canGoBack) {
+                        {
+                            pageError = null
+                            webView?.goBack()
+                        }
+                    } else null,
+                    onDismiss = { pageError = null }
+                )
+            }
 
             if (currentUrl == null || currentUrl == "about:blank") {
                 // Safari-style start page: search, shortcuts, privacy note.

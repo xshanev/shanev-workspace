@@ -45,6 +45,49 @@ object NetworkExport {
     fun allAsCurl(entries: List<NetworkEntry>): String =
         entries.joinToString("\n\n") { asCurl(it) }
 
+    /** Exact request payload, or null when none was captured. */
+    fun payloadText(entry: NetworkEntry): String? =
+        entry.requestBody?.takeIf { it.isNotEmpty() }
+
+    /**
+     * The complete request as plain text: request line, every
+     * header with its real value, then the payload. Sensitive
+     * headers are masked on screen only; copies carry the real
+     * values like desktop DevTools, so treat them as credentials
+     * (see [hasSensitiveHeaders]).
+     */
+    fun fullRequest(entry: NetworkEntry): String {
+        val builder = StringBuilder()
+        builder.append(entry.method.uppercase()).append(' ')
+            .append(entry.url)
+        entry.requestHeaders.forEach { (name, value) ->
+            builder.append('\n').append(name).append(": ")
+                .append(value)
+        }
+        builder.append("\n\n")
+        builder.append(payloadText(entry) ?: "(no payload)")
+        if (entry.requestTruncated) {
+            builder.append("\n... truncated at 32K chars")
+        }
+        return builder.toString()
+    }
+
+    /** Header names whose values must be treated as secrets. */
+    fun sensitiveHeaderNames(entry: NetworkEntry): List<String> =
+        entry.requestHeaders.keys.filter { name ->
+            name.equals("Authorization", true) ||
+                name.equals("Cookie", true) ||
+                name.equals("Set-Cookie", true) ||
+                name.contains("token", true) ||
+                name.contains("api-key", true) ||
+                name.contains("apikey", true) ||
+                name.contains("secret", true) ||
+                name.contains("password", true)
+        }
+
+    fun hasSensitiveHeaders(entry: NetworkEntry): Boolean =
+        sensitiveHeaderNames(entry).isNotEmpty()
+
     fun asFetch(entry: NetworkEntry): String {
         val headers = entry.requestHeaders.entries.joinToString(",\n") { (name, value) ->
             "    ${JSONObject.quote(name)}: ${JSONObject.quote(value)}"

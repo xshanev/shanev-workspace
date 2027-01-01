@@ -86,12 +86,18 @@ private fun DownloadCard(entry: DownloadEntry) {
         }
     }
     val shape = RoundedCornerShape(18.dp)
+    val statusColor = when (entry.status) {
+        DownloadStatus.DONE -> palette.success
+        DownloadStatus.ERROR, DownloadStatus.STALLED -> palette.danger
+        DownloadStatus.WAITING -> palette.textSecondary
+        else -> palette.accent
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(palette.surfaceRaised)
-            .border(1.dp, palette.border, shape)
+            .border(1.5.dp, statusColor.copy(alpha = 0.55f), shape)
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -106,22 +112,17 @@ private fun DownloadCard(entry: DownloadEntry) {
                     }
                 ),
                 contentDescription = null,
-                tint = when (entry.status) {
-                    DownloadStatus.DONE -> palette.success
-                    DownloadStatus.ERROR -> palette.danger
-                    DownloadStatus.STALLED -> palette.danger
-                    else -> palette.accent
-                },
-                modifier = Modifier.size(20.dp)
+                tint = statusColor,
+                modifier = Modifier.size(24.dp)
             )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     entry.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
                     color = palette.textPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -129,10 +130,19 @@ private fun DownloadCard(entry: DownloadEntry) {
                     style = MaterialTheme.typography.bodySmall,
                     color = if (entry.status == DownloadStatus.ERROR ||
                         entry.status == DownloadStatus.STALLED
-                    ) palette.danger else palette.textSecondary,
+                    ) palette.danger else palette.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            entry.percent?.let { pct ->
+                Text(
+                    "$pct%",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = statusColor
+                )
+                Spacer(Modifier.width(8.dp))
             }
             if (!entry.status.active) {
                 Icon(
@@ -153,18 +163,18 @@ private fun DownloadCard(entry: DownloadEntry) {
                     progress = { pct / 100f },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(8.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = palette.accent,
+                    color = statusColor,
                     trackColor = palette.border
                 )
             } else {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(8.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = palette.accent,
+                    color = statusColor,
                     trackColor = palette.border
                 )
             }
@@ -222,7 +232,8 @@ private fun ActionChip(label: String, onClick: () -> Unit) {
             .clip(shape)
             .background(palette.accent.copy(alpha = 0.16f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Text(
             label,

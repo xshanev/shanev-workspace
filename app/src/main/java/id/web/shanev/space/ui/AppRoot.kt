@@ -24,8 +24,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,8 +44,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,6 +59,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -93,7 +95,12 @@ import id.web.shanev.space.ui.theme.ShanevTheme
 import id.web.shanev.space.notification.NotificationPoster
 import id.web.shanev.space.util.AppUpdate
 import id.web.shanev.space.util.UpdateChecker
+import id.web.shanev.space.ui.components.ShanevIcon
+import id.web.shanev.space.util.ChangelogKind
+import id.web.shanev.space.util.UpdateInfoFormat
 import id.web.shanev.space.util.UpdateLogic
+import id.web.shanev.space.util.UpdateMeta
+import id.web.shanev.space.util.parseChangelog
 
 /** A notification tap that should open a specific account session. */
 data class DeepLink(
@@ -554,6 +561,44 @@ private fun MainContent(
     }
 }
 
+
+/** Version / date / download size / delta saving rows. */
+@Composable
+private fun UpdateInfoRows(meta: UpdateMeta) {
+    val palette = LocalShanevPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        UpdateInfoFormat.summaryLines(meta).forEach { (label, value) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    value,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (label == "You save") {
+                        Color(0xFF34D399)
+                    } else palette.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
 /**
  * One-time "What's New" changelog after updating: shown once when
  * the installed versionCode is newer than the last one seen, never
@@ -570,6 +615,7 @@ private fun WhatsNewPrompt(
     val palette = LocalShanevPalette.current
     val settings by viewModel.settings.collectAsState()
     var notes by remember { mutableStateOf<String?>(null) }
+    var meta by remember { mutableStateOf<UpdateMeta?>(null) }
     var handled by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -598,18 +644,31 @@ private fun WhatsNewPrompt(
             }
             UpdateLogic.WhatsNewAction.SHOW -> {
                 handled = true
-                notes = settings.pendingWhatsNewNotes
+                val cachedMeta = UpdateMeta.decode(
+                    settings.pendingWhatsNewMeta
+                )?.takeIf {
+                    it.versionName == BuildConfig.VERSION_NAME
+                }
+                val cachedNotes = settings.pendingWhatsNewNotes
                     .takeIf {
                         it.isNotBlank() &&
                             settings.pendingWhatsNewVersion ==
                             BuildConfig.VERSION_NAME
                     }
-                    ?: UpdateChecker.fetchReleaseNotes(
-                        BuildConfig.VERSION_NAME
+                if (cachedNotes != null) {
+                    meta = cachedMeta
+                    notes = cachedNotes
+                } else {
+                    val info = UpdateChecker.fetchReleaseInfo(
+                        BuildConfig.VERSION_NAME,
+                        cachedMeta?.fromVersion ?: ""
                     )
-                    ?: UpdateLogic.fallbackWhatsNew(
-                        BuildConfig.VERSION_NAME
-                    )
+                    meta = info?.meta ?: cachedMeta
+                    notes = info?.notes?.takeIf { it.isNotBlank() }
+                        ?: UpdateLogic.fallbackWhatsNew(
+                            BuildConfig.VERSION_NAME
+                        )
+                }
             }
         }
     }
@@ -621,32 +680,183 @@ private fun WhatsNewPrompt(
             it.copy(
                 lastSeenVersionCode = BuildConfig.VERSION_CODE,
                 pendingWhatsNewVersion = "",
-                pendingWhatsNewNotes = ""
+                pendingWhatsNewNotes = "",
+                pendingWhatsNewMeta = ""
             )
         }
         onFinished()
     }
+    val changelog = remember(text) { parseChangelog(text.take(4000)) }
     AlertDialog(
         onDismissRequest = { dismiss() },
         containerColor = palette.surfaceRaised,
         title = {
-            Text(
-                "What's New in ${BuildConfig.VERSION_NAME}",
-                style = MaterialTheme.typography.titleLarge,
-                color = palette.textPrimary
-            )
+            Column {
+                Text(
+                    "What's New",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    buildString {
+                        append("Shanev Space ")
+                        append(BuildConfig.VERSION_NAME)
+                        changelog.date?.let { append(" · $it") }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.accent
+                )
+            }
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState())
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 440.dp),
+                verticalArrangement =
+                    androidx.compose.foundation.layout.Arrangement
+                        .spacedBy(4.dp)
             ) {
-                Text(
-                    text.take(4000),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
+                meta?.let { m ->
+                    item(key = "update-meta") {
+                        UpdateInfoRows(m)
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+                changelog.sections.forEach { section ->
+                    // High-contrast category colours, tuned per
+                    // theme so text stays readable on both.
+                    val kindColor = when (section.kind) {
+                        ChangelogKind.NEW ->
+                            if (palette.isDark) Color(0xFF34D399)
+                            else Color(0xFF15803D)
+                        ChangelogKind.FIXED ->
+                            if (palette.isDark) Color(0xFF22D3EE)
+                            else Color(0xFF0E7490)
+                        ChangelogKind.IMPROVED ->
+                            if (palette.isDark) Color(0xFFC084FC)
+                            else Color(0xFF7E22CE)
+                        ChangelogKind.PERFORMANCE ->
+                            if (palette.isDark) Color(0xFF2DD4BF)
+                            else Color(0xFF0F766E)
+                        ChangelogKind.UI ->
+                            if (palette.isDark) Color(0xFFF472B6)
+                            else Color(0xFFBE185D)
+                        ChangelogKind.SECURITY ->
+                            if (palette.isDark) Color(0xFFFB923C)
+                            else Color(0xFFC2410C)
+                        ChangelogKind.BREAKING ->
+                            if (palette.isDark) Color(0xFFFECACA)
+                            else Color(0xFFFFFFFF)
+                        ChangelogKind.REMOVED ->
+                            if (palette.isDark) Color(0xFFF87171)
+                            else Color(0xFFDC2626)
+                        ChangelogKind.OTHER ->
+                            if (palette.isDark) Color(0xFFA1A1AA)
+                            else Color(0xFF52525B)
+                    }
+                    val chipBackground =
+                        if (section.kind == ChangelogKind.BREAKING) {
+                            if (palette.isDark) Color(0xFF7F1D1D)
+                            else Color(0xFF991B1B)
+                        } else {
+                            kindColor.copy(alpha = 0.16f)
+                        }
+                    val chipBorder =
+                        if (section.kind == ChangelogKind.BREAKING) {
+                            Color(0xFFDC2626)
+                        } else {
+                            kindColor.copy(alpha = 0.55f)
+                        }
+                    item(key = "head-${section.kind}") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 12.dp, bottom = 4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(chipBackground)
+                                .border(
+                                    1.dp, chipBorder,
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .padding(
+                                    horizontal = 10.dp, vertical = 5.dp
+                                )
+                        ) {
+                            ShanevIcon(
+                                when (section.kind) {
+                                    ChangelogKind.NEW ->
+                                        R.drawable.ic_sparkles
+                                    ChangelogKind.IMPROVED ->
+                                        R.drawable.ic_star
+                                    ChangelogKind.FIXED ->
+                                        R.drawable.ic_bug
+                                    ChangelogKind.PERFORMANCE ->
+                                        R.drawable.ic_gauge
+                                    ChangelogKind.UI ->
+                                        R.drawable.ic_palette
+                                    ChangelogKind.SECURITY ->
+                                        R.drawable.ic_shield_check
+                                    ChangelogKind.BREAKING ->
+                                        R.drawable.ic_triangle_alert
+                                    ChangelogKind.REMOVED ->
+                                        R.drawable.ic_trash_2
+                                    ChangelogKind.OTHER ->
+                                        R.drawable.ic_info
+                                },
+                                null,
+                                tint = kindColor,
+                                size = 16.dp
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                when (section.kind) {
+                                    ChangelogKind.NEW -> "What's new"
+                                    ChangelogKind.IMPROVED -> "Improved"
+                                    ChangelogKind.FIXED -> "Fixed"
+                                    ChangelogKind.PERFORMANCE ->
+                                        "Performance"
+                                    ChangelogKind.UI -> "UI"
+                                    ChangelogKind.SECURITY -> "Security"
+                                    ChangelogKind.BREAKING -> "Breaking"
+                                    ChangelogKind.REMOVED -> "Removed"
+                                    ChangelogKind.OTHER ->
+                                        "Also in this update"
+                                },
+                                style = MaterialTheme.typography
+                                    .titleSmall,
+                                color = kindColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    items(section.items, key = { "${section.kind}-$it" }) { item ->
+                        Row(modifier = Modifier.padding(start = 4.dp)) {
+                            Text(
+                                "•",
+                                color = if (
+                                    section.kind ==
+                                    ChangelogKind.BREAKING
+                                ) {
+                                    if (palette.isDark) {
+                                        Color(0xFFEF4444)
+                                    } else {
+                                        Color(0xFF991B1B)
+                                    }
+                                } else {
+                                    kindColor
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                item,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -703,7 +913,8 @@ private fun UpdatePrompt(viewModel: SpaceViewModel) {
             viewModel.updateSettings {
                 it.copy(
                     pendingWhatsNewVersion = found.versionName,
-                    pendingWhatsNewNotes = found.releaseNotes
+                    pendingWhatsNewNotes = found.releaseNotes,
+                    pendingWhatsNewMeta = found.meta().encode()
                 )
             }
         }
@@ -743,12 +954,59 @@ private fun UpdatePrompt(viewModel: SpaceViewModel) {
         },
         text = {
             Column {
+                UpdateInfoRows(available.meta())
+                Spacer(Modifier.height(12.dp))
                 if (available.releaseNotes.isNotBlank()) {
-                    Text(
-                        available.releaseNotes.take(600),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textSecondary
-                    )
+                    val changelog = remember(available.versionName) {
+                        parseChangelog(
+                            available.releaseNotes.take(4000)
+                        )
+                    }
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 300.dp)
+                    ) {
+                        changelog.sections.forEach { section ->
+                            item(key = "upd-${section.kind}") {
+                                Text(
+                                    when (section.kind) {
+                                        ChangelogKind.NEW ->
+                                            "What's new"
+                                        ChangelogKind.IMPROVED ->
+                                            "Improved"
+                                        ChangelogKind.FIXED -> "Fixed"
+                                        ChangelogKind.PERFORMANCE ->
+                                            "Performance"
+                                        ChangelogKind.UI -> "UI"
+                                        ChangelogKind.SECURITY ->
+                                            "Security"
+                                        ChangelogKind.BREAKING ->
+                                            "Breaking"
+                                        ChangelogKind.REMOVED ->
+                                            "Removed"
+                                        ChangelogKind.OTHER ->
+                                            "Also in this update"
+                                    },
+                                    style = MaterialTheme.typography
+                                        .titleSmall,
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .padding(top = 10.dp, bottom = 2.dp)
+                                )
+                            }
+                            items(
+                                section.items,
+                                key = { "upd-${section.kind}-$it" }
+                            ) { item ->
+                                Text(
+                                    "•  $item",
+                                    style = MaterialTheme.typography
+                                        .bodyMedium,
+                                    color = palette.textSecondary
+                                )
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(14.dp))
                 }
                 Row(
