@@ -90,8 +90,10 @@ Browser tab, link preview) via `WebCompat` + shared navigation policy:
   async clipboard write / user-approved read, `navigator.vibrate`,
   Wake Lock (`FLAG_KEEP_SCREEN_ON`), `navigator.permissions.query`
   honest states, Storage Access API, element fullscreen fallback,
-  video PiP fallback to activity PiP, Notification stub (denied) only
-  where the real shim is absent.
+  video PiP fallback to activity PiP, Notification.requestPermission routed to the Android
+  POST_NOTIFICATIONS prompt on every surface (state from Android
+  truth; the old denied stub and the viewer granted-always shim are
+  gone).
 - **Motion sensors**: `DeviceOrientationEvent.requestPermission()` and
   `deviceorientation`/`devicemotion` listeners stream SensorManager
   accelerometer/magnetometer/gyroscope as synthetic events (~10 Hz),
@@ -241,9 +243,11 @@ implemented. Sources:
 
 | API | Implementation |
 |---|---|
-| Passkeys / WebAuthn | `WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER` guarded by feature check + `androidx.credentials` 1.6.0 + play-services-auth. Relying-party/privileged rules may still limit some sites; not claimed universal. |
+| Passkeys / WebAuthn | `WEB_AUTHENTICATION_SUPPORT_FOR_APP` guarded by feature check + `androidx.credentials` 1.6.0 + play-services-auth. FOR_BROWSER crashed the app on device (v1.0.22): Chromium called Credential Manager with a web origin requiring the privileged `CREDENTIAL_MANAGER_SET_ORIGIN` permission, throwing SecurityException inside RenderFrameHost. FOR_APP origin is the APK key hash; only relying parties accepting it via asset links succeed, others fail gracefully in-page. |
 | `window.print()` | Shim -> Android `PrintManager` + `createPrintDocumentAdapter` on every surface. |
-| File System Access (`showOpenFilePicker`/`showDirectoryPicker`/`showSaveFilePicker`) | Real file picker returning File handles; save picker collects writable chunks and downloads the blob. No persistent handle/origin-private FS parity claimed. |
+| File System Access (`showOpenFilePicker`/`showDirectoryPicker`/`showSaveFilePicker`) | Open/save pickers real; `showDirectoryPicker` uses SAF `ACTION_OPEN_DOCUMENT_TREE` (the old `<input webkitdirectory>` route cannot work in WebView) returning directory handles whose `values()`/`getFileHandle()` read through the bridge, only for picker-granted document URIs. No persistent handle/origin-private FS parity claimed. |
+| `getDisplayMedia` | Present for feature detection, rejects `NotSupportedError`: Android WebView has no screen-capture stream and MediaProjection is not wired into a synthetic stream. Honest rejection instead of "not a function". |
+| Microphone (`getUserMedia` audio) | Requires `MODIFY_AUDIO_SETTINGS` in the manifest in addition to `RECORD_AUDIO`; without it Chromium fails audio capture with NotAllowedError even after the runtime grant (device evidence v1.0.22: camera success, microphone error). |
 | Speech synthesis | Shim -> Android `TextToSpeech` (lang/rate/pitch). |
 | Speech recognition | Shim -> Android `SpeechRecognizer` (needs mic permission granted to the app; single-shot). |
 | Media Session | Shim -> Android `MediaSession` metadata/playback state; system play/pause/next/previous/stop dispatch back to page handlers. |

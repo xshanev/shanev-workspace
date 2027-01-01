@@ -120,9 +120,27 @@ fun LinkPreviewSheet(
 
     DisposableEffect(url) {
         onDispose {
+            // Settle pending permission/geo/js callbacks before
+            // destroying the WebView; granting into a dead frame is
+            // a native-crash path.
+            permissionRequest?.let {
+                id.web.shanev.space.browser.PermissionDiagnostics
+                    .deny("preview", it, "teardown")
+            }
+            permissionRequest = null
+            geoRequest?.let { (origin, callback) ->
+                runCatching { callback.invoke(origin, false, false) }
+            }
+            geoRequest = null
+            jsDialog?.let { (_, _, result) ->
+                runCatching { result.cancel() }
+            }
+            jsDialog = null
             previewView?.let { view ->
                 (view.parent as? android.view.ViewGroup)?.removeView(view)
                 view.stopLoading()
+                view.webChromeClient = null
+                view.webViewClient = WebViewClient()
                 view.destroy()
             }
             previewView = null
@@ -257,6 +275,57 @@ fun LinkPreviewSheet(
                                                             .all { it }
                                                     )
                                                 }
+                                        }
+                                    },
+                                    onNotificationRequest = { result ->
+                                        val activity = context as?
+                                            id.web.shanev.space.MainActivity
+                                        if (activity == null) {
+                                            result(false)
+                                        } else {
+                                            activity.requestNotificationPermission(result)
+                                        }
+                                    },
+                                    onWebNotification = { title, body ->
+                                        id.web.shanev.space.notification.NotificationPoster
+                                            .post(
+                                                context,
+                                                id.web.shanev.space.data.database
+                                                    .NotificationEntity(
+                                                        websiteId = 0L,
+                                                        accountId = 0L,
+                                                        title = title.ifBlank { "New activity" },
+                                                        body = body,
+                                                        sourceUrl = currentUrl,
+                                                        source = "web",
+                                                        receivedAt = System.currentTimeMillis()
+                                                    ),
+                                                "Preview",
+                                                "",
+                                                settings
+                                            )
+                                    },
+                                    onDirectoryPickerRequest = { result ->
+                                        val activity = context as?
+                                            id.web.shanev.space.MainActivity
+                                        if (activity == null) {
+                                            result(null)
+                                        } else {
+                                            activity.launchOpenDocumentTree { uri ->
+                                                if (uri == null) {
+                                                    result(null)
+                                                } else {
+                                                    Thread {
+                                                        result(
+                                                            runCatching {
+                                                                id.web.shanev.space.browser
+                                                                    .DirectoryTreeJson
+                                                                    .build(context, uri)
+                                                            }.getOrNull()
+                                                        )
+                                                    }.start()
+                                                }
+                                            }
                                         }
                                     }
                                 )
@@ -394,6 +463,15 @@ fun LinkPreviewSheet(
                                     "renderer gone " +
                                         "crash=${detail.didCrash()}"
                                 )
+                                permissionRequest?.let {
+                                    id.web.shanev.space.browser
+                                        .PermissionDiagnostics
+                                        .deny(
+                                            "preview", it,
+                                            "renderer-gone"
+                                        )
+                                }
+                                permissionRequest = null
                                 Toast.makeText(
                                     context,
                                     "Preview page crashed and was closed.",
@@ -473,7 +551,14 @@ fun LinkPreviewSheet(
                                 // grant camera/mic silently. Deny a
                                 // still-open earlier request instead of
                                 // orphaning it unresolved.
-                                permissionRequest?.deny()
+                                id.web.shanev.space.browser
+                                    .PermissionDiagnostics
+                                    .requested("preview", request)
+                                permissionRequest?.let {
+                                    id.web.shanev.space.browser
+                                        .PermissionDiagnostics
+                                        .deny("preview", it, "superseded")
+                                }
                                 permissionRequest = request
                             }
 
@@ -481,6 +566,8 @@ fun LinkPreviewSheet(
                                 request:
                                     android.webkit.PermissionRequest
                             ) {
+                                id.web.shanev.space.browser.PermissionDiagnostics
+                                    .cancelled("preview", request)
                                 cancelledPermissionRequests.add(request)
                                 if (permissionRequest == request) {
                                     permissionRequest = null
@@ -682,7 +769,8 @@ fun LinkPreviewSheet(
         }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = {
-                request.deny()
+                id.web.shanev.space.browser.PermissionDiagnostics
+                    .deny("preview", request, "dismissed")
                 permissionRequest = null
             },
             title = { Text("Website permission") },
@@ -700,7 +788,9 @@ fun LinkPreviewSheet(
                         )
                     if (activity == null) {
                         // Never grant without the runtime check.
-                        request.deny()
+                        id.web.shanev.space.browser
+                            .PermissionDiagnostics
+                            .deny("preview", request, "no-activity")
                     } else {
                         activity.requestRuntimePermissions(
                             runtime.toTypedArray()
@@ -708,6 +798,11 @@ fun LinkPreviewSheet(
                             if (!cancelledPermissionRequests
                                     .remove(request)
                             ) {
+                                id.web.shanev.space.browser
+                                    .PermissionDiagnostics
+                                    .runtimeResult(
+                                        "preview", request, results
+                                    )
                                 val grantable = id.web.shanev.space
                                     .browser.PermissionLogic
                                     .grantableResources(
@@ -715,13 +810,9 @@ fun LinkPreviewSheet(
                                         results.filterValues { it }.keys,
                                         userApproved = true
                                     )
-                                if (grantable.isEmpty()) {
-                                    request.deny()
-                                } else {
-                                    request.grant(
-                                        grantable.toTypedArray()
-                                    )
-                                }
+                                id.web.shanev.space.browser
+                                    .PermissionDiagnostics
+                                    .settle("preview", request, grantable)
                             }
                         }
                     }
@@ -729,7 +820,9 @@ fun LinkPreviewSheet(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    request.deny()
+                    id.web.shanev.space.browser
+                        .PermissionDiagnostics
+                        .deny("preview", request, "user")
                     permissionRequest = null
                 }) { Text("Deny") }
             }

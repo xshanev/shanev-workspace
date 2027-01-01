@@ -10,6 +10,11 @@
     <!-- Requested at runtime only when a website asks and the user approves. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Required by Chromium WebView getUserMedia audio capture;
+         RECORD_AUDIO alone leaves microphone requests failing with
+         NotAllowedError even after the user grants the runtime
+         permission (permission.site: camera OK, microphone error). -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />

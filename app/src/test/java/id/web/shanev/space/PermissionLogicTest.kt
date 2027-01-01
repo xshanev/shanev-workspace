@@ -238,4 +238,28 @@ class PermissionLogicTest {
             )
         )
     }
+
+    // Notification.requestPermission state comes from Android truth,
+    // never a hard-coded denied stub.
+    @Test
+    fun notificationStateFromAndroidTruth() {
+        assertEquals(
+            "granted",
+            PermissionLogic.notificationState(
+                canPost = true, permanentlyDenied = false
+            )
+        )
+        assertEquals(
+            "default",
+            PermissionLogic.notificationState(
+                canPost = false, permanentlyDenied = false
+            )
+        )
+        assertEquals(
+            "denied",
+            PermissionLogic.notificationState(
+                canPost = false, permanentlyDenied = true
+            )
+        )
+    }
 }

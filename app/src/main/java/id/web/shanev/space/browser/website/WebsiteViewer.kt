@@ -114,7 +114,6 @@ import id.web.shanev.space.domain.SiteUserAgent
 import id.web.shanev.space.domain.UserAgentPreset
 import id.web.shanev.space.domain.UserAgents
 import id.web.shanev.space.domain.UsernameDetector
-import id.web.shanev.space.notification.WebNotificationBridge
 import id.web.shanev.space.ui.SpaceViewModel
 import id.web.shanev.space.ui.components.AccountSwitcher
 import id.web.shanev.space.ui.components.ConfirmationDialog
@@ -400,19 +399,24 @@ fun WebsiteViewerScreen(
         runtimeResults: Map<String, Boolean>,
         userApproved: Boolean
     ) {
-        if (cancelledPermissionRequests.remove(request)) return
+        if (cancelledPermissionRequests.remove(request)) {
+            id.web.shanev.space.browser.PermissionDiagnostics
+                .cancelled("viewer", request)
+            return
+        }
+        id.web.shanev.space.browser.PermissionDiagnostics
+            .runtimeResult("viewer", request, runtimeResults)
         val granted = runtimeResults.filterValues { it }.keys
         val grantable = id.web.shanev.space.browser.PermissionLogic
             .grantableResources(request.resources.toList(), granted, userApproved)
+        id.web.shanev.space.browser.PermissionDiagnostics
+            .settle("viewer", request, grantable)
         if (grantable.isEmpty()) {
-            request.deny()
             Toast.makeText(
                 context,
                 "Permission denied, the website cannot use it.",
                 Toast.LENGTH_SHORT
             ).show()
-        } else {
-            request.grant(grantable.toTypedArray())
         }
     }
 
@@ -545,14 +549,6 @@ fun WebsiteViewerScreen(
                     DevToolsStore.RESOURCE_TIMING_SCRIPT, null
                 )
                 val s = latestSettings
-                if (s.notificationsEnabled &&
-                    latestWebsite.notificationEnabled &&
-                    latestAccount.notificationEnabled &&
-                    latestAutoAllow.notifications &&
-                    s.javaScriptEnabled
-                ) {
-                    view.evaluateJavascript(WebNotificationBridge.SHIM_SCRIPT, null)
-                }
                 if (s.javaScriptEnabled) {
                     id.web.shanev.space.browser.WebCompat.inject(view)
                     id.web.shanev.space.browser.FileDownloads.inject(view)
@@ -647,6 +643,17 @@ fun WebsiteViewerScreen(
                     "webview",
                     "renderer gone crash=${detail.didCrash()}"
                 )
+                permissionRequest?.let {
+                    id.web.shanev.space.browser.PermissionDiagnostics
+                        .deny("viewer", it, "renderer-gone")
+                }
+                permissionRequest = null
+                geoRequest?.let {
+                    runCatching {
+                        it.callback.invoke(it.origin, false, false)
+                    }
+                }
+                geoRequest = null
                 WebViewPool.destroy(account.id)
                 crashed = true
                 return true
@@ -738,6 +745,8 @@ fun WebsiteViewerScreen(
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
+                id.web.shanev.space.browser.PermissionDiagnostics
+                    .requested("viewer", request)
                 // Auto-allow only when the user enabled it for this
                 // website AND the requesting origin is that website
                 // itself. Cross-origin frames and navigated-away pages
@@ -762,12 +771,18 @@ fun WebsiteViewerScreen(
                     // Ask the user first; never grant camera/mic silently.
                     // A still-open earlier request is denied rather than
                     // orphaned unresolved.
-                    permissionRequest?.deny()
+                    permissionRequest?.let {
+                        id.web.shanev.space.browser
+                            .PermissionDiagnostics
+                            .deny("viewer", it, "superseded")
+                    }
                     permissionRequest = request
                 }
             }
 
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                id.web.shanev.space.browser.PermissionDiagnostics
+                    .cancelled("viewer", request)
                 cancelledPermissionRequests.add(request)
                 if (permissionRequest == request) permissionRequest = null
             }
@@ -853,6 +868,22 @@ fun WebsiteViewerScreen(
                     temp, latestSettings, desktopMode, account.profileId,
                     website.id
                 )
+                // Install bridges + document-start capture BEFORE
+                // the transport starts loading the popup URL; the
+                // preview sheet replaces callbacks afterwards, but
+                // a download/permission in the first document must
+                // not race ahead of registration.
+                id.web.shanev.space.browser.WebCompat.install(
+                    temp, context
+                )
+                id.web.shanev.space.browser.FileDownloads.install(
+                    temp, context,
+                    profileIdProvider = { account.profileId },
+                    sourceLabel = website.name,
+                    askBeforeDownload = {
+                        latestSettings.askBeforeDownload
+                    }
+                )
                 popupView = temp
                 previewUrl = "about:blank"
                 val transport = resultMsg.obj as WebView.WebViewTransport
@@ -894,24 +925,9 @@ fun WebsiteViewerScreen(
         }
 
 
-        // Install the Notification shim before page scripts run, so React
-        // hydration sees the same environment the server rendered for.
-        // (A missing Notification API is one cause of hydration mismatch
-        // blank pages.) Guarded so pooled WebViews install it once.
-        if (view.tag != "shanev-doc-start" &&
-            androidx.webkit.WebViewFeature.isFeatureSupported(
-                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
-            )
-        ) {
-            runCatching {
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                    view,
-                    WebNotificationBridge.SHIM_SCRIPT,
-                    setOf("*")
-                )
-                view.tag = "shanev-doc-start"
-            }
-        }
+        // Notification API is installed by WebCompat (document-start)
+        // and prompts for POST_NOTIFICATIONS; the old viewer shim
+        // hard-coded permission "granted" and must not override it.
 
         view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
         view.addJavascriptInterface(
@@ -924,29 +940,6 @@ fun WebsiteViewerScreen(
             askBeforeDownload = { latestSettings.askBeforeDownload }
         )
 
-        // In-page notification bridge for this account only.
-        view.removeJavascriptInterface(WebNotificationBridge.BRIDGE_NAME)
-        view.addJavascriptInterface(
-            WebNotificationBridge(
-                websiteId = account.websiteId,
-                accountId = account.id,
-                currentUrl = { webView?.url },
-                isEnabled = {
-                    latestSettings.notificationsEnabled &&
-                        latestWebsite.notificationEnabled &&
-                        latestAccount.notificationEnabled &&
-                        latestAutoAllow.notifications
-                },
-                onNotification = { notification ->
-                    viewModel.recordNotification(
-                        notification,
-                        latestWebsite.name,
-                        latestAccount.accountName
-                    )
-                }
-            ),
-            WebNotificationBridge.BRIDGE_NAME
-        )
         id.web.shanev.space.browser.WebCompat.install(
             view, context,
             id.web.shanev.space.browser.WebCompatCallbacks(
@@ -966,6 +959,63 @@ fun WebsiteViewerScreen(
                     requestRuntimePermissions(
                         listOf(Manifest.permission.RECORD_AUDIO)
                     ) { results -> result(results.values.all { it }) }
+                },
+                onNotificationRequest = { result ->
+                    val activity = context as?
+                        id.web.shanev.space.MainActivity
+                    if (activity == null) {
+                        result(false)
+                    } else {
+                        activity.requestNotificationPermission(result)
+                    }
+                },
+                onWebNotification = { title, body ->
+                    if (latestSettings.notificationsEnabled &&
+                        latestWebsite.notificationEnabled &&
+                        latestAccount.notificationEnabled &&
+                        latestAutoAllow.notifications
+                    ) {
+                        viewModel.recordNotification(
+                            id.web.shanev.space.data.database
+                                .NotificationEntity(
+                                    websiteId = account.websiteId,
+                                    accountId = account.id,
+                                    title = title.ifBlank {
+                                        "New activity"
+                                    },
+                                    body = body,
+                                    sourceUrl = webView?.url,
+                                    source = "web",
+                                    receivedAt =
+                                        System.currentTimeMillis()
+                                ),
+                            latestWebsite.name,
+                            latestAccount.accountName
+                        )
+                    }
+                },
+                onDirectoryPickerRequest = { result ->
+                    val activity = context as?
+                        id.web.shanev.space.MainActivity
+                    if (activity == null) {
+                        result(null)
+                    } else {
+                        activity.launchOpenDocumentTree { uri ->
+                            if (uri == null) {
+                                result(null)
+                            } else {
+                                Thread {
+                                    result(
+                                        runCatching {
+                                            id.web.shanev.space.browser
+                                                .DirectoryTreeJson
+                                                .build(context, uri)
+                                        }.getOrNull()
+                                    )
+                                }.start()
+                            }
+                        }
+                    }
                 }
             )
         )
@@ -2417,7 +2467,8 @@ fun WebsiteViewerScreen(
         }
         AlertDialog(
             onDismissRequest = {
-                request.deny()
+                id.web.shanev.space.browser.PermissionDiagnostics
+                    .deny("viewer", request, "dismissed")
                 permissionRequest = null
             },
             containerColor = palette.surfaceRaised,
@@ -2453,7 +2504,9 @@ fun WebsiteViewerScreen(
             dismissButton = {
                 TextButton(
                     onClick = {
-                        request.deny()
+                        id.web.shanev.space.browser
+                            .PermissionDiagnostics
+                            .deny("viewer", request, "user")
                         permissionRequest = null
                     }
                 ) { Text("Deny", color = palette.textSecondary) }

@@ -88,6 +88,23 @@ class MainActivity : FragmentActivity() {
         return queueDocument(intent, onResult)
     }
 
+    /**
+     * SAF directory picker for showDirectoryPicker. The old shim used
+     * <input webkitdirectory>, which Android WebView's file chooser
+     * cannot honour, so permission.site reported a DOMException.
+     * ACTION_OPEN_DOCUMENT_TREE is the real native route; the grant
+     * is persisted so the page can read the chosen tree afterwards.
+     */
+    fun launchOpenDocumentTree(onResult: (android.net.Uri?) -> Unit): Boolean {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+        return queueDocument(intent, onResult)
+    }
+
     fun launchOpenDocument(
         types: Array<String>,
         onResult: (android.net.Uri?) -> Unit
@@ -144,9 +161,22 @@ class MainActivity : FragmentActivity() {
                 val pending = documentInFlight
                 documentInFlight = null
                 id.web.shanev.space.browser.PipState.suppressAutoPip = false
-                pending?.onResult(
-                    if (resultCode == RESULT_OK) data?.data else null
-                )
+                val uri = if (resultCode == RESULT_OK) data?.data else null
+                if (uri != null && data != null) {
+                    // Persist SAF grants (directory tree / create
+                    // document) so reads after the picker closes do
+                    // not lose access mid-operation.
+                    val flags = data.flags and
+                        (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    if (flags != 0) {
+                        runCatching {
+                            contentResolver
+                                .takePersistableUriPermission(uri, flags)
+                        }
+                    }
+                }
+                pending?.onResult(uri)
                 pumpDocumentQueue()
             }
         }

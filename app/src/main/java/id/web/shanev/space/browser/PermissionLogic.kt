@@ -3,6 +3,7 @@ package id.web.shanev.space.browser
 import android.Manifest
 import android.webkit.PermissionRequest
 import id.web.shanev.space.domain.SiteAutoAllow
+import id.web.shanev.space.util.AppLog
 
 /**
  * Pure decision logic for WebView permission requests, shared by the
@@ -97,6 +98,23 @@ object PermissionLogic {
         }
     }
 
+    /**
+     * Web Notification permission state from Android truth:
+     * granted only when POST_NOTIFICATIONS (API 33+) and the app
+     * notification switch allow posting; denied only when Android
+     * will not show the dialog again; otherwise default (askable).
+     * A stub that always says denied (the old Browser/preview shim)
+     * makes permission.site report denied without ever prompting.
+     */
+    fun notificationState(
+        canPost: Boolean,
+        permanentlyDenied: Boolean
+    ): String = when {
+        canPost -> "granted"
+        permanentlyDenied -> "denied"
+        else -> "default"
+    }
+
     /** Auto-allow location: same-site origin only, never retained. */
     fun autoAllowLocation(
         autoAllow: SiteAutoAllow,
@@ -104,4 +122,102 @@ object PermissionLogic {
         websiteHost: String?
     ): Boolean = autoAllow.location &&
         isSameSiteOrigin(originHost, websiteHost)
+}
+
+/**
+ * Sanitised permission diagnostics + crash-safe grant/deny.
+ *
+ * Device evidence (v1.0.22, permission.site) had camera success and
+ * microphone DOMException with no app-side trace at all, so the next
+ * report could not distinguish "never asked", "Android denied" and
+ * "granted but Chromium failed". Every stage now lands in AppLog:
+ * host only (never a full URL/query), resource constants, runtime
+ * outcome, final grant/deny. No credentials exist in this flow.
+ *
+ * grant()/deny() on a PermissionRequest whose frame/renderer is gone
+ * can throw inside Chromium; every call is guarded and logged, and
+ * callers settle each request exactly once through their cancelled /
+ * resolved sets.
+ */
+object PermissionDiagnostics {
+
+    private fun names(resources: Collection<String>): String =
+        resources.joinToString(",") { resource ->
+            when (resource) {
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
+                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ->
+                    "protected-media"
+                PermissionRequest.RESOURCE_MIDI_SYSEX -> "midi"
+                else -> resource.substringAfterLast('.')
+            }
+        }
+
+    fun requested(surface: String, request: PermissionRequest) {
+        AppLog.log(
+            "permission",
+            "$surface requested host=${request.origin.host} " +
+                "resources=${names(request.resources.toList())}"
+        )
+    }
+
+    fun runtimeResult(
+        surface: String,
+        request: PermissionRequest,
+        results: Map<String, Boolean>
+    ) {
+        val summary = results.entries.joinToString(",") { (perm, ok) ->
+            "${perm.substringAfterLast('.')}=" +
+                if (ok) "granted" else "denied"
+        }
+        AppLog.log(
+            "permission",
+            "$surface runtime host=${request.origin.host} $summary"
+        )
+    }
+
+    fun cancelled(surface: String, request: PermissionRequest) {
+        AppLog.log(
+            "permission",
+            "$surface cancelled host=${request.origin.host} " +
+                "resources=${names(request.resources.toList())}"
+        )
+    }
+
+    /** Grant [grantable], or deny when empty. Never throws. */
+    fun settle(
+        surface: String,
+        request: PermissionRequest,
+        grantable: List<String>
+    ) {
+        val outcome = if (grantable.isEmpty()) "deny" else "grant"
+        val ok = runCatching {
+            if (grantable.isEmpty()) {
+                request.deny()
+            } else {
+                request.grant(grantable.toTypedArray())
+            }
+        }.isSuccess
+        AppLog.log(
+            "permission",
+            "$surface $outcome host=${request.origin.host} " +
+                "resources=${names(grantable)} ok=$ok"
+        )
+    }
+
+    /** Deny without throwing (dismiss, superseded, teardown). */
+    fun deny(surface: String, request: PermissionRequest, why: String) {
+        val ok = runCatching { request.deny() }.isSuccess
+        AppLog.log(
+            "permission",
+            "$surface deny host=${request.origin.host} why=$why ok=$ok"
+        )
+    }
+
+    fun notification(surface: String, host: String?, state: String) {
+        AppLog.log(
+            "permission",
+            "$surface notification host=$host state=$state"
+        )
+    }
 }

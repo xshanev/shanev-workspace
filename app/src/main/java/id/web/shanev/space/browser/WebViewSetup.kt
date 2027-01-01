@@ -146,16 +146,21 @@ object WebViewSetup {
             userAgentString =
                 resolveUserAgent(settings, desktopMode, websiteId)
         }
-        // Passkeys / WebAuthn: default is NONE (API hidden). Shanev is
-        // a browser for arbitrary sites, so request FOR_BROWSER; the
-        // Credential Manager bridge comes from androidx.credentials.
-        // Sites still decide; privileged/asset-links rules may limit
-        // some relying parties (documented in the audit).
+        // Passkeys / WebAuthn: default is NONE (API hidden). Use
+        // FOR_APP, never FOR_BROWSER: the browser mode makes Chromium
+        // call Credential Manager with a web origin, which requires
+        // the privileged CREDENTIAL_MANAGER_SET_ORIGIN permission a
+        // normal app cannot hold -- on device (v1.0.22) that threw a
+        // SecurityException inside RenderFrameHost and crashed the
+        // whole app. FOR_APP is the documented mode for apps; the
+        // origin becomes the APK key hash, so only relying parties
+        // that accept it via asset links succeed, and others fail
+        // gracefully in-page instead of crashing.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
             runCatching {
                 WebSettingsCompat.setWebAuthenticationSupport(
                     view.settings,
-                    WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER
+                    WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP
                 )
             }
         }

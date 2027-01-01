@@ -17,6 +17,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.print.PrintManager
+import android.util.Base64
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -31,6 +32,8 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import id.web.shanev.space.notification.NotificationPoster
+import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.util.Collections
@@ -49,7 +52,22 @@ class WebCompatCallbacks(
     val onFullscreenRequest: (Boolean) -> Unit = {},
     val onPipRequest: () -> Unit = {},
     /** Request Android RECORD_AUDIO; result true when granted. */
-    val onMicrophoneRequest: ((Boolean) -> Unit) -> Unit = { it(false) }
+    val onMicrophoneRequest: ((Boolean) -> Unit) -> Unit = { it(false) },
+    /**
+     * Request Android POST_NOTIFICATIONS for Notification
+     * .requestPermission(); result true when granted. The old stub
+     * always answered denied without prompting, which is exactly
+     * what permission.site reported.
+     */
+    val onNotificationRequest: ((Boolean) -> Unit) -> Unit = { it(false) },
+    /** A page constructed new Notification(title, body). */
+    val onWebNotification: (String, String) -> Unit = { _, _ -> },
+    /**
+     * SAF directory picker for showDirectoryPicker(); result is a
+     * JSON tree description, or null when the user cancels.
+     */
+    val onDirectoryPickerRequest: ((String?) -> Unit) -> Unit =
+        { it(null) }
 )
 
 /**
@@ -72,8 +90,15 @@ class WebCompatCallbacks(
  * - navigator.permissions.query -> honest prompt/granted states
  * - document.requestStorageAccess -> resolves (third-party cookies are
  *   already governed by the profile setting)
- * - Notification stub only when the real shim is absent (Browser /
- *   preview), reporting permission "denied" instead of throwing
+ * - Notification.requestPermission -> Android POST_NOTIFICATIONS
+ *   prompt on every surface, state from Android truth; constructor
+ *   forwards to the surface (account notification center in the
+ *   viewer). Never a hard-coded denied stub.
+ * - showDirectoryPicker -> SAF ACTION_OPEN_DOCUMENT_TREE with real
+ *   FileSystemDirectoryHandle values backed by DocumentsContract.
+ * - getDisplayMedia -> present but honestly rejecting
+ *   NotSupportedError (MediaProjection capture is not wired into
+ *   WebView; "not a function" broke feature detection).
  *
  * What this cannot fix is documented in
  * docs/webview-compatibility-audit.md (site Permissions-Policy headers,
@@ -115,8 +140,10 @@ object WebCompat {
     val SHIM_SCRIPT: String = """
 (function(){
 if(window.__shanevCompatInstalled) return;
+if(!window.ShanevCompat) return; // retry on later inject; do not
+// latch the installed flag before the bridge exists, or the shim
+// would never install in this document.
 window.__shanevCompatInstalled=true;
-if(!window.ShanevCompat) return;
 // Dynamic proxy: pooled WebViews get a fresh native bridge (new
 // callbacks/surface) while this document-start script runs once;
 // always forward to the CURRENT bridge, never a captured stale one.
@@ -124,7 +151,9 @@ var bridge={};
 ['share','clipboardWrite','clipboardRead','vibrate','wakeLock',
  'sensorStart','sensorStop','fullscreen','pip','printPage',
  'speak','speakCancel','recognize','mediaSession',
- 'mediaSessionState'].forEach(function(m){
+ 'mediaSessionState','notificationState','notificationRequest',
+ 'postWebNotification','directoryPicker','readDocument']
+ .forEach(function(m){
   bridge[m]=function(){
     var b=window.ShanevCompat;
     return b[m].apply(b,arguments);
@@ -231,6 +260,14 @@ if(navigator.permissions&&navigator.permissions.query){
       'persistent-storage':'prompt','storage-access':'granted',
       'screen-wake-lock':'granted','fullscreen':'granted'
     };
+    if(name==='notifications'){
+      var st='default';
+      try{ st=bridge.notificationState(); }catch(e){}
+      return Promise.resolve({name:name,
+        state:st==='default'?'prompt':st,
+        onchange:null,addEventListener:function(){},
+        removeEventListener:function(){}});
+    }
     if(name in known){
       return Promise.resolve({name:name,state:known[name],
         onchange:null,addEventListener:function(){},
@@ -247,16 +284,61 @@ if(document.hasStorageAccess===undefined){
   document.hasStorageAccess=function(){ return Promise.resolve(true); };
   document.requestStorageAccess=function(){ return Promise.resolve(); };
 }
-// Notification stub only where the real shim is absent
-if(typeof window.Notification==='undefined'){
-  var Stub=function(){};
-  Stub.permission='denied';
-  Stub.requestPermission=function(cb){
-    if(cb) cb('denied');
-    return Promise.resolve('denied');
+// Notification API routed to Android POST_NOTIFICATIONS on every
+// surface. Permission state is read from Android truth, and
+// requestPermission shows the real system prompt via the bridge.
+(function(){
+  var state='default';
+  try{ state=bridge.notificationState()||'default'; }catch(e){}
+  function ShanevNotification(title,options){
+    options=options||{};
+    if(state!=='granted'){
+      throw new DOMException(
+        'Notification permission is '+state,'NotAllowedError');
+    }
+    this.title=String(title||'');
+    this.body=String(options.body||'');
+    this.tag=String(options.tag||'');
+    this.onclick=null; this.onclose=null;
+    this.onerror=null; this.onshow=null;
+    try{ bridge.postWebNotification(this.title,this.body); }catch(e){}
+  }
+  Object.defineProperty(ShanevNotification,'permission',{
+    get:function(){ return state; },configurable:true});
+  ShanevNotification.requestPermission=function(cb){
+    return callNative(function(id){ bridge.notificationRequest(id); })
+      .then(function(next){
+        state=next||state;
+        if(cb) cb(state);
+        return state;
+      }).catch(function(){
+        if(cb) cb(state);
+        return state;
+      });
   };
-  window.Notification=Stub;
-}
+  ShanevNotification.prototype.close=function(){
+    if(this.onclose) this.onclose({}); };
+  ShanevNotification.prototype.addEventListener=function(){};
+  ShanevNotification.prototype.removeEventListener=function(){};
+  ShanevNotification.prototype.dispatchEvent=function(){ return true; };
+  define(window,'Notification',ShanevNotification);
+})();
+// getDisplayMedia: present for feature detection, honestly
+// unsupported. Screen capture would need a MediaProjection
+// foreground service feeding a synthetic stream into WebView,
+// which is not wired; rejecting NotSupportedError is the correct
+// web behaviour, unlike the old "not a function" TypeError.
+try{
+  if(navigator.mediaDevices&&
+     !navigator.mediaDevices.getDisplayMedia){
+    navigator.mediaDevices.getDisplayMedia=function(){
+      return Promise.reject(new DOMException(
+        'getDisplayMedia is not supported in Shanev Space '+
+        '(Android WebView has no screen-capture stream)',
+        'NotSupportedError'));
+    };
+  }
+}catch(e){}
 // DeviceOrientation / DeviceMotion backed by native sensors
 function ensureSensorEvent(name){
   if(typeof window[name]==='undefined'){
@@ -403,20 +485,91 @@ function pickFiles(opts,directory){
 if(!window.showOpenFilePicker){
   window.showOpenFilePicker=function(opts){ return pickFiles(opts,false); };
 }
+// showDirectoryPicker backed by SAF ACTION_OPEN_DOCUMENT_TREE.
+// The previous <input webkitdirectory> route cannot work in Android
+// WebView's file chooser (permission.site: DOMException). Native
+// returns the tree as JSON; handles below are real File System
+// Access shapes, and getFile() reads bytes through the bridge only
+// for document URIs the picker itself returned.
+function base64ToBytes(b64){
+  var bin=atob(b64); var bytes=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+  return bytes;
+}
+function fileHandle(entry){
+  return {kind:'file',name:entry.name,
+    getFile:function(){
+      return callNative(function(id){
+        bridge.readDocument(id,entry.uri); })
+      .then(function(b64){
+        return new File([base64ToBytes(b64)],entry.name,
+          {type:entry.mime||'application/octet-stream',
+           lastModified:entry.modified||Date.now()});
+      });
+    },
+    queryPermission:function(){ return Promise.resolve('granted'); },
+    requestPermission:function(){ return Promise.resolve('granted'); }};
+}
+function dirHandle(name,prefix,entries){
+  function directChildren(){
+    var seen={}; var out=[];
+    entries.forEach(function(e){
+      if(prefix&&e.path.indexOf(prefix+'/')!==0) return;
+      var rest=prefix?e.path.slice(prefix.length+1):e.path;
+      var head=rest.split('/')[0];
+      if(seen[head]) return; seen[head]=true;
+      if(rest.indexOf('/')>=0){
+        out.push(dirHandle(head,
+          prefix?prefix+'/'+head:head,entries));
+      } else if(e.kind==='file'){
+        out.push(fileHandle(e));
+      }
+    });
+    return out;
+  }
+  function iteratorOf(list){
+    var i=0;
+    var it={next:function(){
+      return Promise.resolve(i<list.length?
+        {value:list[i++],done:false}:{done:true}); }};
+    it[Symbol.asyncIterator]=function(){ return it; };
+    return it;
+  }
+  return {kind:'directory',name:name,
+    values:function(){ return iteratorOf(directChildren()); },
+    keys:function(){
+      return iteratorOf(directChildren().map(function(h){
+        return h.name; })); },
+    entries:function(){
+      return iteratorOf(directChildren().map(function(h){
+        return [h.name,h]; })); },
+    getFileHandle:function(child){
+      var found=null;
+      directChildren().forEach(function(h){
+        if(h.kind==='file'&&h.name===child) found=h; });
+      return found?Promise.resolve(found):
+        Promise.reject(new DOMException(
+          'file not found','NotFoundError'));
+    },
+    getDirectoryHandle:function(child){
+      var found=null;
+      directChildren().forEach(function(h){
+        if(h.kind==='directory'&&h.name===child) found=h; });
+      return found?Promise.resolve(found):
+        Promise.reject(new DOMException(
+          'directory not found','NotFoundError'));
+    },
+    queryPermission:function(){ return Promise.resolve('granted'); },
+    requestPermission:function(){ return Promise.resolve('granted'); }};
+}
 if(!window.showDirectoryPicker){
   window.showDirectoryPicker=function(){
-    return pickFiles({},true).then(function(handles){
-      return {kind:'directory',name:'selected',
-        values:function(){
-          var i=0;
-          return {next:function(){
-            return Promise.resolve(i<handles.length?
-              {value:handles[i++],done:false}:{done:true}); },
-            [Symbol.asyncIterator]:function(){ return this; }};
-        },
-        keys:function(){ return this.values(); },
-        entries:function(){ return this.values(); }};
-    });
+    return callNative(function(id){ bridge.directoryPicker(id); })
+      .then(function(json){
+        var tree=JSON.parse(json);
+        return dirHandle(tree.name||'selected','',
+          tree.entries||[]);
+      });
   };
 }
 if(!window.showSaveFilePicker){
@@ -875,6 +1028,118 @@ class WebCompatBridge(
         }
     }
 
+
+    // Document URIs the SAF directory picker itself returned; the
+    // page may read only these, never arbitrary content URIs.
+    private val allowedDocuments: MutableSet<String> =
+        java.util.Collections.newSetFromMap(
+            java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        )
+
+    @JavascriptInterface
+    fun notificationState(): String {
+        val activity = context.findActivity()
+            as? id.web.shanev.space.MainActivity
+        return PermissionLogic.notificationState(
+            canPost = NotificationPoster.canPost(context),
+            permanentlyDenied =
+                activity?.notificationPermissionPermanentlyDenied()
+                    ?: false
+        )
+    }
+
+    @JavascriptInterface
+    fun notificationRequest(id: String) {
+        main.post {
+            val host = viewRef.get()?.url
+                ?.let { android.net.Uri.parse(it).host }
+            if (NotificationPoster.canPost(context)) {
+                PermissionDiagnostics.notification(
+                    "webcompat", host, "granted"
+                )
+                resolve(id, true, "granted")
+                return@post
+            }
+            callbacks.onNotificationRequest { granted ->
+                val state = if (granted &&
+                    NotificationPoster.canPost(context)
+                ) {
+                    "granted"
+                } else {
+                    notificationState()
+                }
+                PermissionDiagnostics.notification(
+                    "webcompat", host, state
+                )
+                resolve(id, true, state)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun postWebNotification(title: String, body: String) {
+        main.post {
+            runCatching {
+                callbacks.onWebNotification(
+                    title.take(160), body.take(500)
+                )
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun directoryPicker(id: String) {
+        main.post {
+            callbacks.onDirectoryPickerRequest { json ->
+                if (json == null) {
+                    resolve(id, false, "aborted")
+                } else {
+                    // Remember exactly which documents the picker
+                    // exposed so readDocument cannot be abused as
+                    // an arbitrary content-URI reader.
+                    runCatching {
+                        val entries = JSONObject(json)
+                            .optJSONArray("entries")
+                        if (entries != null) {
+                            for (i in 0 until entries.length()) {
+                                entries.optJSONObject(i)
+                                    ?.optString("uri")
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?.let { allowedDocuments.add(it) }
+                            }
+                        }
+                    }
+                    resolve(id, true, json)
+                }
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun readDocument(id: String, uri: String) {
+        if (uri !in allowedDocuments) {
+            resolve(id, false, "document not granted by picker")
+            return
+        }
+        Thread {
+            val result = runCatching {
+                val parsed = android.net.Uri.parse(uri)
+                context.contentResolver.openInputStream(parsed)
+                    ?.use { input ->
+                        val bytes = input.readBytes()
+                        require(bytes.size <= 32 * 1024 * 1024) {
+                            "file too large"
+                        }
+                        Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    } ?: error("could not open document")
+            }
+            result.onSuccess { resolve(id, true, it) }
+                .onFailure {
+                    resolve(id, false, it.message ?: "read failed")
+                }
+        }.start()
+    }
+
     @JavascriptInterface
     fun pip() {
         main.post { callbacks.onPipRequest() }
@@ -995,6 +1260,118 @@ fire('devicemotion',{
 })();
 """.trimIndent()
         view.post { view.evaluateJavascript(script, null) }
+    }
+}
+
+
+/**
+ * Enumerates a SAF document tree into the JSON the
+ * showDirectoryPicker shim consumes. Bounded (entries/depth) so a
+ * huge tree cannot hang the bridge; paths are relative, and each
+ * file carries its document URI for bridge.readDocument.
+ */
+object DirectoryTreeJson {
+
+    private const val MAX_ENTRIES = 500
+    private const val MAX_DEPTH = 6
+
+    fun build(context: Context, treeUri: android.net.Uri): String {
+        val entries = JSONArray()
+        val rootId = android.provider.DocumentsContract
+            .getTreeDocumentId(treeUri)
+        val rootName = queryName(context, treeUri, rootId)
+            ?: "selected"
+        walk(context, treeUri, rootId, "", 0, entries)
+        return JSONObject()
+            .put("name", rootName)
+            .put("entries", entries)
+            .toString()
+    }
+
+    private fun queryName(
+        context: Context, treeUri: android.net.Uri, documentId: String
+    ): String? {
+        val uri = android.provider.DocumentsContract
+            .buildDocumentUriUsingTree(treeUri, documentId)
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    android.provider.DocumentsContract.Document
+                        .COLUMN_DISPLAY_NAME
+                ),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun walk(
+        context: Context,
+        treeUri: android.net.Uri,
+        parentId: String,
+        prefix: String,
+        depth: Int,
+        out: JSONArray
+    ) {
+        if (depth > MAX_DEPTH || out.length() >= MAX_ENTRIES) return
+        val childrenUri = android.provider.DocumentsContract
+            .buildChildDocumentsUriUsingTree(treeUri, parentId)
+        val projection = arrayOf(
+            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+            android.provider.DocumentsContract.Document.COLUMN_SIZE,
+            android.provider.DocumentsContract.Document
+                .COLUMN_LAST_MODIFIED
+        )
+        runCatching {
+            context.contentResolver.query(
+                childrenUri, projection, null, null, null
+            )?.use { cursor ->
+                while (cursor.moveToNext() &&
+                    out.length() < MAX_ENTRIES
+                ) {
+                    val documentId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2)
+                    val path = if (prefix.isEmpty()) name
+                        else "$prefix/$name"
+                    if (mime == android.provider.DocumentsContract
+                            .Document.MIME_TYPE_DIR
+                    ) {
+                        walk(
+                            context, treeUri, documentId, path,
+                            depth + 1, out
+                        )
+                    } else {
+                        val docUri = android.provider.DocumentsContract
+                            .buildDocumentUriUsingTree(
+                                treeUri, documentId
+                            )
+                        out.put(
+                            JSONObject()
+                                .put("kind", "file")
+                                .put("name", name)
+                                .put("path", path)
+                                .put("mime", mime ?: "")
+                                .put(
+                                    "size",
+                                    if (cursor.isNull(3)) 0
+                                    else cursor.getLong(3)
+                                )
+                                .put(
+                                    "modified",
+                                    if (cursor.isNull(4)) 0
+                                    else cursor.getLong(4)
+                                )
+                                .put("uri", docUri.toString())
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

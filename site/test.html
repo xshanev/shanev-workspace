@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shanev Space — Tes Download &amp; Permission</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#050507;color:#e8e8f0;
+       margin:0;padding:20px;line-height:1.5}
+  h1{font-size:20px} p{color:#a8a8bc;font-size:14px}
+  button,a.btn{display:block;width:100%;box-sizing:border-box;margin:10px 0;
+    padding:14px 16px;border:0;border-radius:14px;background:#17171f;
+    color:#e8e8f0;font-size:15px;text-align:left;text-decoration:none}
+  button:active,a.btn:active{background:#2a1b4a}
+  #log{white-space:pre-wrap;background:#101014;border-radius:14px;
+       padding:12px;font-size:13px;color:#c9b8ff;min-height:60px}
+</style>
+</head>
+<body>
+<h1>Tes Download &amp; Permission</h1>
+<p>Buka halaman ini di dalam Shanev Space, tap tiap tombol, lalu cek
+Settings &gt; Latest log. Setiap tap download harus muncul sebagai
+baris <b>[download] detected</b>.</p>
+
+<a class="btn" href="data:text/plain;base64,SGVsbG8sIFNoYW5ldg=="
+   download="hello.txt">1. Data URL download (hello.txt)</a>
+
+<button id="detached">2. Blob PDF, anchor TIDAK ditempel ke halaman
+  + langsung di-revoke (pola situs AI)</button>
+
+<button id="attached">3. Blob PDF, anchor ditempel + langsung
+  di-revoke</button>
+
+<button id="img">4. Save image (canvas PNG)</button>
+
+<a class="btn" href="logo.png" download="shanev-logo.png">
+  5. Download HTTP biasa (logo.png)</a>
+
+<button id="save">6. showSaveFilePicker</button>
+<button id="dir">7. showDirectoryPicker</button>
+<button id="notif">8. Notification.requestPermission</button>
+<button id="mic">9. Mikrofon (getUserMedia audio)</button>
+<button id="cam">10. Kamera + mikrofon</button>
+
+<div id="log">hasil tampil di sini…</div>
+
+<script>
+var logEl=document.getElementById('log');
+function log(m){logEl.textContent+= '\n'+m;}
+logEl.textContent='siap';
+
+function detachedDl(blob,name){
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=name;
+  a.click();               // anchor never appended: no document event
+  URL.revokeObjectURL(a.href);
+}
+function attachedDl(blob,name){
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=name;
+  document.body.appendChild(a);
+  a.click(); a.remove();
+  URL.revokeObjectURL(a.href);
+}
+document.getElementById('detached').onclick=function(){
+  detachedDl(new Blob(['%PDF-1.4 detached test'],
+    {type:'application/pdf'}),'detached.pdf');
+  log('detached.pdf diklik');
+};
+document.getElementById('attached').onclick=function(){
+  attachedDl(new Blob(['%PDF-1.4 attached test'],
+    {type:'application/pdf'}),'attached.pdf');
+  log('attached.pdf diklik');
+};
+document.getElementById('img').onclick=function(){
+  var c=document.createElement('canvas');c.width=128;c.height=128;
+  var x=c.getContext('2d');x.fillStyle='#7c3aed';
+  x.fillRect(0,0,128,128);
+  c.toBlob(function(b){detachedDl(b,'image.png');
+    log('image.png diklik');},'image/png');
+};
+document.getElementById('save').onclick=async function(){
+  try{
+    var h=await showSaveFilePicker({suggestedName:'saved.txt'});
+    var w=await h.createWritable();
+    await w.write('saved via picker'); await w.close();
+    log('save picker selesai');
+  }catch(e){log('save picker error: '+e);}
+};
+document.getElementById('dir').onclick=async function(){
+  try{
+    var d=await showDirectoryPicker();
+    var names=[];
+    for await (var entry of d.values()) names.push(entry.name);
+    log('direktori "'+d.name+'": '+names.slice(0,10).join(', '));
+  }catch(e){log('directory picker error: '+e);}
+};
+document.getElementById('notif').onclick=async function(){
+  try{
+    var r=await Notification.requestPermission();
+    log('notification permission: '+r);
+    if(r==='granted') new Notification('Shanev Space test',
+      {body:'Notifikasi dari halaman tes'});
+  }catch(e){log('notification error: '+e);}
+};
+document.getElementById('mic').onclick=async function(){
+  try{
+    var s=await navigator.mediaDevices.getUserMedia({audio:true});
+    log('mikrofon OK: '+s.getAudioTracks().length+' track');
+    s.getTracks().forEach(function(t){t.stop();});
+  }catch(e){log('mikrofon error: '+e.name+' '+e.message);}
+};
+document.getElementById('cam').onclick=async function(){
+  try{
+    var s=await navigator.mediaDevices.getUserMedia(
+      {audio:true,video:true});
+    log('kamera+mikrofon OK');
+    s.getTracks().forEach(function(t){t.stop();});
+  }catch(e){log('kamera+mikrofon error: '+e.name+' '+e.message);}
+};
+</script>
+</body>
+</html>

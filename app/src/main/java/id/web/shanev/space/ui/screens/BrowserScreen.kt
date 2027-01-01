@@ -495,6 +495,12 @@ fun BrowserScreen(
                                 "browser",
                                 "renderer gone crash=${detail.didCrash()}"
                             )
+                            permissionRequest?.let {
+                                id.web.shanev.space.browser
+                                    .PermissionDiagnostics
+                                    .deny("browser", it, "renderer-gone")
+                            }
+                            permissionRequest = null
                             BrowserHolder.webView = null
                             webView = null
                             currentUrl = null
@@ -583,14 +589,23 @@ fun BrowserScreen(
                             // Ask first; never grant camera/mic silently.
                             // Deny a still-open earlier request instead
                             // of orphaning it unresolved.
-                            permissionRequest?.deny()
+                            id.web.shanev.space.browser
+                                .PermissionDiagnostics
+                                .requested("browser", request)
+                            permissionRequest?.let {
+                                id.web.shanev.space.browser
+                                    .PermissionDiagnostics
+                                    .deny("browser", it, "superseded")
+                            }
                             permissionRequest = request
                         }
 
                         override fun onPermissionRequestCanceled(
                             request: android.webkit.PermissionRequest
                         ) {
-                            cancelledPermissionRequests.add(request)
+                            id.web.shanev.space.browser.PermissionDiagnostics
+                                    .cancelled("browser", request)
+                                cancelledPermissionRequests.add(request)
                             if (permissionRequest == request) {
                                 permissionRequest = null
                             }
@@ -623,6 +638,22 @@ fun BrowserScreen(
                                 temp, latestSettings, desktopMode,
                                 BROWSER_PROFILE_ID
                             )
+                            // Bridges before transport load; see
+                            // WebsiteViewer popup.
+                            id.web.shanev.space.browser.WebCompat
+                                .install(temp, context)
+                            id.web.shanev.space.browser.FileDownloads
+                                .install(
+                                    temp, context,
+                                    profileIdProvider = {
+                                        BROWSER_PROFILE_ID
+                                    },
+                                    sourceLabel = "Browser",
+                                    askBeforeDownload = {
+                                        latestSettings
+                                            .askBeforeDownload
+                                    }
+                                )
                             popupView = temp
                             previewUrl = "about:blank"
                             val transport =
@@ -717,6 +748,57 @@ fun BrowserScreen(
                                         )
                                     ) { results ->
                                         result(results.values.all { it })
+                                    }
+                                }
+                            },
+                            onNotificationRequest = { result ->
+                                val activity = context as?
+                                    id.web.shanev.space.MainActivity
+                                if (activity == null) {
+                                    result(false)
+                                } else {
+                                    activity.requestNotificationPermission(result)
+                                }
+                            },
+                            onWebNotification = { title, body ->
+                                id.web.shanev.space.notification.NotificationPoster
+                                    .post(
+                                        context,
+                                        id.web.shanev.space.data.database
+                                            .NotificationEntity(
+                                                websiteId = 0L,
+                                                accountId = 0L,
+                                                title = title.ifBlank { "New activity" },
+                                                body = body,
+                                                sourceUrl = currentUrl,
+                                                source = "web",
+                                                receivedAt = System.currentTimeMillis()
+                                            ),
+                                        "Browser",
+                                        "",
+                                        latestSettings
+                                    )
+                            },
+                            onDirectoryPickerRequest = { result ->
+                                val activity = context as?
+                                    id.web.shanev.space.MainActivity
+                                if (activity == null) {
+                                    result(null)
+                                } else {
+                                    activity.launchOpenDocumentTree { uri ->
+                                        if (uri == null) {
+                                            result(null)
+                                        } else {
+                                            Thread {
+                                                result(
+                                                    runCatching {
+                                                        id.web.shanev.space.browser
+                                                            .DirectoryTreeJson
+                                                            .build(context, uri)
+                                                    }.getOrNull()
+                                                )
+                                            }.start()
+                                        }
                                     }
                                 }
                             }
@@ -1540,7 +1622,9 @@ fun BrowserScreen(
         }
         AlertDialog(
             onDismissRequest = {
-                request.deny(); permissionRequest = null
+                id.web.shanev.space.browser.PermissionDiagnostics
+                    .deny("browser", request, "dismissed")
+                permissionRequest = null
             },
             title = { Text("Website permission") },
             text = {
@@ -1560,7 +1644,9 @@ fun BrowserScreen(
                         )
                     if (activity == null) {
                         // Never grant without the runtime check.
-                        request.deny()
+                        id.web.shanev.space.browser
+                            .PermissionDiagnostics
+                            .deny("browser", request, "no-activity")
                     } else {
                         activity.requestRuntimePermissions(
                             runtime.toTypedArray()
@@ -1568,6 +1654,11 @@ fun BrowserScreen(
                             if (!cancelledPermissionRequests
                                     .remove(request)
                             ) {
+                                id.web.shanev.space.browser
+                                    .PermissionDiagnostics
+                                    .runtimeResult(
+                                        "browser", request, results
+                                    )
                                 val grantable = id.web.shanev.space
                                     .browser.PermissionLogic
                                     .grantableResources(
@@ -1575,13 +1666,9 @@ fun BrowserScreen(
                                         results.filterValues { it }.keys,
                                         userApproved = true
                                     )
-                                if (grantable.isEmpty()) {
-                                    request.deny()
-                                } else {
-                                    request.grant(
-                                        grantable.toTypedArray()
-                                    )
-                                }
+                                id.web.shanev.space.browser
+                                    .PermissionDiagnostics
+                                    .settle("browser", request, grantable)
                             }
                         }
                     }
@@ -1589,7 +1676,9 @@ fun BrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    request.deny(); permissionRequest = null
+                    id.web.shanev.space.browser.PermissionDiagnostics
+                    .deny("browser", request, "dismissed")
+                permissionRequest = null
                 }) { Text("Deny") }
             }
         )

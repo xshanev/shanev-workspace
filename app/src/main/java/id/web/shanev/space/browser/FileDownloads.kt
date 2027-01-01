@@ -111,6 +111,16 @@ object FileDownloads {
         view.setDownloadListener { url, userAgent, disposition, mime, _ ->
             bridge.onDownloadListener(url, userAgent, disposition, mime)
         }
+        // Proof-of-install in latest.log: device evidence showed no
+        // download entries at all, which could not distinguish
+        // "listener never installed" from "click never reached us".
+        log(
+            "installed",
+            "surface=$sourceLabel docStart=" +
+                WebViewFeature.isFeatureSupported(
+                    WebViewFeature.DOCUMENT_START_SCRIPT
+                )
+        )
     }
 
     /** Route a top-level blob:/data: navigation into the shared flow. */
@@ -253,8 +263,11 @@ object FileDownloads {
     val CAPTURE_SCRIPT: String = """
 (function(){
 if(window.__shanevFileCapture) return;
+if(!window.ShanevDownload) return; // do not latch the flag before
+// the bridge exists: document-start can run before the JS interface
+// is visible, and latching here would disable capture for the whole
+// document with no log anywhere (the v1.0.22 device symptom).
 window.__shanevFileCapture=true;
-if(!window.ShanevDownload) return;
 // Dynamic proxy: install() may replace the native bridge on a pooled
 // WebView; the capture closure must always call the current bridge,
 // or recorded requests land in a stale bridge the DownloadListener
@@ -269,7 +282,9 @@ var bridge={
   chunkBlob:function(i,c,l){
     window.ShanevDownload.chunkBlob(i,c,l); },
   onBlobError:function(i,s){
-    window.ShanevDownload.onBlobError(i,s); }
+    window.ShanevDownload.onBlobError(i,s); },
+  clickDetected:function(k,u,n){
+    window.ShanevDownload.clickDetected(k,u,n); }
 };
 var blobs={}; var blobOrder=[]; var blobBytes=0;
 var BLOB_RETAIN_CAP=512*1024*1024;
@@ -324,6 +339,11 @@ document.addEventListener('click',function(ev){
     var href=a.href;
     var isBlob=href.indexOf('blob:')===0;
     var isData=href.indexOf('data:')===0;
+    if(a.hasAttribute('download')||isBlob){
+      try{ bridge.clickDetected(
+        isBlob?'blob':(isData?'data':'anchor'),href,
+        a.getAttribute('download')||''); }catch(e){}
+    }
     if((isBlob||isData)&&(a.hasAttribute('download')||isBlob)){
       pendingClicks.set(ev,{href:href,
         name:a.getAttribute('download')||''});
@@ -342,6 +362,37 @@ document.addEventListener('click',function(ev){
     bridge.requestBlobDownload(cand.href,cand.name);
   }catch(e){}
 },false);
+// Programmatic anchor clicks: the common AI-site pattern is
+//   var a=document.createElement('a'); a.href=blobUrl;
+//   a.download=name; a.click(); URL.revokeObjectURL(blobUrl);
+// When the anchor is never appended to the document, the click
+// event does not propagate to document listeners at all, and
+// WebView may not fire DownloadListener for a blob: URL either --
+// the download silently vanishes with no log. Intercepting
+// HTMLAnchorElement.click catches exactly that pattern. Real user
+// taps do not call this prototype method; they use the document
+// listeners above, so there is no double handling.
+try{
+  var origAnchorClick=HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click=function(){
+    try{
+      var href=this.href||'';
+      var isBlob=href.indexOf('blob:')===0;
+      var isData=href.indexOf('data:')===0;
+      var name=this.getAttribute('download')||'';
+      if((isBlob||isData)&&(this.hasAttribute('download')||isBlob)){
+        try{ bridge.clickDetected(
+          isBlob?'blob':'data',href,name); }catch(e){}
+        bridge.requestBlobDownload(href,name);
+        return;
+      }
+      if(this.hasAttribute('download')){
+        try{ bridge.clickDetected('anchor',href,name); }catch(e){}
+      }
+    }catch(e){}
+    return origAnchorClick.apply(this,arguments);
+  };
+}catch(e){}
 // Record page-made requests that may produce a download.
 function recordRequest(url,method,headers,body,contentType,source){
   try{
@@ -503,6 +554,22 @@ class FileDownloadBridge(
 
     private fun hostOf(url: String): String =
         DownloadLogic.originOf(url)?.host ?: "page"
+
+    /**
+     * Every download-ish anchor click, logged at detection time so
+     * latest.log always shows the attempt even if a later stage
+     * fails or the site handles saving itself. Host + file name
+     * only; never the full URL/query.
+     */
+    @JavascriptInterface
+    fun clickDetected(kind: String?, url: String?, name: String?) {
+        val safeName = DownloadLogic.sanitiseFileName(name, null)
+        log(
+            "detected",
+            "click kind=${kind ?: "anchor"} " +
+                "host=${hostOf(view.url ?: "")} name=$safeName"
+        )
+    }
 
     // ---- JS -> native: captured blob/data anchor download ----
     @JavascriptInterface
