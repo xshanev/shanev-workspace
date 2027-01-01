@@ -49,6 +49,12 @@ object WebNavigation {
         "auth.openai.com"
     )
 
+    /** Google sign-in hosts that get the desktop UA treatment. */
+    fun isGoogleAuthHost(host: String?): Boolean =
+        host?.lowercase() in setOf(
+            "accounts.google.com", "accounts.youtube.com"
+        )
+
     fun isAuthHost(host: String?): Boolean {
         val normalized = host?.lowercase() ?: return false
         return normalized in AUTH_HOSTS ||

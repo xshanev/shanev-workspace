@@ -294,6 +294,83 @@ object AiUsage {
             var t = Date.parse(v);
             return isNaN(t) ? null : t;
           }
+
+          function numVal(v) {
+            if (typeof v === 'number' && isFinite(v)) return v;
+            if (typeof v === 'string') {
+              var n = parseFloat(v.replace('%', '').trim());
+              if (isFinite(n)) return n;
+            }
+            return null;
+          }
+          function shapeOf(v, depth) {
+            if (v === null) return 'null';
+            if (Array.isArray(v)) return 'array[' + v.length + ']' +
+              (v.length && depth < 1 ? '<' + shapeOf(v[0], depth + 1) + '>' : '');
+            if (typeof v === 'object') {
+              if (depth >= 2) return 'object';
+              return 'object{' + Object.keys(v).slice(0, 8).map(function(k) {
+                return k + ':' + shapeOf(v[k], depth + 1);
+              }).join(',') + '}';
+            }
+            return typeof v;
+          }
+          function pctOf(w, depth) {
+            var direct = numVal(w);
+            if (direct != null) return direct;
+            if (!w || typeof w !== 'object' || depth > 2) return null;
+            var keys = ['utilization', 'percent', 'used_percent',
+              'usage_percent', 'percent_used', 'usedPercent',
+              'fraction_used', 'fractionUsed', 'value', 'used_pct'];
+            for (var i = 0; i < keys.length; i++) {
+              var v = w[keys[i]];
+              var n = numVal(v);
+              if (n != null) {
+                return (keys[i].indexOf('fraction') >= 0 && n <= 1)
+                  ? n * 100 : n;
+              }
+              if (v && typeof v === 'object') {
+                var nested = pctOf(v, depth + 1);
+                if (nested != null) return nested;
+              }
+            }
+            var used = numVal(w.used != null ? w.used : w.consumed);
+            var limit = numVal(w.limit != null ? w.limit :
+              (w.total != null ? w.total : w.quota));
+            if (used != null && limit) return used / limit * 100;
+            var rem = numVal(w.remaining);
+            if (rem != null && limit) return (1 - rem / limit) * 100;
+            // Nested window object under a wrapper key.
+            var wraps = ['window', 'usage', 'limit', 'rate_limit', 'data'];
+            for (var j = 0; j < wraps.length; j++) {
+              if (w[wraps[j]] && typeof w[wraps[j]] === 'object') {
+                var inner = pctOf(w[wraps[j]], depth + 1);
+                if (inner != null) return inner;
+              }
+            }
+            return null;
+          }
+          function resetOf(w, depth) {
+            if (!w || typeof w !== 'object' || depth > 2) return null;
+            var keys = ['resets_at', 'reset_at', 'resetsAt', 'resetAt',
+              'reset_time', 'resets', 'expires_at'];
+            for (var i = 0; i < keys.length; i++) {
+              var t = isoMs(w[keys[i]]);
+              if (t) return t;
+              if (w[keys[i]] && typeof w[keys[i]] === 'object') {
+                var nested = resetOf(w[keys[i]], depth + 1);
+                if (nested) return nested;
+              }
+            }
+            var wraps = ['window', 'usage', 'limit', 'rate_limit', 'data'];
+            for (var j = 0; j < wraps.length; j++) {
+              if (w[wraps[j]] && typeof w[wraps[j]] === 'object') {
+                var inner = resetOf(w[wraps[j]], depth + 1);
+                if (inner) return inner;
+              }
+            }
+            return null;
+          }
           try {
             if (is('claude.ai')) {
               jget('/api/organizations', null, 'discovery')
@@ -310,52 +387,72 @@ object AiUsage {
                   return jget('/api/organizations/' + org.uuid + '/usage',
                     null, 'fetch').then(function(u) {
                     stage('parse');
-                    var meters = [];
-                    if (Array.isArray(u.limits) && u.limits.length) {
-                      u.limits.forEach(function(l) {
-                        meters.push({
-                          label: String(l.kind || 'Usage')
-                            .replace(/_/g, ' '),
-                          usedPercent: l.percent,
-                          resetsAtMs: isoMs(l.resets_at)
-                        });
+                    var root = u || {};
+                    // Unwrap nested containers some deploys use.
+                    ['usage', 'data', 'rate_limits', 'limits_by_window']
+                      .forEach(function(k) {
+                        if (root[k] && typeof root[k] === 'object' &&
+                            !Array.isArray(root[k]) &&
+                            (root[k].five_hour !== undefined ||
+                             root[k].seven_day !== undefined)) {
+                          root = root[k];
+                        }
                       });
-                    } else {
-                      [['five_hour', '5-hour session'],
-                       ['seven_day', 'Weekly'],
-                       ['seven_day_sonnet', 'Weekly Sonnet'],
-                       ['seven_day_opus', 'Weekly Opus'],
-                       ['seven_day_cowork', 'Weekly Cowork'],
-                       ['seven_day_oauth_apps', 'Weekly OAuth apps']]
-                      .forEach(function(p) {
-                        var w = u[p[0]];
-                        if (!w || typeof w !== 'object') return;
-                        var pct = [w.utilization, w.percent,
-                          w.used_percent, w.usage_percent,
-                          w.fraction_used].filter(function(v) {
-                            return typeof v === 'number' &&
-                              isFinite(v);
-                          })[0];
-                        if (pct == null && w.utilization == null &&
-                            !w.resets_at && !w.reset_at) {
-                          // Window exists but untouched: server
-                          // reports nulls, meaning 0% used.
-                          pct = 0;
-                        }
-                        if (pct == null) return;
-                        if (pct <= 1 && w.fraction_used != null) {
-                          pct = pct * 100;
-                        }
-                        meters.push({ label: p[1],
-                          usedPercent: pct,
-                          resetsAtMs: isoMs(w.resets_at ||
-                            w.reset_at || w.resetsAt) });
+                    var meters = [];
+                    var seen = {};
+                    function addMeter(label, w, primary) {
+                      if (seen[label]) return;
+                      var pct = pctOf(w, 0);
+                      if (pct == null && primary &&
+                          (w === null || w === undefined ||
+                           (typeof w === 'object' &&
+                            Object.keys(w).every(function(k) {
+                              return w[k] === null ||
+                                w[k] === undefined;
+                            })))) {
+                        // Primary window present as null/empty:
+                        // server reports no usage for it.
+                        pct = 0;
+                      }
+                      if (pct == null) return;
+                      seen[label] = true;
+                      meters.push({ label: label,
+                        usedPercent: Math.max(0, Math.min(100, pct)),
+                        resetsAtMs: resetOf(w, 0) });
+                    }
+                    if (Array.isArray(root.limits) && root.limits.length) {
+                      root.limits.forEach(function(l) {
+                        if (!l || typeof l !== 'object') return;
+                        addMeter(String(l.kind || l.name || l.label ||
+                          'Usage').replace(/_/g, ' '), l, false);
                       });
                     }
+                    [['five_hour', '5-hour session', true],
+                     ['seven_day', 'Weekly', true],
+                     ['seven_day_sonnet', 'Weekly Sonnet', false],
+                     ['seven_day_opus', 'Weekly Opus', false],
+                     ['seven_day_cowork', 'Weekly Cowork', false],
+                     ['seven_day_oauth_apps', 'Weekly OAuth apps', false],
+                     ['seven_day_omelette', 'Weekly Omelette', false]]
+                    .forEach(function(p) {
+                      if (root[p[0]] !== undefined) {
+                        addMeter(p[1], root[p[0]], p[2]);
+                      }
+                    });
+                    // Any other *_hour / *_day window the server adds.
+                    Object.keys(root).forEach(function(k) {
+                      if (/(_hour|_day)$/.test(k) && !seen[k]) {
+                        addMeter(k.replace(/_/g, ' '), root[k], false);
+                      }
+                    });
                     if (!meters.length) {
+                      var shape = Object.keys(root).slice(0, 12)
+                        .map(function(k) {
+                          return k + '=' + shapeOf(root[k], 0);
+                        }).join('; ');
                       throw uerr('parse', '/api/organizations/{org}/usage',
-                        200, 'Usage response had no known meters; keys: ' +
-                        Object.keys(u || {}).slice(0, 12).join(','));
+                        200, 'Usage response had no known meters; shape: ' +
+                        shape);
                     }
                     send({ ok: true, site: 'Claude', plan: plan,
                       source: 'claude.ai/api/organizations/{org}/usage',

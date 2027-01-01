@@ -417,6 +417,26 @@ fun LinkPreviewSheet(
                                 view: WebView,
                                 request: WebResourceRequest
                             ): Boolean {
+                                val scheme =
+                                    request.url.scheme?.lowercase()
+                                if (request.isForMainFrame &&
+                                    (scheme == "http" ||
+                                        scheme == "https") &&
+                                    WebViewSetup.authNavigationUa(
+                                        view,
+                                        request.url.toString(),
+                                        WebViewSetup.resolveUserAgent(
+                                            settings, desktopMode,
+                                            websiteId
+                                        ),
+                                        settings.thirdPartyCookies
+                                    )
+                                ) {
+                                    view.loadUrl(
+                                        request.url.toString()
+                                    )
+                                    return true
+                                }
                                 return WebNavigation.handleScheme(
                                     context, view, request.url,
                                     request.isForMainFrame,

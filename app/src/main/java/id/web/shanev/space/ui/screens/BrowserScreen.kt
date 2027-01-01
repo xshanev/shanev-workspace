@@ -710,6 +710,16 @@ fun BrowserScreen(
                                     request.isRedirect
                                 )
                             }
+                            if (request.isForMainFrame &&
+                                WebViewSetup.authNavigationUa(
+                                    view, request.url.toString(),
+                                    resolveBrowserUa(desktopMode),
+                                    latestSettings.thirdPartyCookies
+                                )
+                            ) {
+                                view.loadUrl(request.url.toString())
+                                return true
+                            }
                             // Link preview panel, same rule as the
                             // viewer: a tapped main-frame link that
                             // leaves the current site opens in the
@@ -803,6 +813,15 @@ fun BrowserScreen(
                                 DevToolsStore.clearConsole(devToolsKey)
                                 DevToolsStore.clearNetwork(devToolsKey)
                             }
+                            if (url != null &&
+                                WebViewSetup.authNavigationUa(
+                                    view, url,
+                                    resolveBrowserUa(desktopMode),
+                                    latestSettings.thirdPartyCookies
+                                ) && WebNavigation.isGoogleAuthHost(
+                                    UrlValidator.hostOf(url)
+                                )
+                            ) view.reload()
                             currentUrl = url
                             pageError = null
                             DevToolsStore.updateDiagnostic(devToolsKey) {

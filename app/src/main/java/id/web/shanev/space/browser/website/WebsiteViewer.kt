@@ -151,6 +151,9 @@ private data class HttpAuthRequest(
     val handler: HttpAuthHandler
 )
 
+/** Direction of a session (cookie) copy for this website's origin. */
+private enum class CopySessionDirection { FROM_BROWSER, TO_BROWSER }
+
 /**
  * The Shanev Space website viewer. Not a browser: no permanent address bar,
  * the website fills the screen, and navigation is a compact custom toolbar.
@@ -328,6 +331,9 @@ fun WebsiteViewerScreen(
         }
     }
     var showSwitcher by remember { mutableStateOf(false) }
+    var copySessionDirection by remember {
+        mutableStateOf<CopySessionDirection?>(null)
+    }
     var showSiteInfo by remember { mutableStateOf(false) }
     var showAccountInfo by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
@@ -554,6 +560,18 @@ fun WebsiteViewerScreen(
                     targetHost != currentHost &&
                     !targetHost.endsWith(".${siteHost ?: ""}") &&
                     !(siteHost?.endsWith(".$targetHost") ?: false)
+                if (request.isForMainFrame &&
+                    WebViewSetup.authNavigationUa(
+                        view, url,
+                        WebViewSetup.resolveUserAgent(
+                            latestSettings, desktopMode, website.id
+                        ),
+                        latestSettings.thirdPartyCookies
+                    )
+                ) {
+                    view.loadUrl(url)
+                    return true
+                }
                 // Sign-in flows must stay in the main frame; routing
                 // OAuth to the preview panel breaks opener/postMessage
                 // completion and the redirect back.
@@ -634,6 +652,16 @@ fun WebsiteViewerScreen(
                     DevToolsStore.clearNetwork(devToolsKey)
                 }
                 pageError = null
+                if (url != null && WebViewSetup.authNavigationUa(
+                        view, url,
+                        WebViewSetup.resolveUserAgent(
+                            latestSettings, desktopMode, website.id
+                        ),
+                        latestSettings.thirdPartyCookies
+                    ) && WebNavigation.isGoogleAuthHost(
+                        UrlValidator.hostOf(url)
+                    )
+                ) view.reload()
                 if (url != null) currentUrl = url
                 DevToolsStore.updateDiagnostic(devToolsKey) {
                     it.copy(
@@ -1885,6 +1913,26 @@ fun WebsiteViewerScreen(
                         showSwitcher = true
                     }
                 }
+                item(key = "more-copy-session-from-browser") {
+                    MenuRow(
+                        R.drawable.ic_copy,
+                        "Copy session from Browser"
+                    ) {
+                        showMore = false
+                        copySessionDirection =
+                            CopySessionDirection.FROM_BROWSER
+                    }
+                }
+                item(key = "more-copy-session-to-browser") {
+                    MenuRow(
+                        R.drawable.ic_compass,
+                        "Copy session to Browser"
+                    ) {
+                        showMore = false
+                        copySessionDirection =
+                            CopySessionDirection.TO_BROWSER
+                    }
+                }
                 item(key = "more-17") {
                     MenuRow(R.drawable.ic_refresh_ccw, "Reload") {
                         webView?.reload()
@@ -2350,6 +2398,116 @@ fun WebsiteViewerScreen(
                 Toast.makeText(context, "Account data cleared", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showClearConfirm = false }
+        )
+    }
+
+    // Copy this website's cookies between the Browser profile and
+    // this account's profile. Values are credentials: only the
+    // cookie count is ever shown or logged.
+    copySessionDirection?.let { direction ->
+        val fromBrowser = direction == CopySessionDirection.FROM_BROWSER
+        val host = UrlValidator.hostOf(website.url) ?: website.name
+        val supported = ProfileManager.isSupported
+        ConfirmationDialog(
+            title = if (fromBrowser) {
+                "Copy session from Browser?"
+            } else {
+                "Copy session to Browser?"
+            },
+            message = when {
+                !supported ->
+                    "This device's WebView does not support separate " +
+                        "profiles, so the Browser and " +
+                        "${account.accountName} already share one " +
+                        "session. There is nothing to copy."
+                fromBrowser ->
+                    "Cookies for $host from the Browser will be copied " +
+                        "into ${account.accountName}, replacing " +
+                        "same-name cookies there. The Browser keeps " +
+                        "its session. Only cookies for this site are " +
+                        "copied, not local storage, so some sites may " +
+                        "still ask you to sign in."
+                else ->
+                    "Cookies for $host from ${account.accountName} " +
+                        "will be copied into the Browser, replacing " +
+                        "same-name cookies there. This account keeps " +
+                        "its session. Only cookies for this site are " +
+                        "copied, not local storage, so some sites may " +
+                        "still ask you to sign in."
+            },
+            confirmLabel = if (supported) "Copy session" else "OK",
+            onConfirm = {
+                copySessionDirection = null
+                if (supported) {
+                    val origin = UrlValidator.originOf(website.url)
+                    val result = if (origin == null) {
+                        ProfileManager.CookieCopyResult.Failed
+                    } else {
+                        ProfileManager.copyCookiesForOrigin(
+                            fromProfileId = if (fromBrowser) {
+                                ProfileManager.BROWSER_PROFILE_ID
+                            } else {
+                                account.profileId
+                            },
+                            toProfileId = if (fromBrowser) {
+                                account.profileId
+                            } else {
+                                ProfileManager.BROWSER_PROFILE_ID
+                            },
+                            originUrl = "$origin/"
+                        )
+                    }
+                    val sourceLabel = if (fromBrowser) {
+                        "Browser"
+                    } else {
+                        account.accountName
+                    }
+                    val message = when (result) {
+                        is ProfileManager.CookieCopyResult.Copied -> {
+                            AppLog.log(
+                                "session-copy",
+                                "host=$host fromBrowser=$fromBrowser " +
+                                    "copied=${result.copied} " +
+                                    "attempted=${result.attempted}"
+                            )
+                            when {
+                                result.copied == 0 ->
+                                    "No cookies could be copied " +
+                                        "for $host"
+                                result.copied < result.attempted ->
+                                    "Copied ${result.copied} of " +
+                                        "${result.attempted} cookies " +
+                                        "from $sourceLabel"
+                                result.copied == 1 ->
+                                    "Copied 1 cookie from $sourceLabel"
+                                else ->
+                                    "Copied ${result.copied} cookies " +
+                                        "from $sourceLabel"
+                            }
+                        }
+                        ProfileManager.CookieCopyResult.NoCookies ->
+                            "No cookies for $host in $sourceLabel yet"
+                        ProfileManager.CookieCopyResult.Unsupported ->
+                            "Session copy is unavailable on this " +
+                                "device's WebView"
+                        ProfileManager.CookieCopyResult.SameProfile ->
+                            "Browser and this account already share " +
+                                "one session"
+                        ProfileManager.CookieCopyResult.Failed ->
+                            "Could not copy the session for $host"
+                    }
+                    Toast.makeText(
+                        context, message, Toast.LENGTH_LONG
+                    ).show()
+                    if (fromBrowser &&
+                        result is ProfileManager.CookieCopyResult.Copied &&
+                        result.copied > 0
+                    ) {
+                        webView?.reload()
+                    }
+                }
+            },
+            onDismiss = { copySessionDirection = null }
         )
     }
 

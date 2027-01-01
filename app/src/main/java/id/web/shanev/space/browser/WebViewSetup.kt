@@ -82,6 +82,93 @@ object WebViewSetup {
         }
     }
 
+
+    /**
+     * Google sign-in in an embedded WebView is rejected with
+     * disallowed_useragent when the UA looks like a mobile WebView.
+     * For Google auth hosts only, present the plain desktop Chrome
+     * identity (same UA as Desktop site mode, client hints synced)
+     * and allow third-party cookies so the OAuth round-trip can set
+     * its cookies; leaving the auth host restores the normal UA and
+     * the user's third-party-cookie setting. Returns true when the
+     * UA changed and the caller must load [url] itself, so the very
+     * first auth request already carries the desktop identity.
+     * Honest limit: Google may still reject some flows server-side;
+     * this removes the user-agent signal, it is not a guarantee.
+     */
+    fun authNavigationUa(
+        view: WebView,
+        url: String,
+        normalUa: String,
+        thirdPartyCookies: Boolean
+    ): Boolean {
+        val host = runCatching {
+            android.net.Uri.parse(url).host?.lowercase()
+        }.getOrNull()
+        val auth = WebNavigation.isGoogleAuthHost(host)
+        val desired = if (auth) DESKTOP_UA else normalUa
+        runCatching {
+            android.webkit.CookieManager.getInstance()
+                .setAcceptThirdPartyCookies(
+                    view, if (auth) true else thirdPartyCookies
+                )
+        }
+        if (view.settings.userAgentString == desired) return false
+        view.settings.userAgentString = desired
+        applyClientHints(view, desired)
+        id.web.shanev.space.util.AppLog.log(
+            "auth",
+            if (auth) "desktop UA for $host"
+            else "normal UA restored at $host"
+        )
+        return true
+    }
+
+    fun applyClientHints(view: WebView, ua: String) {
+        if (!WebViewFeature.isFeatureSupported(
+                WebViewFeature.USER_AGENT_METADATA
+            )
+        ) return
+        runCatching {
+            val chromeMajor = Regex("Chrome/(\\d+)")
+                .find(ua)?.groupValues?.get(1)
+            val builder = androidx.webkit.UserAgentMetadata.Builder()
+                .setMobile(ua.contains("Mobile"))
+                .setPlatform(
+                    when {
+                        ua.contains("Android") -> "Android"
+                        ua.contains("iPhone") -> "iOS"
+                        else -> "Linux"
+                    }
+                )
+            if (ua.contains("Pixel 8")) {
+                builder.setModel("Pixel 8")
+                    .setPlatformVersion("14.0.0")
+            }
+            if (chromeMajor != null) {
+                builder.setBrandVersionList(
+                    listOf(
+                        androidx.webkit.UserAgentMetadata
+                            .BrandVersion.Builder()
+                            .setBrand("Google Chrome")
+                            .setMajorVersion(chromeMajor)
+                            .setFullVersion("$chromeMajor.0.0.0")
+                            .build(),
+                        androidx.webkit.UserAgentMetadata
+                            .BrandVersion.Builder()
+                            .setBrand("Chromium")
+                            .setMajorVersion(chromeMajor)
+                            .setFullVersion("$chromeMajor.0.0.0")
+                            .build()
+                    )
+                )
+            }
+            WebSettingsCompat.setUserAgentMetadata(
+                view.settings, builder.build()
+            )
+        }
+    }
+
     fun configure(
         view: WebView,
         settings: AppSettings,

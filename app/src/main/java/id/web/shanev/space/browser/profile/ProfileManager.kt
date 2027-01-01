@@ -30,6 +30,37 @@ object ProfileManager {
 
     private const val PREFIX = "shanev_"
 
+    /**
+     * Profile of the standalone Browser, separate from every account.
+     * Same value as the constant BrowserScreen has always used; the
+     * name must never change or the Browser's saved session is lost.
+     */
+    const val BROWSER_PROFILE_ID = "shanev_browser_main"
+
+    /** Outcome of [copyCookiesForOrigin]; counts only, never values. */
+    sealed interface CookieCopyResult {
+        /**
+         * [copied] of [attempted] cookies are present in the target
+         * profile afterwards (verified by reading it back).
+         */
+        data class Copied(val copied: Int, val attempted: Int) :
+            CookieCopyResult
+
+        /** The source profile holds no cookies for this origin. */
+        data object NoCookies : CookieCopyResult
+
+        /**
+         * No multi-profile support: source and target would be the
+         * same shared [CookieManager], so there is nothing to copy.
+         */
+        data object Unsupported : CookieCopyResult
+
+        data object SameProfile : CookieCopyResult
+
+        /** Invalid origin or the platform rejected the operation. */
+        data object Failed : CookieCopyResult
+    }
+
     val isSupported: Boolean
         get() = runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
@@ -121,6 +152,59 @@ object ProfileManager {
                 store.deleteProfile(profileId)
             }
         }
+    }
+
+    /**
+     * Copies the cookies [fromProfileId] holds for [originUrl]
+     * (scheme + host of one website) into [toProfileId], overwriting
+     * same-name cookies there, then flushes the target profile.
+     * Other origins and other profiles are untouched, and the source
+     * profile keeps its cookies. See [SessionCookieCopy] for what a
+     * copy can and cannot preserve. Cookie values are credentials:
+     * this function never logs them.
+     */
+    fun copyCookiesForOrigin(
+        fromProfileId: String,
+        toProfileId: String,
+        originUrl: String
+    ): CookieCopyResult {
+        if (!isSupported) return CookieCopyResult.Unsupported
+        if (fromProfileId == toProfileId) {
+            return CookieCopyResult.SameProfile
+        }
+        val uri = runCatching { java.net.URI(originUrl) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        if (uri?.host == null || (scheme != "http" && scheme != "https")) {
+            return CookieCopyResult.Failed
+        }
+        return runCatching<CookieCopyResult> {
+            val source = cookieManagerFor(fromProfileId)
+            val target = cookieManagerFor(toProfileId)
+            val pairs = SessionCookieCopy.parse(
+                source.getCookie(originUrl)
+            )
+            if (pairs.isEmpty()) {
+                return@runCatching CookieCopyResult.NoCookies
+            }
+            target.setAcceptCookie(true)
+            val isHttps = scheme == "https"
+            for (pair in pairs) {
+                target.setCookie(
+                    originUrl,
+                    SessionCookieCopy.setCookieValue(pair, isHttps)
+                )
+            }
+            target.flush()
+            // setCookie silently drops values Chromium rejects, so
+            // report what actually landed instead of what was tried.
+            val landed = SessionCookieCopy.parse(
+                target.getCookie(originUrl)
+            ).mapTo(HashSet()) { it.first }
+            CookieCopyResult.Copied(
+                copied = pairs.count { it.first in landed },
+                attempted = pairs.size
+            )
+        }.getOrDefault(CookieCopyResult.Failed)
     }
 
     /** Names of all Shanev profiles currently known to the WebView. */
