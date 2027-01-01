@@ -3254,38 +3254,6 @@ class FileDownloadBridge(
             !DownloadLogic.isAttachmentDisposition(
                 contentDisposition
             )
-        FileDownloads.logIntent(
-            // Blob/data reaching the listener with no attachment and
-        // no recent explicit download tap is a preview WebView
-        // could not render inline, not a save request. Suppress
-        // it (logged) instead of auto-downloading; the site's
-        // explicit Save/Download control still downloads.
-        val suppressBlobNoExplicit =
-            (url.startsWith("blob:") || url.startsWith("data:")) &&
-            decision.reason == "download-listener"
-        if (suppressBlobNoExplicit) {
-            FileDownloads.logIntent(
-                DownloadLogic.IntentDecision(
-                    DownloadLogic.BlobIntent.PREVIEW,
-                    "listener-no-explicit-intent"
-                ),
-                "download-listener", hostOf(url), sourceLabel
-            )
-            log(
-                "diag",
-                "listener suppressed blob/data preview " +
-                    "mime=${mimeType ?: "?"}"
-            )
-            return
-        }
-        if (suppressForPreview) {
-                DownloadLogic.IntentDecision(
-                    DownloadLogic.BlobIntent.PREVIEW,
-                    "recent-preview"
-                )
-            } else decision,
-            "download-listener", hostOf(url), sourceLabel
-        )
         // Blob/data reaching the listener with no attachment and
         // no recent explicit download tap is a preview WebView
         // could not render inline, not a save request. Suppress
@@ -3294,14 +3262,25 @@ class FileDownloadBridge(
         val suppressBlobNoExplicit =
             (url.startsWith("blob:") || url.startsWith("data:")) &&
             decision.reason == "download-listener"
-        if (suppressBlobNoExplicit) {
-            FileDownloads.logIntent(
-                DownloadLogic.IntentDecision(
+        FileDownloads.logIntent(
+            when {
+                suppressForPreview -> DownloadLogic.IntentDecision(
                     DownloadLogic.BlobIntent.PREVIEW,
-                    "listener-no-explicit-intent"
-                ),
-                "download-listener", hostOf(url), sourceLabel
-            )
+                    "recent-preview"
+                )
+                suppressBlobNoExplicit ->
+                    DownloadLogic.IntentDecision(
+                        DownloadLogic.BlobIntent.PREVIEW,
+                        "listener-no-explicit-intent"
+                    )
+                else -> decision
+            },
+            "download-listener", hostOf(url), sourceLabel
+        )
+        if (suppressBlobNoExplicit) {
+            if (suppressForPreview) {
+                FileDownloads.clearRecentIntent(view)
+            }
             log(
                 "diag",
                 "listener suppressed blob/data preview " +
