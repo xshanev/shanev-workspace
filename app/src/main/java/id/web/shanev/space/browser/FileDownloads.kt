@@ -141,6 +141,101 @@ object FileDownloads {
     internal val sharedDialogPending =
         Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
 
+    /**
+     * Last explicit preview/download control the user tapped, per
+     * WebView. A site's save flow often creates the bare blob
+     * anchor/navigation asynchronously after the tap, and its
+     * preview flow does the same after a Preview tap; this is how
+     * native navigation / DownloadListener tell them apart.
+     * Keyed by view (weak) so surfaces/accounts never share intent.
+     */
+    internal data class RecentIntent(
+        val decision: DownloadLogic.BlobIntent,
+        val reason: String,
+        val at: Long
+    )
+    private val recentIntents: MutableMap<WebView, RecentIntent> =
+        Collections.synchronizedMap(WeakHashMap())
+    internal const val RECENT_INTENT_WINDOW_MS = 15_000L
+
+    internal fun recordIntent(
+        view: WebView,
+        decision: DownloadLogic.BlobIntent,
+        reason: String
+    ) {
+        recentIntents[view] = RecentIntent(
+            decision, reason, System.currentTimeMillis()
+        )
+    }
+
+    internal fun peekRecentIntent(view: WebView): RecentIntent? {
+        val intent = recentIntents[view] ?: return null
+        if (System.currentTimeMillis() - intent.at >
+            RECENT_INTENT_WINDOW_MS
+        ) {
+            recentIntents.remove(view)
+            return null
+        }
+        return intent
+    }
+
+    internal fun clearRecentIntent(view: WebView) {
+        recentIntents.remove(view)
+    }
+
+    /** One log line for every preview-vs-download decision. */
+    internal fun logIntent(
+        decision: DownloadLogic.IntentDecision,
+        via: String,
+        host: String,
+        surface: String? = null
+    ) {
+        log(
+            "intent",
+            "decision=" +
+                decision.intent.name.lowercase() +
+                " reason=${decision.reason} via=$via host=$host" +
+                (surface?.let { " surface=$it" } ?: "")
+        )
+    }
+
+    /**
+     * Native main/subframe blob/data navigation decision. Subframe
+     * (iframe src) is always the site's preview. Main frame is
+     * preview unless the user just tapped an explicit download
+     * control; a non-displayable result still reaches
+     * DownloadListener, which is the download fallback.
+     */
+    internal fun navigationIntent(
+        view: WebView,
+        isForMainFrame: Boolean,
+        hasGesture: Boolean,
+        isRedirect: Boolean
+    ): DownloadLogic.IntentDecision {
+        if (!isForMainFrame) {
+            return DownloadLogic.classifyBlobIntent(
+                "navigation", isSubframe = true
+            )
+        }
+        val recent = peekRecentIntent(view)
+        val decision = DownloadLogic.classifyBlobIntent(
+            "navigation",
+            recentExplicitDownload = recent?.decision ==
+                DownloadLogic.BlobIntent.DOWNLOAD,
+            recentPreview = recent?.decision ==
+                DownloadLogic.BlobIntent.PREVIEW
+        )
+        if (decision.intent ==
+            DownloadLogic.BlobIntent.DOWNLOAD
+        ) {
+            // Consumed: one explicit tap, one download. Preview
+            // intent stays so a following DownloadListener for the
+            // same preview is suppressed, not auto-downloaded.
+            clearRecentIntent(view)
+        }
+        return decision
+    }
+
     private fun log(stage: String, detail: String) {
         AppLog.log("download", "$stage $detail")
     }
@@ -222,8 +317,26 @@ object FileDownloads {
         }
     }
 
-    /** Route a top-level blob:/data: navigation into the shared flow. */
-    fun requestBlob(view: WebView, url: String, name: String?) {
+    /**
+     * Route an already-decided blob/data DOWNLOAD into the shared
+     * flow. Callers must have classified intent first (explicit
+     * download control, attachment, DownloadListener fallback,
+     * retry): plain blob navigation is preview and never lands
+     * here. [reason] is logged as the intent decision.
+     */
+    fun requestBlob(
+        view: WebView, url: String, name: String?,
+        reason: String = "explicit-download"
+    ) {
+        logIntent(
+            DownloadLogic.IntentDecision(
+                DownloadLogic.BlobIntent.DOWNLOAD, reason
+            ),
+            "navigation",
+            DownloadLogic.originOf(url.removePrefix("blob:"))
+                ?.host ?: "page"
+        )
+        clearRecentIntent(view)
         // Start through the page-side capture so streaming happens in
         // the frame that owns the Blob registry. Evaluating a bare
         // bridge call here used to stream from the main frame even
@@ -568,10 +681,107 @@ var bridge={
   onBlobError:function(i,s,st,d){
     window.ShanevDownload.onBlobError(i,s,st||'B',d||''); },
   clickDetected:function(k,u,n,z){
-    window.ShanevDownload.clickDetected(k,u,n,z||-1); }
+    window.ShanevDownload.clickDetected(k,u,n,z||-1); },
+  intentDecision:function(d,r,v,h,rec){
+    try{ window.ShanevDownload.intentDecision(d,r,v,h,rec); }
+    catch(e){} },
+  recentIntent:function(){
+    try{ return window.ShanevDownload.recentIntent()||''; }
+    catch(e){ return ''; } },
+  consumeIntent:function(){
+    try{ window.ShanevDownload.consumeIntent(); }catch(e){} }
 };
 try{ bridge.diag('frame',
   (window.top===window?'top':'iframe')+' '+location.host); }catch(e){}
+// ---- preview vs download intent ----
+// A blob:/data: URL is not a download by itself: sites use blob
+// URLs for in-page previews (iframe src, artifact/PDF/image
+// viewer) as often as for saving. Download only on an explicit
+// signal -- download attribute, explicit save/download/export
+// control, save picker, retry, or a bare blob action shortly
+// after such a control was tapped. Everything else is preview:
+// do not intercept, let the WebView/site display it. Mirrors
+// DownloadLogic.classifyBlobIntent; every decision is logged
+// native-side as [download] intent decision=... reason=...
+var lastIntent=null;
+function isPreviewLabel(label){
+  return /\b(preview|pratinjau|view|lihat|open|buka|tampilkan|show)\b/
+    .test(String(label||'').toLowerCase().replace(/[_-]+/g,' '));
+}
+function isDownloadLabel(label){
+  return /\b(download|unduh|save|simpan|export|ekspor)\b/
+    .test(String(label||'').toLowerCase().replace(/[_-]+/g,' '));
+}
+function recentIntent(){
+  if(lastIntent&&Date.now()-lastIntent.at<=15000)
+    return lastIntent;
+  lastIntent=null;
+  try{
+    var raw=bridge.recentIntent();
+    if(raw){
+      var parts=String(raw).split(':');
+      return {decision:parts[0],reason:parts[1]||'',at:Date.now()};
+    }
+  }catch(e){}
+  return null;
+}
+function recordDecision(decision,via,record){
+  try{ bridge.intentDecision(decision.intent,decision.reason,
+    via,location.host,record); }catch(e){}
+  if(record>0) lastIntent={decision:decision.intent,
+    reason:decision.reason,at:Date.now()};
+  else if(record<0) lastIntent=null;
+}
+function classifyIntent(opts){
+  opts=opts||{};
+  var via=opts.via||'click';
+  if(opts.hasDownload)
+    return {intent:'download',reason:'download-attribute'};
+  if(via==='save-picker')
+    return {intent:'download',reason:'save-picker'};
+  if(via==='retry')
+    return {intent:'download',reason:'retry'};
+  if(isPreviewLabel(opts.label))
+    return {intent:'preview',reason:'preview-label'};
+  if(isDownloadLabel(opts.label))
+    return {intent:'download',reason:'explicit-label'};
+  if(opts.isSubframe||via==='iframe-src'||via==='embed-src')
+    return {intent:'preview',reason:'iframe-src'};
+  var recent=recentIntent();
+  if(recent&&recent.decision==='download')
+    return {intent:'download',
+      reason:'recent-explicit-download'};
+  if(recent&&recent.decision==='preview')
+    return {intent:'preview',reason:'recent-preview'};
+  if(opts.target==='_blank'||via==='window-open')
+    return {intent:'preview',reason:'window-open'};
+  return {intent:'preview',reason:
+    via==='click'?'plain-anchor':
+    (via==='anchor-click'||via==='dispatch')?
+      'plain-programmatic-anchor':
+    (via==='location'||via==='navigation')?
+      'plain-navigation':'plain-'+via};
+}
+window.__shanevClassifyBlobIntent=classifyIntent;
+function consumeRecentIfUsed(decision){
+  if(decision.reason==='recent-explicit-download'){
+    lastIntent=null;
+    try{ bridge.consumeIntent(); }catch(e){}
+  }
+}
+function elementLabel(el){
+  if(!el) return '';
+  try{
+    return String(
+      (el.getAttribute&&(
+        el.getAttribute('aria-label')||
+        el.getAttribute('title')||
+        el.getAttribute('data-action')||
+        el.getAttribute('data-testid')))||
+      el.innerText||el.textContent||el.value||''
+    ).slice(0,120);
+  }catch(e){ return ''; }
+}
 var blobs={}; var blobOrder=[]; var blobBytes=0;
 var BLOB_RETAIN_CAP=512*1024*1024;
 function forget(url){
@@ -695,6 +905,13 @@ try{
   });
 }catch(e){}
 window.__shanevStartBlobDownload=function(url,name,via){
+  // Executor for an already-decided download. Hooks classify
+  // intent and log before calling this; save-picker/retry are
+  // explicit by construction and log here. A final download
+  // supersedes any remembered preview intent.
+  if(via==='save-picker'||via==='retry')
+    recordDecision({intent:'download',reason:via},via,-1);
+  else { lastIntent=null; try{ bridge.consumeIntent(); }catch(e){} }
   var registryBlob=blobs[url]||null;
   var isIframe=window.top!==window;
   var expected=['B','C','E'];
@@ -825,11 +1042,12 @@ try{
     }catch(e){}
   });
 }catch(e){}
-// Anchor downloads (blob:/data:): two-phase. Capture phase only
-// records the candidate (href+name as clicked); the bubble phase at
-// document decides AFTER the site's own handlers and delegation have
-// run. If the site preventDefault()s, it took over saving itself and
-// we stand down. Modified/middle clicks are left to the browser.
+// Anchor blob/data: intent first. Plain anchor = preview (site
+// displays it, we do not intercept); download attribute /
+// explicit label / recent explicit tap = download, two-phase:
+// capture records the candidate, bubble decides AFTER the site's
+// own handlers run. Site preventDefault() = it took over saving
+// itself and we stand down. Modified clicks open preview.
 var pendingClicks=(typeof WeakMap!=='undefined')?new WeakMap():null;
 function anchorOf(ev){
   try{
@@ -840,39 +1058,70 @@ function anchorOf(ev){
   }catch(e){}
   return ev.target&&ev.target.closest?ev.target.closest('a'):null;
 }
+function interactiveOf(ev){
+  try{
+    var path=ev.composedPath?ev.composedPath():null;
+    if(path) for(var i=0;i<path.length;i++){
+      var el=path[i];
+      if(el&&(el.tagName==='A'||el.tagName==='BUTTON'||
+          el.tagName==='INPUT'||
+          (el.getAttribute&&
+            el.getAttribute('role')==='button')))
+        return el;
+    }
+  }catch(e){}
+  var t=ev.target;
+  return t&&t.closest?t.closest(
+    'a,button,[role="button"],input[type="button"],'+
+    'input[type="submit"]'):null;
+}
 function clickCapture(ev){
   try{
-    // Save/Download BUTTONS (AI sites): no anchor exists yet at
-    // tap time; if the site handler dies before creating one,
-    // this log line is the only evidence the tap happened.
-    try{
-      var t=ev.target;
-      var btn=t&&t.closest?t.closest(
-        'button,[role="button"],input[type="button"],'+
-        'input[type="submit"]'):null;
-      if(btn){
-        var label=String(btn.innerText||btn.value||
-          btn.getAttribute('aria-label')||'').slice(0,60);
-        if(/download|unduh|save|simpan|export|ekspor/i
-            .test(label))
-          bridge.diag('save-button-click',location.host);
-      }
-    }catch(e){}
     var a=anchorOf(ev);
-    if(!a||!a.href||!pendingClicks) return;
-    var href=a.href;
-    var isBlob=href.indexOf('blob:')===0;
-    var isData=href.indexOf('data:')===0;
-    if(a.hasAttribute('download')||isBlob){
-      try{ bridge.clickDetected(
-        isBlob?'blob':(isData?'data':'anchor'),href,
-        a.getAttribute('download')||'',
-        (blobs[href]&&blobs[href].size)||-1); }catch(e){}
+    var interactive=interactiveOf(ev);
+    var label=elementLabel(interactive)||elementLabel(a);
+    if(a&&a.href){
+      var href=a.href;
+      var isBlob=href.indexOf('blob:')===0;
+      var isData=href.indexOf('data:')===0;
+      if(isBlob||isData){
+        var decision=classifyIntent({via:'click',
+          hasDownload:a.hasAttribute('download'),
+          label:label,
+          target:a.target||
+            (a.getAttribute&&a.getAttribute('target'))||''});
+        // Preview is remembered so a following DownloadListener
+        // for the same preview is suppressed; download clears it.
+        recordDecision(decision,'click',
+          decision.intent==='preview'?1:-1);
+        if(decision.intent!=='download') return;
+        consumeRecentIfUsed(decision);
+        try{ bridge.clickDetected(
+          isBlob?'blob':'data',href,
+          a.getAttribute('download')||'',
+          (blobs[href]&&blobs[href].size)||-1); }catch(e){}
+        if(pendingClicks) pendingClicks.set(ev,{href:href,
+          name:a.getAttribute('download')||''});
+        return;
+      }
+      if(a.hasAttribute('download')){
+        recordDecision({intent:'download',
+          reason:'download-attribute'},'click',-1);
+        try{ bridge.clickDetected('anchor',href,
+          a.getAttribute('download')||''); }catch(e){}
+        return;
+      }
     }
-    if((isBlob||isData)&&(a.hasAttribute('download')||isBlob)){
-      pendingClicks.set(ev,{href:href,
-        name:a.getAttribute('download')||''});
-    }
+    // Button / plain link with an explicit label: remember the
+    // intent for the asynchronous blob anchor/navigation the
+    // site is about to create. No anchor exists yet at tap time
+    // on AI sites, so this is also the log evidence of the tap.
+    if(isPreviewLabel(label))
+      recordDecision({intent:'preview',
+        reason:'preview-label'},'click',1);
+    else if(isDownloadLabel(label))
+      recordDecision({intent:'download',
+        reason:'explicit-label'},'click',1);
   }catch(e){}
 }
 function clickBubble(ev){
@@ -885,7 +1134,8 @@ function clickBubble(ev){
       return; // site handled it
     }
     if(ev.button!==0||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey){
-      bridge.diag('click-modified',location.host);
+      recordDecision({intent:'preview',
+        reason:'modified-click'},'click',1);
       return; // new-tab/window intent: browser/popup path
     }
     ev.preventDefault();
@@ -910,9 +1160,12 @@ try{
     return root;
   };
 }catch(e){}
-// Programmatic anchor clicks: the common AI-site pattern is
+// Programmatic anchor clicks: the common AI-site download
+// pattern is
 //   var a=document.createElement('a'); a.href=blobUrl;
 //   a.download=name; a.click(); URL.revokeObjectURL(blobUrl);
+// Without download attribute / explicit context the same click
+// is preview navigation and falls through to the real click.
 // When the anchor is never appended to the document, the click
 // event does not propagate to document listeners at all, and
 // WebView may not fire DownloadListener for a blob: URL either --
@@ -928,14 +1181,27 @@ try{
       var isBlob=href.indexOf('blob:')===0;
       var isData=href.indexOf('data:')===0;
       var name=this.getAttribute('download')||'';
-      if((isBlob||isData)&&(this.hasAttribute('download')||isBlob)){
-        try{ bridge.clickDetected(
-          isBlob?'blob':'data',href,name,
-          (blobs[href]&&blobs[href].size)||-1); }catch(e){}
-        window.__shanevStartBlobDownload(href,name,'anchor-click');
-        return;
-      }
-      if(this.hasAttribute('download')){
+      if(isBlob||isData){
+        var decision=classifyIntent({via:'anchor-click',
+          hasDownload:this.hasAttribute('download'),
+          label:elementLabel(this),
+          target:this.target||''});
+        recordDecision(decision,'anchor-click',
+          decision.intent==='preview'?1:-1);
+        if(decision.intent==='download'){
+          consumeRecentIfUsed(decision);
+          try{ bridge.clickDetected(
+            isBlob?'blob':'data',href,name,
+            (blobs[href]&&blobs[href].size)||-1); }catch(e){}
+          window.__shanevStartBlobDownload(
+            href,name,'anchor-click');
+          return;
+        }
+        // Preview: fall through to the real click, which
+        // navigates to the blob for display.
+      } else if(this.hasAttribute('download')){
+        recordDecision({intent:'download',
+          reason:'download-attribute'},'anchor-click',-1);
         try{ bridge.clickDetected('anchor',href,name); }catch(e){}
       }
     }catch(e){}
@@ -954,42 +1220,60 @@ try{
       var isBlob=href.indexOf('blob:')===0;
       var isData=href.indexOf('data:')===0;
       if(ev&&ev.type==='click'&&!ev.defaultPrevented&&
-          !this.isConnected&&(isBlob||isData)&&
-          (this.hasAttribute('download')||isBlob)){
+          !this.isConnected&&(isBlob||isData)){
         var name=this.getAttribute('download')||'';
-        try{ bridge.clickDetected(
-          isBlob?'blob':'data',href,name,
-          (blobs[href]&&blobs[href].size)||-1); }catch(e){}
-        window.__shanevStartBlobDownload(href,name,'dispatch');
+        var decision=classifyIntent({via:'dispatch',
+          hasDownload:this.hasAttribute('download'),
+          label:elementLabel(this),
+          target:this.target||''});
+        // Detached dispatch alone navigates nowhere, so a
+        // preview decision is log-only, never remembered.
+        recordDecision(decision,'dispatch',
+          decision.intent==='download'?-1:0);
+        if(decision.intent==='download'){
+          consumeRecentIfUsed(decision);
+          try{ bridge.clickDetected(
+            isBlob?'blob':'data',href,name,
+            (blobs[href]&&blobs[href].size)||-1); }catch(e){}
+          window.__shanevStartBlobDownload(
+            href,name,'dispatch');
+        }
       }
     }catch(e){}
     return result;
   };
 }catch(e){}
-// window.open(blob:/data:) -- a popup WebView cannot resolve a blob
-// URL owned by this frame's registry, and DownloadListener may not
-// fire for it. Download it here instead; returning null is what a
-// popup blocker does, sites already handle that.
+// window.open(blob:/data:) is preview by default (open in a new
+// window/popup sheet for display). Only a just-tapped explicit
+// download control turns it into a download here, where the
+// originating frame's registry can still read the blob.
 try{
-  var origOpen=window.open;
+  var origWindowOpen=window.open;
   window.open=function(url){
     try{
       var href=String(url||'');
       if(href.indexOf('blob:')===0||href.indexOf('data:')===0){
-        bridge.diag('window-open-blob',location.host);
-        try{ bridge.clickDetected(
-          href.indexOf('blob:')===0?'blob':'data',href,'',
-          (blobs[href]&&blobs[href].size)||-1); }catch(e){}
-        window.__shanevStartBlobDownload(href,'','window-open');
-        return null;
+        var decision=classifyIntent({via:'window-open'});
+        recordDecision(decision,'window-open',
+          decision.intent==='preview'?1:-1);
+        if(decision.intent==='download'){
+          consumeRecentIfUsed(decision);
+          try{ bridge.clickDetected(
+            href.indexOf('blob:')===0?'blob':'data',href,'',
+            (blobs[href]&&blobs[href].size)||-1); }catch(e){}
+          window.__shanevStartBlobDownload(
+            href,'','window-open');
+          return null;
+        }
       }
     }catch(e){}
-    return origOpen.apply(this,arguments);
+    return origWindowOpen.apply(this,arguments);
   };
 }catch(e){}
-// location.assign/replace(blob:) -- top-level navigation to a blob
-// the popup/DownloadListener paths may miss. Wrap when writable;
-// native shouldOverrideUrlLoading remains the backstop.
+// location.assign/replace(blob:) is preview navigation by
+// default. Only a just-tapped explicit download control turns
+// it into a download; otherwise the WebView displays it and
+// native navigationIntent agrees (plain navigation = preview).
 try{
   ['assign','replace'].forEach(function(method){
     var orig=location[method].bind(location);
@@ -997,14 +1281,82 @@ try{
       try{
         var href=String(url||'');
         if(href.indexOf('blob:')===0||href.indexOf('data:')===0){
-          bridge.diag('location-'+method,location.host);
-          window.__shanevStartBlobDownload(href,'','location');
-          return;
+          var decision=classifyIntent({via:'location'});
+          recordDecision(decision,'location',
+            decision.intent==='preview'?1:-1);
+          if(decision.intent==='download'){
+            consumeRecentIfUsed(decision);
+            window.__shanevStartBlobDownload(
+              href,'','location');
+            return;
+          }
         }
       }catch(e){}
       return orig(url);
     };
   });
+}catch(e){}
+// Iframe/embed/object src=blob:/data: is the site's preview
+// frame. Never intercept it; only log the preview decision
+// (native rate-limits repeats) so latest.log proves the blob
+// was shown, not downloaded.
+function noteEmbed(el){
+  try{
+    if(!el||!el.tagName) return;
+    var tag=el.tagName;
+    if(tag!=='IFRAME'&&tag!=='EMBED'&&tag!=='OBJECT') return;
+    var src=String(el.src||el.data||
+      (el.getAttribute&&(el.getAttribute('src')||
+        el.getAttribute('data')))||'');
+    if(src.indexOf('blob:')===0||src.indexOf('data:')===0)
+      recordDecision({intent:'preview',reason:'iframe-src'},
+        'iframe-src',0);
+  }catch(e){}
+}
+window.__shanevNoteEmbed=noteEmbed;
+try{
+  if(window.top===window){
+    var scanEmbeds=function(){
+      try{
+        var els=document.querySelectorAll(
+          'iframe,embed,object');
+        for(var i=0;i<els.length;i++) noteEmbed(els[i]);
+      }catch(e){}
+    };
+    if(typeof MutationObserver!=='undefined'){
+      var embedObserver=new MutationObserver(function(muts){
+        for(var i=0;i<muts.length;i++){
+          noteEmbed(muts[i].target);
+          var added=muts[i].addedNodes||[];
+          for(var j=0;j<added.length;j++){
+            noteEmbed(added[j]);
+            try{
+              if(added[j].querySelectorAll){
+                var inner=added[j].querySelectorAll(
+                  'iframe,embed,object');
+                for(var k=0;k<inner.length;k++)
+                  noteEmbed(inner[k]);
+              }
+            }catch(e){}
+          }
+        }
+      });
+      var observeEmbeds=function(){
+        try{
+          embedObserver.observe(
+            document.documentElement||document,
+            {subtree:true,childList:true,attributes:true,
+             attributeFilter:['src','data']});
+        }catch(e){}
+        scanEmbeds();
+      };
+      if(document.documentElement) observeEmbeds();
+      else document.addEventListener(
+        'DOMContentLoaded',observeEmbeds);
+    } else {
+      document.addEventListener('DOMContentLoaded',scanEmbeds);
+    }
+  }
 }catch(e){}
 // Worker-created blob URLs: capture cannot run inside workers, so a
 // blob URL minted there is not in this registry. Page fetch of it
@@ -1481,6 +1833,76 @@ class FileDownloadBridge(
         log("diag", "$k $safe surface=$sourceLabel")
     }
 
+    /**
+     * Preview-vs-download decision from the capture script.
+     * [record] 1 = remember as recent intent for the navigation /
+     * listener that follows, 0 = log only, -1 = clear remembered
+     * intent (a final download decision supersedes a preview tap).
+     * Iframe-src previews are rate-limited like other diag spam.
+     */
+    @JavascriptInterface
+    fun intentDecision(
+        decision: String?, reason: String?, via: String?,
+        host: String?, record: Int
+    ) {
+        val intent = if (decision == "download") {
+            DownloadLogic.BlobIntent.DOWNLOAD
+        } else DownloadLogic.BlobIntent.PREVIEW
+        val safeReason = (reason ?: "plain")
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").take(48)
+        val safeVia = (via ?: "click")
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").take(32)
+        val safeHost = (host ?: "page")
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        when {
+            record > 0 -> FileDownloads.recordIntent(
+                view, intent, safeReason
+            )
+            record < 0 -> FileDownloads.clearRecentIntent(view)
+        }
+        if (safeVia == "iframe-src" || safeVia == "embed-src") {
+            val key = "intent|$safeVia|$safeHost|$sourceLabel"
+            val now = System.currentTimeMillis()
+            val last = FileDownloads.sharedDiagLast[key] ?: 0
+            if (now - last < 60_000) {
+                FileDownloads.sharedDiagSuppressed
+                    .merge(key, 1) { a, b -> a + b }
+                return
+            }
+            FileDownloads.sharedDiagLast[key] = now
+            val suppressed =
+                FileDownloads.sharedDiagSuppressed.remove(key) ?: 0
+            FileDownloads.logIntent(
+                DownloadLogic.IntentDecision(intent, safeReason),
+                safeVia,
+                safeHost +
+                    if (suppressed > 0) {
+                        " suppressed=$suppressed"
+                    } else "",
+                sourceLabel
+            )
+            return
+        }
+        FileDownloads.logIntent(
+            DownloadLogic.IntentDecision(intent, safeReason),
+            safeVia, safeHost, sourceLabel
+        )
+    }
+
+    /** "download:reason" / "preview:reason" / "" for JS frames. */
+    @JavascriptInterface
+    fun recentIntent(): String {
+        val intent = FileDownloads.peekRecentIntent(view)
+            ?: return ""
+        return intent.decision.name.lowercase() +
+            ":" + intent.reason
+    }
+
+    @JavascriptInterface
+    fun consumeIntent() {
+        FileDownloads.clearRecentIntent(view)
+    }
+
     // REMOVE-AFTER-PROOF: strategy race arbitration helpers.
     private fun attemptKey(id: Long, strategy: String) =
         "$id:$strategy"
@@ -1714,7 +2136,9 @@ class FileDownloadBridge(
         DownloadStore.registerRetry(entryId) {
             recentBlobUrls.remove(url)
             main.post {
-                FileDownloads.requestBlob(view, url, suggestedName)
+                FileDownloads.requestBlob(
+                    view, url, suggestedName, "retry"
+                )
             }
         }
         // 20 s WAITING watchdog: if no strategy produced a
@@ -1851,7 +2275,9 @@ class FileDownloadBridge(
                 // anyway, beginBlob rejects it instead of running
                 // a second capture into the same entry.
                 approvals[id] = -1
-                FileDownloads.requestBlob(view, url, name)
+                FileDownloads.requestBlob(
+                    view, url, name, "retry"
+                )
             } else {
                 approvals[id] = -1
                 FileDownloads.sharedAckRetries.remove(entryId)
@@ -2764,6 +3190,52 @@ class FileDownloadBridge(
         contentDisposition: String?, mimeType: String?
     ) {
         log("detected", "listener host=${hostOf(url)}")
+        // Intent gate: attachment always downloads; an explicit
+        // download tap downloads; a preview tap must not turn into
+        // an auto-download just because WebView cannot render the
+        // type inline. With no explicit intent, DownloadListener
+        // itself is the browser fallback for non-displayable
+        // content and downloads.
+        val recent = FileDownloads.peekRecentIntent(view)
+        val decision = DownloadLogic.classifyBlobIntent(
+            "download-listener",
+            contentDisposition = contentDisposition,
+            recentExplicitDownload = recent?.decision ==
+                DownloadLogic.BlobIntent.DOWNLOAD,
+            recentPreview = recent?.decision ==
+                DownloadLogic.BlobIntent.PREVIEW &&
+                !DownloadLogic.isAttachmentDisposition(
+                    contentDisposition
+                )
+        )
+        // classifyBlobIntent puts attachment/download-listener
+        // ahead of recent-preview; re-check preview explicitly so
+        // a Preview tap is never auto-downloaded.
+        val suppressForPreview = recent?.decision ==
+            DownloadLogic.BlobIntent.PREVIEW &&
+            !DownloadLogic.isAttachmentDisposition(
+                contentDisposition
+            )
+        FileDownloads.logIntent(
+            if (suppressForPreview) {
+                DownloadLogic.IntentDecision(
+                    DownloadLogic.BlobIntent.PREVIEW,
+                    "recent-preview"
+                )
+            } else decision,
+            "download-listener", hostOf(url), sourceLabel
+        )
+        if (suppressForPreview) {
+            FileDownloads.clearRecentIntent(view)
+            log(
+                "diag",
+                "listener suppressed for preview " +
+                    "mime=${mimeType ?: "?"} previewable=" +
+                    DownloadLogic.isPreviewableMime(mimeType)
+            )
+            return
+        }
+        FileDownloads.clearRecentIntent(view)
         when {
             url.startsWith("blob:") || url.startsWith("data:") -> {
                 val name = DownloadLogic
@@ -2776,7 +3248,9 @@ class FileDownloadBridge(
                         log("deduped", "listener blob")
                     } else {
                         log("diag", "listener-only blob, main-frame stream")
-                        FileDownloads.requestBlob(view, url, name)
+                        FileDownloads.requestBlob(
+                            view, url, name, decision.reason
+                        )
                     }
                 }, 450)
             }
@@ -2871,9 +3345,23 @@ class FileDownloadBridge(
             .setTitle("Download file?")
             .setMessage("$fileName\nFrom $sourceLabel")
             .setPositiveButton("Download") { _, _ ->
+                FileDownloads.logIntent(
+                    DownloadLogic.IntentDecision(
+                        DownloadLogic.BlobIntent.DOWNLOAD,
+                        "user-choice"
+                    ),
+                    "approval-dialog", "page", sourceLabel
+                )
                 settle { onApproved(false) }
             }
             .setNeutralButton("Choose location") { _, _ ->
+                FileDownloads.logIntent(
+                    DownloadLogic.IntentDecision(
+                        DownloadLogic.BlobIntent.DOWNLOAD,
+                        "user-choice"
+                    ),
+                    "approval-dialog", "page", sourceLabel
+                )
                 settle { onApproved(true) }
             }
             .setNegativeButton("Cancel") { _, _ -> settle(onCancelled) }

@@ -64,14 +64,44 @@ object WebNavigation {
      * must not load it (handled externally or blocked), false when the
      * WebView should load it normally.
      */
-    fun handleScheme(context: Context, view: WebView, uri: Uri): Boolean {
+    fun handleScheme(
+        context: Context, view: WebView, uri: Uri,
+        isForMainFrame: Boolean = true,
+        hasGesture: Boolean = false,
+        isRedirect: Boolean = false
+    ): Boolean {
         val scheme = uri.scheme?.lowercase()
         return when (scheme) {
-            "http", "https", "about", "data" -> false
-            "blob" -> {
-                // Top-level blob navigation is a download in practice.
-                FileDownloads.requestBlob(view, uri.toString(), null)
-                true
+            "http", "https", "about" -> false
+            "blob", "data" -> {
+                // Blob/data navigation is preview by default:
+                // iframe src and plain main-frame navigation are
+                // the site showing a file, not saving it. Only a
+                // just-tapped explicit download control turns this
+                // into a download; non-displayable content still
+                // reaches DownloadListener as the fallback.
+                val decision = FileDownloads.navigationIntent(
+                    view, isForMainFrame, hasGesture, isRedirect
+                )
+                FileDownloads.logIntent(
+                    decision,
+                    if (isForMainFrame) "navigation"
+                    else "iframe-src",
+                    DownloadLogic.originOf(
+                        uri.toString().removePrefix("blob:")
+                    )?.host ?: uri.host ?: "page"
+                )
+                if (decision.intent ==
+                    DownloadLogic.BlobIntent.DOWNLOAD
+                ) {
+                    FileDownloads.requestBlob(
+                        view, uri.toString(), null,
+                        decision.reason
+                    )
+                    true
+                } else {
+                    false
+                }
             }
             "intent" -> {
                 runCatching {

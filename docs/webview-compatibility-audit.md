@@ -106,7 +106,12 @@ Browser tab, link preview) via `WebCompat` + shared navigation policy:
   auto-allow covers protected media + MIDI (no runtime permission).
   HTML5 video fullscreen (`onShowCustomView`) and JS
   alert/confirm/beforeunload dialogs now exist on Browser + preview.
-- **Links**: http/https/about/data load in-page; blob downloads;
+- **Links**: http/https/about/data load in-page; blob/data navigation
+  is preview by default (iframe src, plain anchor, window.open,
+  location) and downloads only on explicit intent (download
+  attribute, save/download/export control, attachment disposition,
+  save picker, user choice), each decision logged as
+  `[download] intent decision=... reason=...`;
   `intent://` with component stripped + fallback; tel/mailto/sms/geo/
   market and known app schemes go to the system; unknown custom
   schemes launch only if an installed app resolves them (never an
@@ -285,6 +290,12 @@ Content-Disposition filename/filename* (RFC 5987), MIME extension
 correction, ask-before-download with SAF choose-location, completion
 notification with Open action, sanitised stage diagnostics in AppLog
 (detected/captured/metadata/data/storage/saved/failed:<stage>).
+Preview-vs-download intent is classified from click context
+(element label/attributes/target/frame) plus recent explicit
+control taps; a Preview tap suppresses a following
+DownloadListener auto-download, while attachment disposition
+always downloads and non-displayable content with no explicit
+intent falls back to DownloadListener like a normal browser.
 
 Limits: blob streaming needs the page renderer alive (background
 suspension pauses it; partial entries are discarded, never reported

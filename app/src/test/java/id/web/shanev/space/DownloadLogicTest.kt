@@ -9,6 +9,85 @@ import org.junit.Test
 class DownloadLogicTest {
 
     @Test
+    fun blobIntentPreviewByDefault() {
+        val preview = DownloadLogic.BlobIntent.PREVIEW
+        // Plain blob anchor / navigation / window.open / location:
+        // the site is showing a preview, not saving a file.
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "click").intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "navigation").intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "window-open").intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "location").intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "anchor-click").intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "dispatch").intent)
+        // Iframe src blob is the site's preview frame, even right
+        // after an explicit download tap elsewhere.
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "iframe-src", isSubframe = true,
+            recentExplicitDownload = true).intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "navigation", isSubframe = true).intent)
+        // Preview/view controls and target=_blank open, not save.
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "click", label = "Preview").intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "click", label = "Lihat pratinjau").intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "click", target = "_blank").intent)
+        assertEquals(preview, DownloadLogic.classifyBlobIntent(
+            "click", label = "artifact.png").intent)
+    }
+
+    @Test
+    fun blobIntentDownloadOnlyOnExplicitSignal() {
+        val download = DownloadLogic.BlobIntent.DOWNLOAD
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "click", hasDownloadAttribute = true).intent)
+        // Download attribute beats a preview-ish label/target.
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "click", hasDownloadAttribute = true,
+            label = "Preview", target = "_blank").intent)
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "click", label = "Download").intent)
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "click", label = "Simpan file").intent)
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "click", label = "Export as PDF").intent)
+        // Async save flow: bare anchor/navigation shortly after an
+        // explicit download tap still downloads.
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "anchor-click", recentExplicitDownload = true).intent)
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "navigation", recentExplicitDownload = true).intent)
+        // Attachment disposition and user choice always download.
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "navigation",
+            contentDisposition =
+                "attachment; filename=\"a.zip\"").intent)
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "click", userChoseDownload = true).intent)
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "save-picker").intent)
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "retry").intent)
+        // WebView could not display it inline: listener fallback.
+        assertEquals(download, DownloadLogic.classifyBlobIntent(
+            "download-listener").intent)
+        // Inline disposition is not attachment.
+        assertFalse(DownloadLogic.isAttachmentDisposition(
+            "inline; filename=\"a.pdf\""))
+        assertTrue(DownloadLogic.isPreviewableMime(
+            "application/pdf"))
+        assertFalse(DownloadLogic.isPreviewableMime(
+            "application/zip"))
+    }
+
+    @Test
     fun contentDispositionFilename() {
         assertEquals(
             "report.pdf",

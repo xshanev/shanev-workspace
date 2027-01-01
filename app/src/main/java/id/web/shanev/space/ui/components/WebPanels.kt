@@ -418,7 +418,10 @@ fun LinkPreviewSheet(
                                 request: WebResourceRequest
                             ): Boolean {
                                 return WebNavigation.handleScheme(
-                                    context, view, request.url
+                                    context, view, request.url,
+                                    request.isForMainFrame,
+                                    request.hasGesture(),
+                                    request.isRedirect
                                 )
                             }
 

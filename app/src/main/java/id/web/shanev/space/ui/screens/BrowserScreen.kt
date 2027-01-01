@@ -698,7 +698,10 @@ fun BrowserScreen(
                             val scheme = request.url.scheme?.lowercase()
                             if (scheme != "http" && scheme != "https") {
                                 return WebNavigation.handleScheme(
-                                    context, view, request.url
+                                    context, view, request.url,
+                                    request.isForMainFrame,
+                                    request.hasGesture(),
+                                    request.isRedirect
                                 )
                             }
                             // Link preview panel, same rule as the

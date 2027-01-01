@@ -19,6 +19,134 @@ object DownloadLogic {
             .filter { it in CAPTURE_STRATEGIES }.toSet()
             .ifEmpty { setOf("B", "C") }
 
+    // ---- preview vs download intent ----
+    //
+    // A blob:/data: URL is not a download by itself. Sites use blob
+    // URLs for in-page previews (iframe src, PDF/image viewer,
+    // artifact panel) at least as often as for saving files, and
+    // treating every blob navigation/anchor as a download hijacks
+    // the site's own preview (device 2027-01-01: preview click
+    // auto-downloaded). Download only on an explicit signal:
+    // download attribute, explicit save/download/export control,
+    // Content-Disposition: attachment, save picker, retry, or the
+    // user choosing download. Everything else is preview/navigation
+    // and the WebView displays it; if the content genuinely cannot
+    // be displayed, DownloadListener fires and that is the fallback.
+    enum class BlobIntent { PREVIEW, DOWNLOAD }
+
+    data class IntentDecision(
+        val intent: BlobIntent,
+        val reason: String
+    )
+
+    private fun normalisedLabel(label: String?): String =
+        (label ?: "").lowercase()
+            .replace(Regex("[_-]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    fun isPreviewLabel(label: String?): Boolean =
+        Regex(
+            "\\b(preview|pratinjau|view|lihat|open|buka|" +
+                "tampilkan|show)\\b"
+        ).containsMatchIn(normalisedLabel(label))
+
+    fun isExplicitDownloadLabel(label: String?): Boolean =
+        Regex(
+            "\\b(download|unduh|save|simpan|export|ekspor)\\b"
+        ).containsMatchIn(normalisedLabel(label))
+
+    fun isAttachmentDisposition(
+        contentDisposition: String?
+    ): Boolean = contentDisposition?.trim()
+        ?.startsWith("attachment", ignoreCase = true) == true
+
+    /** MIME types a WebView can normally render as a preview. */
+    fun isPreviewableMime(mimeType: String?): Boolean {
+        val mime = mimeType?.substringBefore(';')?.trim()
+            ?.lowercase().orEmpty()
+        return mime.startsWith("image/") ||
+            mime.startsWith("video/") ||
+            mime.startsWith("audio/") ||
+            mime in setOf(
+                "text/html", "text/plain", "text/csv",
+                "application/json", "application/pdf",
+                "image/svg+xml"
+            )
+    }
+
+    /**
+     * Classify one blob/data action. [via] is the mechanism that
+     * surfaced it (click, anchor-click, dispatch, window-open,
+     * location, navigation, iframe-src, download-listener,
+     * save-picker, retry). Recent explicit intent is the label of
+     * the control the user just tapped, for sites whose save flow
+     * creates a bare blob anchor/navigation asynchronously.
+     */
+    fun classifyBlobIntent(
+        via: String,
+        hasDownloadAttribute: Boolean = false,
+        label: String? = null,
+        target: String? = null,
+        isSubframe: Boolean = false,
+        contentDisposition: String? = null,
+        recentExplicitDownload: Boolean = false,
+        recentPreview: Boolean = false,
+        userChoseDownload: Boolean = false
+    ): IntentDecision = when {
+        userChoseDownload -> IntentDecision(
+            BlobIntent.DOWNLOAD, "user-choice"
+        )
+        isAttachmentDisposition(contentDisposition) ->
+            IntentDecision(
+                BlobIntent.DOWNLOAD,
+                "content-disposition-attachment"
+            )
+        hasDownloadAttribute -> IntentDecision(
+            BlobIntent.DOWNLOAD, "download-attribute"
+        )
+        via == "save-picker" -> IntentDecision(
+            BlobIntent.DOWNLOAD, "save-picker"
+        )
+        via == "retry" -> IntentDecision(
+            BlobIntent.DOWNLOAD, "retry"
+        )
+        isPreviewLabel(label) -> IntentDecision(
+            BlobIntent.PREVIEW, "preview-label"
+        )
+        isExplicitDownloadLabel(label) -> IntentDecision(
+            BlobIntent.DOWNLOAD, "explicit-label"
+        )
+        isSubframe || via == "iframe-src" ||
+            via == "embed-src" -> IntentDecision(
+            BlobIntent.PREVIEW, "iframe-src"
+        )
+        recentExplicitDownload -> IntentDecision(
+            BlobIntent.DOWNLOAD, "recent-explicit-download"
+        )
+        recentPreview -> IntentDecision(
+            BlobIntent.PREVIEW, "recent-preview"
+        )
+        target == "_blank" || via == "window-open" ->
+            IntentDecision(BlobIntent.PREVIEW, "window-open")
+        via == "download-listener" -> IntentDecision(
+            // WebView itself decided this cannot be displayed
+            // inline (non-viewable type or attachment): the
+            // browser-standard fallback is a download.
+            BlobIntent.DOWNLOAD, "download-listener"
+        )
+        else -> IntentDecision(
+            BlobIntent.PREVIEW,
+            when (via) {
+                "click" -> "plain-anchor"
+                "anchor-click", "dispatch" ->
+                    "plain-programmatic-anchor"
+                "location", "navigation" -> "plain-navigation"
+                else -> "plain-$via"
+            }
+        )
+    }
+
     /** Final failure only when every expected strategy failed. */
     fun allStrategiesFailed(
         expected: Set<String>, failed: Set<String>,
