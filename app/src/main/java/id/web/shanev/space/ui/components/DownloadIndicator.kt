@@ -56,7 +56,7 @@ import kotlinx.coroutines.delay
  * Non-blocking download banner, overlaid at app level so it is
  * visible in the viewer, Browser tab and link preview alike.
  * Appears the moment a download click is detected; DONE only after
- * the file is saved. Finished cards auto-hide after 12 s (history
+ * the file is saved. Success cards auto-hide after 3 s (history
  * keeps them), errors stay until dismissed or retried.
  */
 @Composable
@@ -66,7 +66,7 @@ fun DownloadIndicatorOverlay(modifier: Modifier = Modifier) {
     val visible = entries.filter { entry ->
         entry.status.active ||
             entry.status == DownloadStatus.ERROR ||
-            (entry.finishedAt != null && now - entry.finishedAt < 12_000)
+            (entry.finishedAt != null && now - entry.finishedAt < 3_000)
     }.take(3)
     if (visible.isEmpty()) return
     Column(
@@ -87,7 +87,7 @@ private fun DownloadCard(entry: DownloadEntry) {
     val context = LocalContext.current
     if (entry.status == DownloadStatus.DONE) {
         LaunchedEffect(entry.id) {
-            delay(12_000)
+            delay(3_000)
             DownloadStore.dismiss(entry.id)
         }
     }

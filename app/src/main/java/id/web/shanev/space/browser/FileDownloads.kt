@@ -235,11 +235,35 @@ object FileDownloads {
             "detected request-blob name=${name ?: "file"}"
         )
         inject(view)
+        // Visible feedback immediately; the frame query below can
+        // take ~1.5 s before a download id exists.
+        DownloadStore.detected(
+            name?.takeIf { it.isNotBlank() } ?: "file",
+            "navigation", -1
+        )
         view.evaluateJavascript(
             "(function(){if(window.__shanevStartBlobDownload){" +
-                "__shanevStartBlobDownload(${JSONObject.quote(url)}," +
-                "${JSONObject.quote(name ?: "")},'navigation');" +
-                "return 'started';}return 'missing-capture';})()"
+                "var u=${JSONObject.quote(url)};" +
+                "var n=${JSONObject.quote(name ?: "")};" +
+                "if(window.__shanevHasBlob&&" +
+                "window.__shanevHasBlob(u)){" +
+                "__shanevStartBlobDownload(u,n,'navigation');" +
+                "return 'started-registry';}" +
+                // Blob owned by a (cross-origin) iframe: main
+                // frame registry misses and fetch fails (device
+                // 20:18, strategies B/C/E all dead). Ask every
+                // subframe first; the owning frame claims it and
+                // starts there (strategy A transfer to top), and
+                // native URL dedupe then rejects this delayed
+                // main-frame start. Only if nobody claims within
+                // 1.5 s does the main frame try itself.
+                "if(window.__shanevQueryFramesForBlob)" +
+                "window.__shanevQueryFramesForBlob(u,n);" +
+                "setTimeout(function(){" +
+                "__shanevStartBlobDownload(u,n,'navigation');" +
+                "},1500);" +
+                "return 'started-query-frames';}" +
+                "return 'missing-capture';})()"
         ) { result ->
             AppLog.log(
                 "download",
@@ -571,6 +595,21 @@ try{
   URL.createObjectURL=function(obj){
     var url=origCreate(obj);
     try{ if(obj instanceof Blob) remember(url,obj); }catch(e){}
+    // Iframe-owned blob: pre-register the Blob object itself in
+    // the top frame NOW, while this frame definitely lives. A
+    // later top-level navigation to the blob URL is handled in
+    // the main frame, whose registry would otherwise miss and
+    // whose fetch fails cross-origin/after revoke (device
+    // 20:18 htmlpreview iframe). Structured clone of a Blob is
+    // a reference to the same data, not a byte copy; top-frame
+    // retention is capped by remember() eviction.
+    try{
+      if(window.top!==window&&(obj instanceof Blob)&&
+          obj.size<=268435456){
+        window.top.postMessage({__shanevBlobRegister:1,
+          url:url,blob:obj},'*');
+      }
+    }catch(e){}
     return url;
   };
   URL.revokeObjectURL=function(url){
@@ -623,6 +662,38 @@ function transferToTop(id,url,name,via,blob){
   },1500);
   return true;
 }
+window.__shanevHasBlob=function(url){ return !!blobs[url]; };
+// Ask every subframe whether it owns this blob URL. The owning
+// frame claims it via the message listener below and starts the
+// download there, where registry/fetch actually work.
+window.__shanevQueryFramesForBlob=function(url,name){
+  function walk(w,depth){
+    if(depth>4) return;
+    var count=0;
+    try{ count=w.frames.length; }catch(e){ return; }
+    for(var i=0;i<count;i++){
+      var f=null;
+      try{ f=w.frames[i]; }catch(e){}
+      if(!f) continue;
+      try{ f.postMessage({__shanevBlobQuery:1,url:url,
+        name:name||''},'*'); }catch(e){}
+      walk(f,depth+1);
+    }
+  }
+  walk(window,0);
+};
+// Iframe about to navigate/unload (e.g. location.href=blobUrl,
+// which no hook intercepts): hand the newest registry blobs to
+// the top frame before this document dies.
+try{
+  window.addEventListener('beforeunload',function(){
+    if(window.top===window) return;
+    blobOrder.slice(-3).forEach(function(u){
+      try{ window.top.postMessage({__shanevBlobRegister:1,
+        url:u,blob:blobs[u]},'*'); }catch(e){}
+    });
+  });
+}catch(e){}
 window.__shanevStartBlobDownload=function(url,name,via){
   var registryBlob=blobs[url]||null;
   var isIframe=window.top!==window;
@@ -696,7 +767,51 @@ try{
   window.addEventListener('message',function(ev){
     try{
       var d=ev&&ev.data;
-      if(!d||d.__shanevBlobTransfer!==1) return;
+      if(!d) return;
+      if(d.__shanevBlobRegister===1){
+        if(window.top!==window) return;
+        var rb=d.blob;
+        if(rb&&typeof rb.size==='number'&&d.url&&
+            String(d.url).indexOf('blob:')===0){
+          remember(String(d.url),rb);
+          bridge.diag('blob-register',location.host);
+        }
+        return;
+      }
+      if(d.__shanevBlobQuery===1){
+        if(window.top===window) return;
+        var qurl=String(d.url||'');
+        var qname=String(d.name||'');
+        if(blobs[qurl]){
+          bridge.diag('blob-query-hit',location.host);
+          window.__shanevStartBlobDownload(qurl,qname,
+            'iframe-query');
+          return;
+        }
+        // Not in registry (created before capture, or worker):
+        // fetch from THIS frame while the URL may still live --
+        // blob URLs only resolve in their origin frame.
+        try{
+          var inner=qurl.indexOf('blob:')===0?
+            qurl.slice(5):'';
+          if(inner.indexOf(location.origin)===0){
+            fetch(qurl).then(function(r){
+              if(!r.ok) throw new Error('fetch-'+r.status);
+              return r.blob();
+            }).then(function(blob){
+              remember(qurl,blob);
+              bridge.diag('blob-query-fetch-hit',
+                location.host);
+              window.__shanevStartBlobDownload(qurl,qname,
+                'iframe-query');
+            }).catch(function(){
+              bridge.diag('blob-query-miss',location.host);
+            });
+          }
+        }catch(e){}
+        return;
+      }
+      if(d.__shanevBlobTransfer!==1) return;
       if(window.top!==window) return;
       var blob=d.blob;
       if(!blob||typeof blob.size!=='number'||
@@ -1340,7 +1455,7 @@ class FileDownloadBridge(
         // 1/min with a suppressed-count summary; download-ish
         // kinds always pass.
         val spammy = k in setOf(
-            "shadow-root", "frame", "worker"
+            "shadow-root", "frame", "worker", "blob-register"
         )
         if (spammy) {
             val key = "$k|$safe|$sourceLabel"

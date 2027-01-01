@@ -794,11 +794,14 @@ object DownloadStore {
                 .setOngoing(entry.status.active)
                 .setAutoCancel(!entry.status.active)
                 .apply {
-                    // Finished entries replace the progress one
-                    // under the same tag, then expire instead of
-                    // piling up in the shade forever.
-                    if (!entry.status.active) {
-                        setTimeoutAfter(120_000)
+                    // Success replaces the progress notification
+                    // under the same tag, then auto-dismisses
+                    // quickly instead of piling up in the shade.
+                    // Errors stay until the user acts on them.
+                    if (entry.status == DownloadStatus.DONE ||
+                        entry.status == DownloadStatus.CANCELLED
+                    ) {
+                        setTimeoutAfter(15_000)
                     }
                 }
             if (entry.status.active) {
