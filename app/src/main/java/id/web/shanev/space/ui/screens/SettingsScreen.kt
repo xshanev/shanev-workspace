@@ -1242,9 +1242,9 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
         )
     }
     if (showDownloads) {
-        id.web.shanev.space.ui.components.DownloadHistorySheet {
-            showDownloads = false
-        }
+        id.web.shanev.space.ui.components.DownloadHistorySheet(
+            onDismiss = { showDownloads = false }
+        )
     }
     if (showThemePicker) {
         OptionSheet(

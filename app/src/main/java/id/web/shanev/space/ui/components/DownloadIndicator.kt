@@ -1,6 +1,17 @@
 package id.web.shanev.space.ui.components
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -38,6 +48,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -66,7 +83,7 @@ fun DownloadIndicatorOverlay(modifier: Modifier = Modifier) {
     val visible = entries.filter { entry ->
         entry.status.active ||
             entry.status == DownloadStatus.ERROR ||
-            (entry.finishedAt != null && now - entry.finishedAt < 3_000)
+            (entry.finishedAt != null && now - entry.finishedAt < 3_600)
     }.take(3)
     if (visible.isEmpty()) return
     Column(
@@ -76,7 +93,9 @@ fun DownloadIndicatorOverlay(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         visible.forEach { entry ->
-            DownloadCard(entry)
+            androidx.compose.runtime.key(entry.id) {
+                DownloadCard(entry)
+            }
         }
     }
 }
@@ -85,50 +104,141 @@ fun DownloadIndicatorOverlay(modifier: Modifier = Modifier) {
 private fun DownloadCard(entry: DownloadEntry) {
     val palette = LocalShanevPalette.current
     val context = LocalContext.current
+    var shown by remember(entry.id) { mutableStateOf(false) }
+    LaunchedEffect(entry.id) { shown = true }
     if (entry.status == DownloadStatus.DONE) {
         LaunchedEffect(entry.id) {
-            delay(3_000)
+            // Auto-close success after ~3 s, with exit animation.
+            delay(2_650)
+            shown = false
+            delay(350)
             DownloadStore.dismiss(entry.id)
         }
     }
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(24.dp)
     val statusColor = when (entry.status) {
         DownloadStatus.DONE -> palette.success
         DownloadStatus.ERROR, DownloadStatus.STALLED -> palette.danger
         DownloadStatus.WAITING -> palette.textSecondary
         else -> palette.accent
     }
+    AnimatedVisibility(
+        visible = shown,
+        enter = slideInVertically(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            initialOffsetY = { it / 2 }
+        ) + fadeIn() + scaleIn(initialScale = 0.94f),
+        exit = slideOutVertically(
+            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            targetOffsetY = { it / 2 }
+        ) + fadeOut() + scaleOut(targetScale = 0.94f)
+    ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 18.dp, shape = shape,
+                ambientColor = Color.Black.copy(alpha = 0.35f),
+                spotColor = Color.Black.copy(alpha = 0.35f)
+            )
             .clip(shape)
-            .background(palette.surfaceRaised)
-            .border(1.5.dp, statusColor.copy(alpha = 0.55f), shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        palette.surfaceRaised.copy(alpha = 0.92f),
+                        palette.surface.copy(alpha = 0.88f)
+                    )
+                )
+            )
+            .border(
+                1.dp,
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.22f),
+                        statusColor.copy(alpha = 0.35f)
+                    )
+                ),
+                shape
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                painterResource(
-                    when (entry.status) {
-                        DownloadStatus.DONE -> R.drawable.ic_check
-                        DownloadStatus.ERROR,
-                        DownloadStatus.CANCELLED -> R.drawable.ic_x
-                        DownloadStatus.STALLED -> R.drawable.ic_timer
-                        else -> R.drawable.ic_download
+            Box(
+                modifier = Modifier.size(46.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val ringPct = entry.percent
+                if (entry.status.active && ringPct != null) {
+                    val animatedRing by animateFloatAsState(
+                        targetValue = ringPct / 100f,
+                        animationSpec = spring(
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "download-ring"
+                    )
+                    Canvas(modifier = Modifier.size(46.dp)) {
+                        val stroke = 3.dp.toPx()
+                        drawArc(
+                            color = statusColor.copy(alpha = 0.18f),
+                            startAngle = 0f, sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = Offset(stroke / 2, stroke / 2),
+                            size = Size(
+                                size.width - stroke,
+                                size.height - stroke
+                            ),
+                            style = Stroke(width = stroke)
+                        )
+                        drawArc(
+                            color = statusColor,
+                            startAngle = -90f,
+                            sweepAngle = 360f * animatedRing,
+                            useCenter = false,
+                            topLeft = Offset(stroke / 2, stroke / 2),
+                            size = Size(
+                                size.width - stroke,
+                                size.height - stroke
+                            ),
+                            style = Stroke(
+                                width = stroke, cap = StrokeCap.Round
+                            )
+                        )
                     }
-                ),
-                contentDescription = null,
-                tint = statusColor,
-                modifier = Modifier.size(24.dp)
-            )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(statusColor.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painterResource(
+                            when (entry.status) {
+                                DownloadStatus.DONE -> R.drawable.ic_check
+                                DownloadStatus.ERROR,
+                                DownloadStatus.CANCELLED -> R.drawable.ic_x
+                                DownloadStatus.STALLED -> R.drawable.ic_timer
+                                else -> R.drawable.ic_file_down
+                            }
+                        ),
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     entry.name,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -164,25 +274,36 @@ private fun DownloadCard(entry: DownloadEntry) {
         if (entry.status.active) {
             Spacer(Modifier.height(10.dp))
             val pct = entry.percent
-            if (pct != null) {
-                LinearProgressIndicator(
-                    progress = { pct / 100f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = statusColor,
-                    trackColor = palette.border
-                )
-            } else {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = statusColor,
-                    trackColor = palette.border
-                )
+            val animatedBar by animateFloatAsState(
+                targetValue = (pct ?: 0) / 100f,
+                animationSpec = spring(
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "download-bar"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(palette.border.copy(alpha = 0.55f))
+            ) {
+                if (pct != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedBar.coerceIn(0f, 1f))
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        statusColor.copy(alpha = 0.75f),
+                                        statusColor
+                                    )
+                                )
+                            )
+                    )
+                }
             }
         }
         Row(
@@ -227,16 +348,18 @@ private fun DownloadCard(entry: DownloadEntry) {
             }
         }
     }
+    }
 }
 
 @Composable
 private fun ActionChip(label: String, onClick: () -> Unit) {
     val palette = LocalShanevPalette.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
             .clip(shape)
             .background(palette.accent.copy(alpha = 0.16f))
+            .border(1.dp, palette.accent.copy(alpha = 0.25f), shape)
             .clickable(onClick = onClick)
             .heightIn(min = 44.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp)
