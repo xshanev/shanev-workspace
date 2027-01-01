@@ -273,7 +273,15 @@ fun WebsiteViewerScreen(
             onStage = { usageStage = it }
         ) { result ->
             usageLoading = false
-            result.onSuccess { usageSnapshot = it }
+            result.onSuccess { snap ->
+                usageSnapshot = snap
+                snap.meters.firstOrNull { m ->
+                    m.usedPercent != null
+                }?.usedPercent?.let { pct ->
+                    id.web.shanev.space.domain.UsageCache.save(
+                        context, account.id, pct)
+                }
+            }
                 .onFailure { e ->
                     usageError =
                         (e as? id.web.shanev.space.domain.UsageException)

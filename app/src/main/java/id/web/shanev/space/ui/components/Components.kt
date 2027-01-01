@@ -9,7 +9,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.remember
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -354,6 +358,36 @@ fun AccountCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        val ringContext = LocalContext.current
+        val usagePct = remember(account.id, website?.url) {
+            if (website?.url?.contains("muse.ai") == true) {
+                id.web.shanev.space.domain.UsageCache.percent(
+                    ringContext, account.id)
+            } else null
+        }
+        if (usagePct != null) {
+            Box(contentAlignment = Alignment.Center,
+                modifier = Modifier.size(34.dp)) {
+                Canvas(Modifier.size(34.dp)) {
+                    drawArc(color = palette.surfaceRaised,
+                        startAngle = -90f, sweepAngle = 360f,
+                        useCenter = false,
+                        style = Stroke(width = 3.5.dp.toPx(),
+                            cap = StrokeCap.Round))
+                    drawArc(color = palette.accent,
+                        startAngle = -90f,
+                        sweepAngle = 360f *
+                            (usagePct / 100f).coerceIn(0f, 1f),
+                        useCenter = false,
+                        style = Stroke(width = 3.5.dp.toPx(),
+                            cap = StrokeCap.Round))
+                }
+                Text("${usagePct.toInt()}%",
+                    fontSize = 9.sp, color = palette.textPrimary,
+                    fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(8.dp))
         }
         if (!account.notificationEnabled) {
             ShanevIcon(

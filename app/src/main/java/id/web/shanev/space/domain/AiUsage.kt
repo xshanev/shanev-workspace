@@ -324,14 +324,32 @@ object AiUsage {
                       [['five_hour', '5-hour session'],
                        ['seven_day', 'Weekly'],
                        ['seven_day_sonnet', 'Weekly Sonnet'],
-                       ['seven_day_opus', 'Weekly Opus']]
+                       ['seven_day_opus', 'Weekly Opus'],
+                       ['seven_day_cowork', 'Weekly Cowork'],
+                       ['seven_day_oauth_apps', 'Weekly OAuth apps']]
                       .forEach(function(p) {
                         var w = u[p[0]];
-                        if (w && typeof w.utilization === 'number') {
-                          meters.push({ label: p[1],
-                            usedPercent: w.utilization,
-                            resetsAtMs: isoMs(w.resets_at) });
+                        if (!w || typeof w !== 'object') return;
+                        var pct = [w.utilization, w.percent,
+                          w.used_percent, w.usage_percent,
+                          w.fraction_used].filter(function(v) {
+                            return typeof v === 'number' &&
+                              isFinite(v);
+                          })[0];
+                        if (pct == null && w.utilization == null &&
+                            !w.resets_at && !w.reset_at) {
+                          // Window exists but untouched: server
+                          // reports nulls, meaning 0% used.
+                          pct = 0;
                         }
+                        if (pct == null) return;
+                        if (pct <= 1 && w.fraction_used != null) {
+                          pct = pct * 100;
+                        }
+                        meters.push({ label: p[1],
+                          usedPercent: pct,
+                          resetsAtMs: isoMs(w.resets_at ||
+                            w.reset_at || w.resetsAt) });
                       });
                     }
                     if (!meters.length) {
@@ -391,14 +409,14 @@ object AiUsage {
                     meters: meters });
                 }).catch(function(e) { failErr(e, 'fetch'); });
             } else if (is('grok.com')) {
-              var kinds = ['DEFAULT', 'REASONING', 'DEEPSEARCH'];
+              var kinds = ['grok-3', 'grok-4', 'DEFAULT', 'REASONING', 'DEEPSEARCH'];
               stage('fetch');
               Promise.all(kinds.map(function(kind) {
                 attempt('POST /rest/rate-limits ' + kind);
                 return fetch('/rest/rate-limits', {
                   method: 'POST', credentials: 'include',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ requestKind: kind })
+                  body: JSON.stringify(kind.indexOf('grok') === 0 ? { modelName: kind } : { requestKind: kind })
                 }).then(function(r) {
                   attempt(kind + ' -> HTTP ' + r.status);
                   return r.ok ? r.json().then(function(j) {
@@ -416,8 +434,7 @@ object AiUsage {
                       !u.totalQueries) return;
                   var used = u.totalQueries - (u.remainingQueries || 0);
                   meters.push({
-                    label: kinds[i].charAt(0) +
-                      kinds[i].slice(1).toLowerCase() + ' queries',
+                    label: kinds[i] + ' queries',
                     usedPercent: used / u.totalQueries * 100,
                     detail: (u.remainingQueries || 0) + ' of ' +
                       u.totalQueries + ' left' +
