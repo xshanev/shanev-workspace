@@ -111,9 +111,7 @@ object ErrorReporter {
     fun githubIssueUrl(context: Context, title: String, detail: String): String {
         val report = buildReport(context, title, detail)
         val body = if (report.length <= 5500) report else
-            report.take(800) + "
-...[truncated, newest tail]...
-" +
+            report.take(800) + "\n...[truncated, newest tail]...\n" +
                 report.takeLast(4600)
         val enc = { value: String ->
             URLEncoder.encode(value, "UTF-8").replace("+", "%20")
