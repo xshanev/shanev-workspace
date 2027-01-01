@@ -151,6 +151,19 @@ fun BrowserScreen(
         mutableStateOf<Pair<String, android.webkit.GeolocationPermissions.Callback>?>(null)
     }
     var recreateCounter by remember { mutableIntStateOf(0) }
+    var compatPrompt by remember {
+        mutableStateOf<Pair<String, (Boolean) -> Unit>?>(null)
+    }
+    var customView by remember {
+        mutableStateOf<Pair<android.view.View,
+            WebChromeClient.CustomViewCallback>?>(null)
+    }
+    var popupView by remember { mutableStateOf<WebView?>(null) }
+    var jsDialog by remember {
+        mutableStateOf<Triple<String, String,
+            android.webkit.JsResult>?>(null)
+    }
+    var pendingInitialUrl by remember { mutableStateOf<String?>(null) }
     var browserFileCallback by remember {
         mutableStateOf<android.webkit.ValueCallback<Array<android.net.Uri>>?>(null)
     }
@@ -168,14 +181,22 @@ fun BrowserScreen(
     fun navigate(raw: String) {
         val input = raw.trim()
         if (input.isEmpty()) return
-        val target = when (val result = UrlValidator.normalize(input)) {
-            is UrlResult.Valid -> result.url
-            is UrlResult.Invalid -> engine.searchUrl(input)
-        }
         editingAddress = false
         barVisible = true
         keyboard?.hide()
-        webView?.loadUrl(target)
+        when (val action =
+            id.web.shanev.space.domain.AddressInput.resolve(input)) {
+            is id.web.shanev.space.domain.AddressAction.Load ->
+                webView?.loadUrl(action.url)
+            is id.web.shanev.space.domain.AddressAction.External ->
+                webView?.let { view ->
+                    id.web.shanev.space.browser.WebNavigation.handleScheme(
+                        context, view, android.net.Uri.parse(action.uri)
+                    )
+                }
+            is id.web.shanev.space.domain.AddressAction.Search ->
+                webView?.loadUrl(engine.searchUrl(action.query))
+        }
     }
 
     fun goHome() {
@@ -221,9 +242,17 @@ fun BrowserScreen(
 
     LaunchedEffect(initialUrl) {
         if (initialUrl != null) {
-            webView?.loadUrl(initialUrl)
+            // The WebView may not exist yet on first composition
+            // (external link / share target); hold until it does.
+            pendingInitialUrl = initialUrl
             onInitialUrlConsumed()
         }
+    }
+    LaunchedEffect(pendingInitialUrl, webView) {
+        val target = pendingInitialUrl ?: return@LaunchedEffect
+        val view = webView ?: return@LaunchedEffect
+        pendingInitialUrl = null
+        view.loadUrl(target)
     }
 
     DisposableEffect(Unit) {
@@ -377,6 +406,8 @@ fun BrowserScreen(
                             ErudaInjector.injectIfEnabled(
                                 view, latestSettings.erudaEnabled
                             )
+                            id.web.shanev.space.browser.WebCompat
+                                .inject(view)
                             view.evaluateJavascript(
                                 DevToolsStore.RESOURCE_TIMING_SCRIPT, null
                             )
@@ -573,33 +604,69 @@ fun BrowserScreen(
                             isUserGesture: Boolean,
                             resultMsg: Message
                         ): Boolean {
+                            // Live popup into the preview sheet so
+                            // window.opener/postMessage survive.
                             val temp = WebView(context)
                             ProfileManager.attach(temp, BROWSER_PROFILE_ID)
-                            temp.webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView,
-                                    request: WebResourceRequest
-                                ): Boolean {
-                                    previewUrl = request.url.toString()
-                                    temp.destroy()
-                                    return true
-                                }
-
-                                override fun onPageStarted(
-                                    view: WebView,
-                                    url: String?,
-                                    favicon: android.graphics.Bitmap?
-                                ) {
-                                    if (url != null && url != "about:blank") {
-                                        previewUrl = url
-                                        temp.destroy()
-                                    }
-                                }
-                            }
+                            WebViewSetup.configure(
+                                temp, latestSettings, desktopMode,
+                                BROWSER_PROFILE_ID
+                            )
+                            popupView = temp
+                            previewUrl = "about:blank"
                             val transport =
                                 resultMsg.obj as WebView.WebViewTransport
                             transport.webView = temp
                             resultMsg.sendToTarget()
+                            return true
+                        }
+
+                        override fun onShowCustomView(
+                            custom: android.view.View,
+                            callback: CustomViewCallback
+                        ) {
+                            customView = custom to callback
+                        }
+
+                        override fun onHideCustomView() {
+                            customView = null
+                        }
+
+                        override fun onJsAlert(
+                            view: WebView,
+                            url: String?,
+                            message: String?,
+                            result: android.webkit.JsResult
+                        ): Boolean {
+                            jsDialog = Triple(
+                                "alert", message ?: "", result
+                            )
+                            return true
+                        }
+
+                        override fun onJsConfirm(
+                            view: WebView,
+                            url: String?,
+                            message: String?,
+                            result: android.webkit.JsResult
+                        ): Boolean {
+                            jsDialog = Triple(
+                                "confirm", message ?: "", result
+                            )
+                            return true
+                        }
+
+                        override fun onJsBeforeUnload(
+                            view: WebView,
+                            url: String?,
+                            message: String?,
+                            result: android.webkit.JsResult
+                        ): Boolean {
+                            jsDialog = Triple(
+                                "confirm",
+                                message ?: "Leave this page?",
+                                result
+                            )
                             return true
                         }
                     }
@@ -613,6 +680,27 @@ fun BrowserScreen(
                     view.addJavascriptInterface(
                         id.web.shanev.space.browser.BlobDownloadBridge(context),
                         id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
+                    )
+                    id.web.shanev.space.browser.WebCompat.install(
+                        view, context,
+                        id.web.shanev.space.browser.WebCompatCallbacks(
+                            onSensorRequest = { result ->
+                                compatPrompt = "motion sensors" to result
+                            },
+                            onClipboardReadRequest = { result ->
+                                compatPrompt =
+                                    "read your clipboard" to result
+                            },
+                            onFullscreenRequest = { enter ->
+                                barVisible = !enter
+                            },
+                            onPipRequest = {
+                                (context as? android.app.Activity)?.let {
+                                    id.web.shanev.space.browser.PipState
+                                        .enter(it)
+                                }
+                            }
+                        )
                     )
                     view.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                         when {
@@ -1472,7 +1560,11 @@ fun BrowserScreen(
                     "camera"
                 android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
                     "microphone"
-                else -> "protected media"
+                android.webkit.PermissionRequest.RESOURCE_MIDI_SYSEX ->
+                    "MIDI devices"
+                android.webkit.PermissionRequest
+                    .RESOURCE_PROTECTED_MEDIA_ID -> "protected media"
+                else -> resource
             }
         }
         AlertDialog(
@@ -1558,6 +1650,82 @@ fun BrowserScreen(
         )
     }
 
+    compatPrompt?.let { (label, result) ->
+        AlertDialog(
+            onDismissRequest = {
+                compatPrompt = null
+                result(false)
+            },
+            title = { Text("Website permission") },
+            text = { Text("This site wants to use $label.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    compatPrompt = null
+                    result(true)
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    compatPrompt = null
+                    result(false)
+                }) { Text("Deny") }
+            }
+        )
+    }
+
+    jsDialog?.let { (kind, message, result) ->
+        AlertDialog(
+            onDismissRequest = {
+                jsDialog = null
+                result.cancel()
+            },
+            title = { Text(currentUrl?.let {
+                id.web.shanev.space.domain.UrlValidator.hostOf(it)
+            } ?: "Website") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = {
+                    jsDialog = null
+                    result.confirm()
+                }) { Text("OK") }
+            },
+            dismissButton = if (kind == "confirm") {
+                {
+                    TextButton(onClick = {
+                        jsDialog = null
+                        result.cancel()
+                    }) { Text("Cancel") }
+                }
+            } else null
+        )
+    }
+
+    customView?.let { (custom, callback) ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { callback.onCustomViewHidden() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        androidx.compose.ui.graphics.Color.Black
+                    )
+            ) {
+                AndroidView(
+                    factory = {
+                        (custom.parent as? android.view.ViewGroup)
+                            ?.removeView(custom)
+                        custom
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+
     previewUrl?.let { url ->
         LinkPreviewSheet(
             url = url,
@@ -1565,11 +1733,16 @@ fun BrowserScreen(
             devToolsKey = devToolsKey,
             settings = settings,
             desktopMode = desktopMode,
+            initialView = popupView,
             onExpand = { fullUrl ->
                 previewUrl = null
+                popupView = null
                 webView?.loadUrl(fullUrl)
             },
-            onDismiss = { previewUrl = null }
+            onDismiss = {
+                previewUrl = null
+                popupView = null
+            }
         )
     }
 

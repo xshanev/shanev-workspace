@@ -83,6 +83,8 @@ fun LinkPreviewSheet(
     settings: AppSettings,
     desktopMode: Boolean,
     websiteId: Long? = null,
+    /** Live popup WebView from window.open; loaded by its opener. */
+    initialView: WebView? = null,
     onExpand: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -92,6 +94,24 @@ fun LinkPreviewSheet(
     var currentUrl by remember(url) { mutableStateOf(url) }
     var progress by remember(url) { mutableIntStateOf(0) }
     var previewView by remember { mutableStateOf<WebView?>(null) }
+    var compatPrompt by remember {
+        mutableStateOf<Pair<String, (Boolean) -> Unit>?>(null)
+    }
+    var permissionRequest by remember {
+        mutableStateOf<android.webkit.PermissionRequest?>(null)
+    }
+    var geoRequest by remember {
+        mutableStateOf<Pair<String,
+            android.webkit.GeolocationPermissions.Callback>?>(null)
+    }
+    var jsDialog by remember {
+        mutableStateOf<Triple<String, String,
+            android.webkit.JsResult>?>(null)
+    }
+    var customView by remember {
+        mutableStateOf<Pair<android.view.View,
+            WebChromeClient.CustomViewCallback>?>(null)
+    }
 
     DisposableEffect(url) {
         onDispose {
@@ -183,14 +203,36 @@ fun LinkPreviewSheet(
             ) {
                 AndroidView(
                     factory = { ctx ->
-                        val view = WebView(ctx)
-                        if (profileId != null) {
-                            ProfileManager.attach(view, profileId)
+                        val view = initialView?.also { popup ->
+                            (popup.parent as? android.view.ViewGroup)
+                                ?.removeView(popup)
+                        } ?: WebView(ctx).also { fresh ->
+                            if (profileId != null) {
+                                ProfileManager.attach(fresh, profileId)
+                            }
                         }
                         WebViewSetup.configure(view, settings, desktopMode, profileId, websiteId)
                         view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
                         view.addJavascriptInterface(
                             DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
+                        )
+                        id.web.shanev.space.browser.WebCompat.install(
+                            view, context,
+                            id.web.shanev.space.browser
+                                .WebCompatCallbacks(
+                                    onSensorRequest = { result ->
+                                        compatPrompt =
+                                            "motion sensors" to result
+                                    },
+                                    onClipboardReadRequest = { result ->
+                                        compatPrompt =
+                                            "read your clipboard" to
+                                                result
+                                    },
+                                    onFullscreenRequest = { enter ->
+                                        if (enter) onExpand(currentUrl)
+                                    }
+                                )
                         )
                         view.removeJavascriptInterface(
                             id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
@@ -305,7 +347,12 @@ fun LinkPreviewSheet(
                                 view: WebView,
                                 url: String?
                             ) {
+                                if (url != null && url != "about:blank") {
+                                    currentUrl = url
+                                }
                                 WebViewSetup.flushCookies(profileId)
+                                id.web.shanev.space.browser.WebCompat
+                                    .inject(view)
                             }
 
                             override fun onReceivedError(
@@ -446,15 +493,18 @@ fun LinkPreviewSheet(
                                 request:
                                     android.webkit.PermissionRequest
                             ) {
-                                // Preview panel never grants sensitive
-                                // permissions; open full page to allow.
-                                request.deny()
-                                Toast.makeText(
-                                    context,
-                                    "Open the full page to allow " +
-                                        "camera/microphone.",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                // Ask, like the full surfaces; never
+                                // grant camera/mic silently.
+                                permissionRequest = request
+                            }
+
+                            override fun onPermissionRequestCanceled(
+                                request:
+                                    android.webkit.PermissionRequest
+                            ) {
+                                if (permissionRequest == request) {
+                                    permissionRequest = null
+                                }
                             }
 
                             override fun onGeolocationPermissionsShowPrompt(
@@ -462,12 +512,56 @@ fun LinkPreviewSheet(
                                 callback: android.webkit
                                     .GeolocationPermissions.Callback
                             ) {
-                                callback.invoke(origin, false, false)
-                                Toast.makeText(
-                                    context,
-                                    "Open the full page to allow location.",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                geoRequest = origin to callback
+                            }
+
+                            override fun onShowCustomView(
+                                custom: android.view.View,
+                                callback: CustomViewCallback
+                            ) {
+                                customView = custom to callback
+                            }
+
+                            override fun onHideCustomView() {
+                                customView = null
+                            }
+
+                            override fun onJsAlert(
+                                view: WebView,
+                                url: String?,
+                                message: String?,
+                                result: android.webkit.JsResult
+                            ): Boolean {
+                                jsDialog = Triple(
+                                    "alert", message ?: "", result
+                                )
+                                return true
+                            }
+
+                            override fun onJsConfirm(
+                                view: WebView,
+                                url: String?,
+                                message: String?,
+                                result: android.webkit.JsResult
+                            ): Boolean {
+                                jsDialog = Triple(
+                                    "confirm", message ?: "", result
+                                )
+                                return true
+                            }
+
+                            override fun onJsBeforeUnload(
+                                view: WebView,
+                                url: String?,
+                                message: String?,
+                                result: android.webkit.JsResult
+                            ): Boolean {
+                                jsDialog = Triple(
+                                    "confirm",
+                                    message ?: "Leave this page?",
+                                    result
+                                )
+                                return true
                             }
 
                             override fun onCreateWindow(
@@ -520,7 +614,9 @@ fun LinkPreviewSheet(
                             }
                         }
                         previewView = view
-                        view.loadUrl(url)
+                        // A popup view is already loading from its
+                        // opener; only fresh previews load here.
+                        if (initialView == null) view.loadUrl(url)
                         view
                     },
                     modifier = Modifier.fillMaxSize()
@@ -562,6 +658,177 @@ fun LinkPreviewSheet(
                 TextButton(onClick = { previewView?.reload() }) {
                     Text("Reload", color = palette.textSecondary)
                 }
+            }
+        }
+    }
+
+    compatPrompt?.let { (label, result) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                compatPrompt = null
+                result(false)
+            },
+            title = { Text("Website permission") },
+            text = { Text("This site wants to use $label.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    compatPrompt = null
+                    result(true)
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    compatPrompt = null
+                    result(false)
+                }) { Text("Deny") }
+            }
+        )
+    }
+
+    permissionRequest?.let { request ->
+        val names = request.resources.joinToString(", ") { resource ->
+            when (resource) {
+                android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                    "camera"
+                android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                    "microphone"
+                android.webkit.PermissionRequest.RESOURCE_MIDI_SYSEX ->
+                    "MIDI devices"
+                android.webkit.PermissionRequest
+                    .RESOURCE_PROTECTED_MEDIA_ID -> "protected media"
+                else -> resource
+            }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                request.deny()
+                permissionRequest = null
+            },
+            title = { Text("Website permission") },
+            text = {
+                Text("${request.origin.host} wants to use: $names.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val runtime = buildList {
+                        if (android.webkit.PermissionRequest
+                                .RESOURCE_VIDEO_CAPTURE in request.resources
+                        ) add(android.Manifest.permission.CAMERA)
+                        if (android.webkit.PermissionRequest
+                                .RESOURCE_AUDIO_CAPTURE in request.resources
+                        ) add(android.Manifest.permission.RECORD_AUDIO)
+                    }
+                    permissionRequest = null
+                    val activity = context as?
+                        id.web.shanev.space.MainActivity
+                    if (runtime.isEmpty() || activity == null) {
+                        request.grant(request.resources)
+                    } else {
+                        activity.requestRuntimePermissions(
+                            runtime.toTypedArray()
+                        ) { results ->
+                            if (results.values.all { it }) {
+                                request.grant(request.resources)
+                            } else {
+                                request.deny()
+                            }
+                        }
+                    }
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    request.deny()
+                    permissionRequest = null
+                }) { Text("Deny") }
+            }
+        )
+    }
+
+    geoRequest?.let { (origin, callback) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                callback.invoke(origin, false, false)
+                geoRequest = null
+            },
+            title = { Text("Location permission") },
+            text = { Text("$origin wants your location.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    geoRequest = null
+                    val activity = context as?
+                        id.web.shanev.space.MainActivity
+                    if (activity == null) {
+                        callback.invoke(origin, false, false)
+                    } else {
+                        activity.requestRuntimePermissions(
+                            arrayOf(
+                                android.Manifest.permission
+                                    .ACCESS_FINE_LOCATION
+                            )
+                        ) { results ->
+                            val granted = results.values.all { it }
+                            callback.invoke(origin, granted, granted)
+                        }
+                    }
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    callback.invoke(origin, false, false)
+                    geoRequest = null
+                }) { Text("Deny") }
+            }
+        )
+    }
+
+    jsDialog?.let { (kind, message, result) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                jsDialog = null
+                result.cancel()
+            },
+            title = { Text("Website") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = {
+                    jsDialog = null
+                    result.confirm()
+                }) { Text("OK") }
+            },
+            dismissButton = if (kind == "confirm") {
+                {
+                    TextButton(onClick = {
+                        jsDialog = null
+                        result.cancel()
+                    }) { Text("Cancel") }
+                }
+            } else null
+        )
+    }
+
+    customView?.let { (custom, callback) ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { callback.onCustomViewHidden() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        androidx.compose.ui.graphics.Color.Black
+                    )
+            ) {
+                AndroidView(
+                    factory = {
+                        (custom.parent as? android.view.ViewGroup)
+                            ?.removeView(custom)
+                        custom
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }

@@ -98,6 +98,24 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                     if (uris.isEmpty()) data.data?.let { uris.add(it) }
+                    // Keep read access alive for large/slow uploads:
+                    // some providers revoke the transient grant before
+                    // Chromium finishes reading ("could not read file").
+                    val flags = data.flags and
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    uris.forEach { uri ->
+                        runCatching {
+                            contentResolver.takePersistableUriPermission(
+                                uri, flags
+                            )
+                        }
+                        runCatching {
+                            grantUriPermission(
+                                packageName, uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                    }
                 }
                 id.web.shanev.space.browser.FileChooserController.complete(
                     if (uris.isEmpty()) null else uris.toTypedArray()
@@ -247,12 +265,38 @@ class MainActivity : FragmentActivity() {
 
     private fun Intent?.toDeepLink(): DeepLink? {
         if (this == null) return null
+        // Notification taps keep priority and their exact behaviour.
         val accountId = getLongExtra(NotificationPoster.EXTRA_ACCOUNT_ID, -1L)
-        if (accountId <= 0) return null
-        return DeepLink(
-            accountId = accountId,
-            sourceUrl = getStringExtra(NotificationPoster.EXTRA_SOURCE_URL),
-            notificationId = getLongExtra(NotificationPoster.EXTRA_NOTIFICATION_ID, -1L)
-        )
+        if (accountId > 0) {
+            return DeepLink(
+                accountId = accountId,
+                sourceUrl = getStringExtra(
+                    NotificationPoster.EXTRA_SOURCE_URL
+                ),
+                notificationId = getLongExtra(
+                    NotificationPoster.EXTRA_NOTIFICATION_ID, -1L
+                )
+            )
+        }
+        return when (action) {
+            Intent.ACTION_VIEW -> {
+                val url = dataString
+                if (url != null &&
+                    (url.startsWith("http://", true) ||
+                        url.startsWith("https://", true))
+                ) {
+                    DeepLink(-1L, null, -1L, browserUrl = url)
+                } else null
+            }
+            Intent.ACTION_SEND -> {
+                val text = getStringExtra(Intent.EXTRA_TEXT)
+                val url = id.web.shanev.space.domain.AddressInput
+                    .extractUrl(text)
+                // No URL in the shared text: still open the Browser
+                // tab (empty string = start page).
+                DeepLink(-1L, null, -1L, browserUrl = url ?: "")
+            }
+            else -> null
+        }
     }
 }

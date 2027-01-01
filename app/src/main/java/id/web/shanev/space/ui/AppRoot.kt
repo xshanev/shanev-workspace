@@ -94,7 +94,9 @@ import id.web.shanev.space.util.UpdateChecker
 data class DeepLink(
     val accountId: Long,
     val sourceUrl: String?,
-    val notificationId: Long
+    val notificationId: Long,
+    /** External http(s) link / share target: open in Browser tab. */
+    val browserUrl: String? = null
 )
 
 private sealed interface Route {
@@ -221,6 +223,15 @@ private fun MainContent(
 
     LaunchedEffect(deepLink) {
         val link = deepLink ?: return@LaunchedEffect
+        if (link.browserUrl != null) {
+            route = Route.Main
+            tab = MainTab.BROWSER
+            if (link.browserUrl.isNotEmpty()) {
+                browserInitialUrl = link.browserUrl
+            }
+            onDeepLinkConsumed()
+            return@LaunchedEffect
+        }
         if (link.notificationId > 0) {
             viewModel.markNotificationRead(link.notificationId)
         }

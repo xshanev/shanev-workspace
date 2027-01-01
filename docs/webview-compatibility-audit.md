@@ -30,8 +30,8 @@ product with its own limits (section "Platform limitations").
 | Camera/mic (WebRTC) | Supported | Ask-first dialog + Android runtime permission; per-site auto-allow opt-in |
 | Geolocation | Supported | `setGeolocationEnabled(true)`, per-origin prompt |
 | Notifications | Partial | In-page Notification shim while page open + badge polling; no Web Push while closed |
-| Clipboard | Partial | Async clipboard in secure contexts per Chromium policy; no extra bridge |
-| Web Share | Not supported | `navigator.share` absent in WebView; not spoofed |
+| Clipboard | Supported | `navigator.clipboard.writeText` to system clipboard; `readText` only after user approval (WebCompat bridge) |
+| Web Share | Supported | `navigator.share`/`canShare` backed by the Android share sheet |
 | Google Sign-In / FedCM | Partial | Generic Chrome-like UA (no device model); FedCM not available in WebView, sites must fall back |
 | Captcha | Best effort | JS + cookies + generic UA; some providers still challenge WebView |
 | Desktop mode / viewport | Supported | Desktop UA preset, wide viewport, no overview zoom |
@@ -80,11 +80,90 @@ product with its own limits (section "Platform limitations").
     Settings gained Latest log + Last crash dialogs with the same
     actions. `latest.log` is a capped (256 KB) sanitized ring buffer.
 
+## Browser-support overhaul (2027-01-01, unreleased)
+
+Triggered by muse.ai console warnings and "normal browser use does
+not work" reports. Installed on all three surfaces (account viewer,
+Browser tab, link preview) via `WebCompat` + shared navigation policy:
+
+- **Web API shims with real native backing**: Web Share (share sheet),
+  async clipboard write / user-approved read, `navigator.vibrate`,
+  Wake Lock (`FLAG_KEEP_SCREEN_ON`), `navigator.permissions.query`
+  honest states, Storage Access API, element fullscreen fallback,
+  video PiP fallback to activity PiP, Notification stub (denied) only
+  where the real shim is absent.
+- **Motion sensors**: `DeviceOrientationEvent.requestPermission()` and
+  `deviceorientation`/`devicemotion` listeners stream SensorManager
+  accelerometer/magnetometer/gyroscope as synthetic events (~10 Hz),
+  only after the user approves in a dialog, stopped when listeners are
+  removed or native events prove WebView support works. This answers
+  the muse.ai "accelerometer is not allowed in this document" class
+  of failure for pages that listen for orientation.
+- **Permissions**: camera/mic/protected-media/MIDI all prompt (preview
+  included; it used to deny silently), geolocation prompts everywhere,
+  auto-allow covers protected media + MIDI (no runtime permission).
+  HTML5 video fullscreen (`onShowCustomView`) and JS
+  alert/confirm/beforeunload dialogs now exist on Browser + preview.
+- **Links**: http/https/about/data load in-page; blob downloads;
+  `intent://` with component stripped + fallback; tel/mailto/sms/geo/
+  market and known app schemes go to the system; unknown custom
+  schemes launch only if an installed app resolves them (never an
+  explicit component); file/content/javascript/chrome stay blocked.
+  `window.open`/`target=_blank` popups stay alive into the preview
+  sheet, preserving `window.opener`, POST bodies and postMessage.
+- **Address bar**: domains, localhost, private/public IPs, IPv6,
+  ports, path/query/fragment (fragment preserved), IDN→punycode,
+  scheme-relative URLs, percent-encoding of spaces/non-ASCII, custom
+  schemes handed to the OS; only phrases become searches
+  (`AddressInput`, unit-tested). Local/private targets default http.
+- **External entry**: manifest VIEW+BROWSABLE http/https and SEND
+  text/plain share target; links/shared text open in the Browser tab
+  (URL extracted from shared text); notification deep links unchanged;
+  `onNewIntent` (singleTop) handled; initial URL held until the
+  Browser WebView exists.
+- **Files**: picker grants are persisted (`takePersistableUriPermission`
+  + self grant) so slow/large uploads do not lose read access
+  mid-upload ("could not read the file"); accept/multiple/capture via
+  `FileChooserParams.createIntent()` on every surface.
+- **WebSettings**: UTF-8 default encoding, network images/loads on,
+  text autosizing, high render priority, focusable WebViews, plus the
+  existing JS/DOM/DB/cache/zoom/wide-viewport/mixed-content/safe-
+  browsing/geolocation/content-access/multiple-windows/darkening-off/
+  third-party-cookies/service-worker set. WebView debugging stays
+  debug-build only.
+
+### Console warnings that come from the site, not the app
+
+These muse.ai warnings are harmless and cannot be fixed by any
+browser embedding the page; they describe the site's own headers:
+
+- `Permissions-Policy header: Unrecognized feature: bluetooth/hid/usb/
+  serial/xr-spatial-tracking/…` — the site lists policy tokens this
+  Chromium version does not know; unknown tokens are ignored. It also
+  means those device APIs are not available to the page (see limits).
+- `resource …muse-logo.svg was preloaded but not used` — site preload
+  hint waste; no functional impact.
+- `Unrecognized Content-Security-Policy directive navigate-to/webrtc`
+  — site CSP uses directives Chromium dropped/never shipped; ignored.
+- `iframe allow-scripts + allow-same-origin can escape sandboxing` —
+  site iframe configuration warning.
+- `Origin-Agent-Cluster … site-keyed` — site header inconsistency.
+- `CVM frame handshake stalled` — the site's embedded frame did not
+  finish its own handshake in time; third-party cookies, popups,
+  storage access and JS bridges on our side are all enabled for it,
+  but the frame's internal protocol is the site's.
+
 ## Platform limitations (not fixable in app code)
 
 - No Web Push / service-worker push while the app is closed.
-- No FedCM, no Web Share API, no Chrome extensions, no payment
-  handler parity with Chrome.
+- No FedCM / Credential Management parity, no Chrome extensions, no
+  payment handler parity with Chrome. Web Bluetooth, WebUSB, WebHID
+  and Web Serial do not exist in Android WebView at all — a site
+  listing them in Permissions-Policy cannot use them here.
+- A site's own Permissions-Policy header cannot be rewritten from
+  WebView; sensor events are supplied synthetically after user
+  approval, but policy-blocked APIs (camera/mic in cross-origin
+  iframes without `allow=`, etc.) remain the site's decision.
 - `window.opener` popup contracts (some OAuth/payment flows) cannot
   be fully emulated with a preview panel.
 - Web SQL removed by Chromium; sites depending on it cannot work.
@@ -121,3 +200,71 @@ product with its own limits (section "Platform limitations").
   mic prompt in Browser, renderer kill recovery, crash dialog on
   next launch, Settings Latest log export/copy/share, GitHub issue
   URL opens prefilled without secrets.
+
+## Internet verification round (2027-01-01)
+
+Checked against official Android/Chromium documentation, then gaps
+implemented. Sources:
+
+- Android Developers, passkey implementation choices (WebView needs
+  AndroidX WebKit 1.12+ + Credential Manager deps, feature check,
+  `setWebAuthenticationSupport`):
+  https://developer.android.com/identity/passkeys/architecture
+- Android Developers, Jetpack WebKit overview (WebAuthn):
+  https://developer.android.com/develop/ui/views/layout/webapps/jetpack-webkit-overview
+- Android Developers, WebSettingsCompat (FOR_APP vs FOR_BROWSER):
+  https://developer.android.google.cn/reference/androidx/webkit/WebSettingsCompat
+- Android Developers, in-app browsing WebView vs Custom Tabs
+  (Custom Tabs share the browser session; WebView is sandboxed —
+  per-account isolation requires WebView, so Custom Tabs are only an
+  external-open option, never the account surface):
+  https://developer.android.com/develop/ui/views/layout/webapps/in-app-browsing-embedded-web
+- Android Developers, CookieManager (third-party cookies default off
+  for targetSdk >= Lollipop, per-WebView policy):
+  https://Developer.android.com/reference/kotlin/android/webkit/CookieManager
+- Google Developers, WebView click behavior (no tabbed browsing, no
+  custom schemes, no Google/Facebook sign-in support in WebView;
+  override shouldOverrideUrlLoading):
+  https://developers.google.com/admob/android/browser/webview/click-behavior
+- Chromium source, APIs not exposed in WebView (bluetooth, hid, usb,
+  serial, xr, mediaSession, permissions, share, WebAuthn default,
+  WebOTP, PiP API, file system, payments, speech synthesis):
+  https://chromium.googlesource.com/chromium/src/+/559c81fe6af735695a8395549adcd672a2c091ff/android_webview/tools/system_webview_shell/test/data/webexposed/not-webview-exposed.txt
+- Chrome for Developers, WebGPU in WebView (on by default in modern
+  WebView, Android 121+; no action needed):
+  https://developer.chrome.com/blog/new-in-webgpu-157-160
+- Android Developers, WebView API (createPrintDocumentAdapter,
+  setDownloadListener; JS cannot trigger printing by itself):
+  https://developer.android.com/reference/android/webkit/WebView
+
+### Newly implemented from this round
+
+| API | Implementation |
+|---|---|
+| Passkeys / WebAuthn | `WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER` guarded by feature check + `androidx.credentials` 1.6.0 + play-services-auth. Relying-party/privileged rules may still limit some sites; not claimed universal. |
+| `window.print()` | Shim -> Android `PrintManager` + `createPrintDocumentAdapter` on every surface. |
+| File System Access (`showOpenFilePicker`/`showDirectoryPicker`/`showSaveFilePicker`) | Real file picker returning File handles; save picker collects writable chunks and downloads the blob. No persistent handle/origin-private FS parity claimed. |
+| Speech synthesis | Shim -> Android `TextToSpeech` (lang/rate/pitch). |
+| Speech recognition | Shim -> Android `SpeechRecognizer` (needs mic permission granted to the app; single-shot). |
+| Media Session | Shim -> Android `MediaSession` metadata/playback state; system play/pause/next/previous/stop dispatch back to page handlers. |
+
+### Verified already supported (no change needed)
+
+JS/DOM/IndexedDB/WebSocket/fetch/service workers/WebAssembly/WebGL/
+WebGPU (modern WebView)/WebRTC camera-mic with permission prompt/
+geolocation prompt/fullscreen video/PiP fallback/sensors shim/share/
+clipboard/vibrate/wake lock/storage access/third-party cookies
+configurable per profile/downloads http+blob+data/file upload all
+surfaces/popups alive/intent+custom schemes/address-bar URL parsing/
+external VIEW+BROWSABLE and SEND share target.
+
+### Impossible in Android WebView (documented, not faked)
+
+Web Bluetooth, WebUSB, WebHID, Web Serial, WebXR, Web NFC, FedCM,
+Web Push while closed, Payment Request handler parity, Contact
+Picker, EyeDropper, Idle Detection, Local Font Access, Window
+Management, Chrome extensions, Google/Facebook native sign-in inside
+WebView (sites must offer web flow), rewriting a site's
+Permissions-Policy/CSP headers. Custom Tabs would gain browser
+session/features but destroy per-account isolation, so they are not
+used for account surfaces.

@@ -324,6 +324,16 @@ fun WebsiteViewerScreen(
     var permissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
     var geoRequest by remember { mutableStateOf<GeoRequest?>(null) }
     var httpAuthRequest by remember { mutableStateOf<HttpAuthRequest?>(null) }
+    // WebCompat prompts (motion sensors / clipboard read) and the
+    // HTML5 video fullscreen custom view.
+    var compatPrompt by remember {
+        mutableStateOf<Pair<String, (Boolean) -> Unit>?>(null)
+    }
+    var customView by remember {
+        mutableStateOf<Pair<android.view.View,
+            WebChromeClient.CustomViewCallback>?>(null)
+    }
+    var popupView by remember { mutableStateOf<WebView?>(null) }
 
     val latestAccount by rememberUpdatedState(account)
     val latestWebsite by rememberUpdatedState(website)
@@ -605,7 +615,10 @@ fun WebsiteViewerScreen(
                 ) {
                     view.evaluateJavascript(WebNotificationBridge.SHIM_SCRIPT, null)
                 }
-                if (s.javaScriptEnabled) applyAutoApprove(view)
+                if (s.javaScriptEnabled) {
+                    id.web.shanev.space.browser.WebCompat.inject(view)
+                    applyAutoApprove(view)
+                }
             }
 
             override fun doUpdateVisitedHistory(
@@ -796,6 +809,10 @@ fun WebsiteViewerScreen(
                     when (resource) {
                         PermissionRequest.RESOURCE_VIDEO_CAPTURE -> auto.camera
                         PermissionRequest.RESOURCE_AUDIO_CAPTURE -> auto.microphone
+                        // No Android runtime permission behind these;
+                        // auto-allow covers them so DRM/MIDI sites work.
+                        PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> true
+                        PermissionRequest.RESOURCE_MIDI_SYSEX -> true
                         else -> false
                     }
                 }
@@ -884,29 +901,17 @@ fun WebsiteViewerScreen(
             ): Boolean {
                 // target=_blank / window.open appears as a preview panel in
                 // the same account session, with a full-page action.
+                // Keep the popup WebView alive and hand it to the
+                // preview sheet: window.opener, POST bodies and
+                // postMessage completion survive (OAuth/payment).
                 val temp = WebView(context)
                 ProfileManager.attach(temp, account.profileId)
-                temp.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView,
-                        request: WebResourceRequest
-                    ): Boolean {
-                        previewUrl = request.url.toString()
-                        temp.destroy()
-                        return true
-                    }
-
-                    override fun onPageStarted(
-                        view: WebView,
-                        url: String?,
-                        favicon: android.graphics.Bitmap?
-                    ) {
-                        if (url != null && url != "about:blank") {
-                            previewUrl = url
-                            temp.destroy()
-                        }
-                    }
-                }
+                WebViewSetup.configure(
+                    temp, latestSettings, desktopMode, account.profileId,
+                    website.id
+                )
+                popupView = temp
+                previewUrl = "about:blank"
                 val transport = resultMsg.obj as WebView.WebViewTransport
                 transport.webView = temp
                 resultMsg.sendToTarget()
@@ -916,6 +921,18 @@ fun WebsiteViewerScreen(
                 // window.close() from the page closes the viewer,
                 // like closing the tab in a browser.
                 if (window === view) onClose()
+            }
+
+            override fun onShowCustomView(
+                custom: android.view.View,
+                callback: CustomViewCallback
+            ) {
+                // HTML5 video fullscreen.
+                customView = custom to callback
+            }
+
+            override fun onHideCustomView() {
+                customView = null
             }
 
             override fun onJsBeforeUnload(
@@ -995,6 +1012,23 @@ fun WebsiteViewerScreen(
                 }
             ),
             WebNotificationBridge.BRIDGE_NAME
+        )
+        id.web.shanev.space.browser.WebCompat.install(
+            view, context,
+            id.web.shanev.space.browser.WebCompatCallbacks(
+                onSensorRequest = { result ->
+                    compatPrompt = "motion sensors" to result
+                },
+                onClipboardReadRequest = { result ->
+                    compatPrompt = "read your clipboard" to result
+                },
+                onFullscreenRequest = { enter -> fullscreen = enter },
+                onPipRequest = {
+                    activity?.let {
+                        id.web.shanev.space.browser.PipState.enter(it)
+                    }
+                }
+            )
         )
         view.removeJavascriptInterface(AutoApproveBridge.BRIDGE_NAME)
         view.addJavascriptInterface(
@@ -2095,12 +2129,76 @@ fun WebsiteViewerScreen(
             settings = settings,
             desktopMode = desktopMode,
             websiteId = website.id,
+            initialView = popupView,
             onExpand = { fullUrl ->
                 previewUrl = null
                 webView?.loadUrl(fullUrl)
             },
-            onDismiss = { previewUrl = null }
+            onDismiss = {
+                previewUrl = null
+                popupView = null
+            }
         )
+    }
+
+    compatPrompt?.let { (label, result) ->
+        AlertDialog(
+            onDismissRequest = {
+                compatPrompt = null
+                result(false)
+            },
+            containerColor = palette.surfaceRaised,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Website permission",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    "This site wants to use $label.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    compatPrompt = null
+                    result(true)
+                }) { Text("Allow", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    compatPrompt = null
+                    result(false)
+                }) { Text("Deny", color = palette.textSecondary) }
+            }
+        )
+    }
+
+    customView?.let { (custom, callback) ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { callback.onCustomViewHidden() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(androidx.compose.ui.graphics.Color.Black)
+            ) {
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = {
+                        (custom.parent as? ViewGroup)?.removeView(custom)
+                        custom
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
     }
 
     if (showDevTools) {

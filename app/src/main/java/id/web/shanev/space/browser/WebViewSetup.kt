@@ -96,12 +96,26 @@ object WebViewSetup {
             WebView.RENDERER_PRIORITY_IMPORTANT, false
         )
         view.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
+        view.scrollBarStyle = android.view.View.SCROLLBARS_INSIDE_OVERLAY
+        view.overScrollMode = android.view.View.OVER_SCROLL_IF_CONTENT_SCROLLS
         view.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
             domStorageEnabled = true
             databaseEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
             loadsImagesAutomatically = true
+            blockNetworkImage = false
+            blockNetworkLoads = false
+            defaultTextEncodingName = "UTF-8"
+            defaultFontSize = 16
+            defaultFixedFontSize = 13
+            minimumFontSize = 1
+            @Suppress("DEPRECATION")
+            setRenderPriority(WebSettings.RenderPriority.HIGH)
+            // Text autosizing / layout like Chrome mobile.
+            layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
             @Suppress("DEPRECATION")
@@ -131,6 +145,19 @@ object WebViewSetup {
             safeBrowsingEnabled = true
             userAgentString =
                 resolveUserAgent(settings, desktopMode, websiteId)
+        }
+        // Passkeys / WebAuthn: default is NONE (API hidden). Shanev is
+        // a browser for arbitrary sites, so request FOR_BROWSER; the
+        // Credential Manager bridge comes from androidx.credentials.
+        // Sites still decide; privileged/asset-links rules may limit
+        // some relying parties (documented in the audit).
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+            runCatching {
+                WebSettingsCompat.setWebAuthenticationSupport(
+                    view.settings,
+                    WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER
+                )
+            }
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)

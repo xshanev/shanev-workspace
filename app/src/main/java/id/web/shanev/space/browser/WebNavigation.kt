@@ -20,8 +20,19 @@ import android.widget.Toast
  */
 object WebNavigation {
 
-    private val EXTERNAL_SCHEMES =
-        setOf("tel", "mailto", "sms", "smsto", "geo", "market")
+    private val EXTERNAL_SCHEMES = setOf(
+        "tel", "mailto", "sms", "smsto", "geo", "market", "whatsapp",
+        "tg", "signal", "zoommtg", "zoomus", "skype", "facetime",
+        "bitcoin", "ethereum", "upi", "spotify", "fb", "instagram",
+        "twitter", "line", "viber", "weixin", "alipays", "kakao",
+        "gojek", "grab", "ovo", "dana", "shopeeid", "tokopedia"
+    )
+
+    /** Schemes that must never leave the WebView / launch components. */
+    private val BLOCKED_SCHEMES = setOf(
+        "file", "content", "javascript", "chrome", "devtools",
+        "view-source", "filesystem", "res", "android-app"
+    )
 
     /**
      * Hosts that run sign-in flows. A user tap that leaves the site for
@@ -56,7 +67,12 @@ object WebNavigation {
     fun handleScheme(context: Context, view: WebView, uri: Uri): Boolean {
         val scheme = uri.scheme?.lowercase()
         return when (scheme) {
-            "http", "https", "about" -> false
+            "http", "https", "about", "data" -> false
+            "blob" -> {
+                // Top-level blob navigation is a download in practice.
+                BlobDownload.start(view, uri.toString(), null, null)
+                true
+            }
             "intent" -> {
                 runCatching {
                     val intent = Intent.parseUri(
@@ -99,13 +115,60 @@ object WebNavigation {
                 }
                 true
             }
-            else -> {
+            in BLOCKED_SCHEMES -> {
                 Toast.makeText(
                     context, "Blocked an unsupported link type.",
                     Toast.LENGTH_SHORT
                 ).show()
                 true
             }
+            else -> {
+                // Unknown custom scheme (banking, transit, game deep
+                // links…): a normal browser offers it to the installed
+                // app. Only launch when something resolves, never an
+                // explicit component chosen by the page.
+                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    component = null
+                    selector = null
+                }
+                if (intent.resolveActivity(context.packageManager) != null) {
+                    runCatching { context.startActivity(intent) }
+                        .onFailure {
+                            Toast.makeText(
+                                context, "No app can open this link.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                } else {
+                    Toast.makeText(
+                        context, "No app can open this link.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                true
+            }
         }
+    }
+}
+
+/**
+ * Hands a live popup WebView (window.open / target=_blank) to the
+ * preview sheet so window.opener, POST bodies and the opener's
+ * postMessage channel survive, instead of destroying the popup and
+ * re-loading its URL in a fresh view.
+ */
+object PopupHolder {
+    var pendingView: WebView? = null
+
+    fun offer(view: WebView) {
+        pendingView?.destroy()
+        pendingView = view
+    }
+
+    fun take(): WebView? {
+        val view = pendingView
+        pendingView = null
+        return view
     }
 }

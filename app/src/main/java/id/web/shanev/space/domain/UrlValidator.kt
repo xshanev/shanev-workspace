@@ -19,50 +19,130 @@ sealed interface UrlResult {
 object UrlValidator {
 
     fun normalize(rawInput: String): UrlResult {
-        val input = rawInput.trim()
+        var input = rawInput.trim()
         if (input.isEmpty()) return UrlResult.Invalid("Enter a website address.")
-        if (input.any { it.isWhitespace() }) {
-            return UrlResult.Invalid("The address cannot contain spaces.")
-        }
-        val withScheme = when {
-            input.startsWith("https://", ignoreCase = true) -> input
-            input.startsWith("http://", ignoreCase = true) -> input
-            "://" in input -> return UrlResult.Invalid("Only http and https websites are supported.")
-            else -> "https://$input"
-        }
-        val uri = try {
-            URI(withScheme)
-        } catch (e: Exception) {
-            return UrlResult.Invalid("That does not look like a valid address.")
-        }
-        val scheme = uri.scheme?.lowercase()
-        if (scheme != "https" && scheme != "http") {
+        if (input.startsWith("//")) input = "https:$input"
+        val schemeMatch = Regex(
+            "^([a-zA-Z][a-zA-Z0-9+.-]*)://(.*)$", RegexOption.DOT_MATCHES_ALL
+        ).find(input)
+        val explicitScheme = schemeMatch?.groupValues?.get(1)?.lowercase()
+        if (explicitScheme != null && explicitScheme != "http" &&
+            explicitScheme != "https"
+        ) {
             return UrlResult.Invalid("Only http and https websites are supported.")
         }
-        if (uri.userInfo != null) {
+        if (explicitScheme == null &&
+            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(input) &&
+            !looksLikeHostPort(input)
+        ) {
+            return UrlResult.Invalid("Only http and https websites are supported.")
+        }
+        val rest = schemeMatch?.groupValues?.get(2) ?: input
+        val authority = rest.substringBefore('/').substringBefore('?')
+            .substringBefore('#')
+        val tail = rest.removePrefix(authority)
+        if (authority.contains('@')) {
             return UrlResult.Invalid("Remove the username/password from the address.")
         }
-        val rawHost = uri.host ?: return UrlResult.Invalid("The address is missing a host name.")
-        val host = try {
-            IDN.toASCII(rawHost).lowercase()
-        } catch (e: Exception) {
-            return UrlResult.Invalid("That host name is not valid.")
+        val isIpv6 = authority.startsWith("[")
+        val hostRaw: String
+        val port: Int
+        if (isIpv6) {
+            val close = authority.indexOf(']')
+            if (close < 0) return UrlResult.Invalid("That host name is not valid.")
+            hostRaw = authority.substring(1, close)
+            val portPart = authority.substring(close + 1)
+            port = when {
+                portPart.isEmpty() -> -1
+                portPart.startsWith(":") ->
+                    portPart.drop(1).toIntOrNull()
+                        ?: return UrlResult.Invalid("That port is not valid.")
+                else -> return UrlResult.Invalid("That address is not valid.")
+            }
+        } else {
+            hostRaw = authority.substringBeforeLast(':')
+                .ifEmpty { authority }
+            val portPart = if (authority.contains(':')) {
+                authority.substringAfterLast(':')
+            } else ""
+            port = when {
+                portPart.isEmpty() -> -1
+                else -> portPart.toIntOrNull()
+                    ?: return UrlResult.Invalid("That port is not valid.")
+            }
         }
-        if (!isPlausibleHost(host)) {
-            return UrlResult.Invalid("That host name is not valid.")
-        }
-        val port = uri.port
         if (port != -1 && port !in 1..65535) {
             return UrlResult.Invalid("That port is not valid.")
         }
-        val path = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
-        val query = uri.rawQuery?.let { "?$it" } ?: ""
+        val host = try {
+            IDN.toASCII(hostRaw.trimEnd('.')).lowercase()
+        } catch (e: Exception) {
+            return UrlResult.Invalid("That host name is not valid.")
+        }
+        val hasPortOrPath = port != -1 || tail.startsWith("/")
+        if (!isPlausibleHost(host, isIpv6, hasPortOrPath)) {
+            return UrlResult.Invalid("That host name is not valid.")
+        }
+        // Local / private targets default to http like Chrome; public
+        // hosts default to https.
+        val scheme = explicitScheme ?: if (isLocalHost(host)) "http" else "https"
+        val hostPart = if (isIpv6) "[$host]" else host
         val portPart = if (port == -1) "" else ":$port"
+        val pathAndQuery = encodeTail(
+            when {
+                tail.isEmpty() -> "/"
+                tail.startsWith("?") || tail.startsWith("#") -> "/$tail"
+                else -> tail
+            }
+        )
         return UrlResult.Valid(
-            url = "$scheme://$host$portPart$path$query",
+            url = "$scheme://$hostPart$portPart$pathAndQuery",
             host = host,
             isHttps = scheme == "https"
         )
+    }
+
+    private fun looksLikeHostPort(input: String): Boolean {
+        val beforeColon = input.substringBefore(':')
+        val afterColon = input.substringAfter(':', "")
+        return afterColon.firstOrNull()?.isDigit() == true &&
+            (beforeColon.equals("localhost", ignoreCase = true) ||
+                beforeColon.contains('.') ||
+                beforeColon.all { it.isDigit() || it == '.' })
+    }
+
+    private fun isLocalHost(host: String): Boolean {
+        if (host == "localhost" || host == "::1" || host.endsWith(".local")) {
+            return true
+        }
+        val parts = host.split('.').map { it.toIntOrNull() }
+        if (parts.size == 4 && parts.all { it != null }) {
+            val a = parts[0]!!; val b = parts[1]!!
+            return a == 127 || a == 10 || (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) || a == 0
+        }
+        return !host.contains('.')
+    }
+
+    /** Percent-encode spaces / non-ASCII in path, query and fragment. */
+    private fun encodeTail(tail: String): String {
+        val sb = StringBuilder()
+        for (ch in tail) {
+            when {
+                ch == ' ' -> sb.append("%20")
+                ch.code > 127 || ch == '"' || ch == '<' || ch == '>' -> {
+                    for (byte in ch.toString().toByteArray(Charsets.UTF_8)) {
+                        sb.append('%')
+                        sb.append(
+                            (byte.toInt() and 0xFF).toString(16)
+                                .uppercase().padStart(2, '0')
+                        )
+                    }
+                }
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     fun hostOf(url: String?): String? =
@@ -84,8 +164,14 @@ object UrlValidator {
         return a == b || a.endsWith(".$b") || b.endsWith(".$a")
     }
 
-    private fun isPlausibleHost(host: String): Boolean {
-        if (host.length > 253) return false
+    private fun isPlausibleHost(
+        host: String,
+        isIpv6: Boolean = false,
+        hasPortOrPath: Boolean = false
+    ): Boolean {
+        if (host.length > 253 || host.isEmpty()) return false
+        if (isIpv6) return host.contains(':') &&
+            host.all { it.isLetterOrDigit() || it in ":." }
         if (host == "localhost") return true
         // IPv4 literal
         if (host.all { it.isDigit() || it == '.' }) {
@@ -93,11 +179,17 @@ object UrlValidator {
             return parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }
         }
         val labels = host.split('.')
-        if (labels.size < 2) return false
+        if (labels.size < 2) {
+            // Intranet single-label host only with port/path, so a bare
+            // word in the address bar still becomes a search.
+            return hasPortOrPath && host.all {
+                it.isLetterOrDigit() || it == '-' || it == '_'
+            }
+        }
         return labels.all { label ->
             label.isNotEmpty() && label.length <= 63 &&
                 !label.startsWith('-') && !label.endsWith('-') &&
-                label.all { it.isLetterOrDigit() || it == '-' }
+                label.all { it.isLetterOrDigit() || it == '-' || it == '_' }
         } && labels.last().length >= 2 && labels.last().all { it.isLetter() }
     }
 }
