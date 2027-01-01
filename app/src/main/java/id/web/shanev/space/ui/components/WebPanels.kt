@@ -100,6 +100,11 @@ fun LinkPreviewSheet(
     var permissionRequest by remember {
         mutableStateOf<android.webkit.PermissionRequest?>(null)
     }
+    val cancelledPermissionRequests = remember {
+        java.util.Collections.newSetFromMap(
+            java.util.WeakHashMap<android.webkit.PermissionRequest, Boolean>()
+        )
+    }
     var geoRequest by remember {
         mutableStateOf<Pair<String,
             android.webkit.GeolocationPermissions.Callback>?>(null)
@@ -231,68 +236,37 @@ fun LinkPreviewSheet(
                                     },
                                     onFullscreenRequest = { enter ->
                                         if (enter) onExpand(currentUrl)
+                                    },
+                                    onMicrophoneRequest = { result ->
+                                        val activity = context as?
+                                            id.web.shanev.space
+                                                .MainActivity
+                                        if (activity == null) {
+                                            result(false)
+                                        } else {
+                                            activity
+                                                .requestRuntimePermissions(
+                                                    arrayOf(
+                                                        android.Manifest
+                                                            .permission
+                                                            .RECORD_AUDIO
+                                                    )
+                                                ) { results ->
+                                                    result(
+                                                        results.values
+                                                            .all { it }
+                                                    )
+                                                }
+                                        }
                                     }
                                 )
                         )
-                        view.removeJavascriptInterface(
-                            id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
+                        id.web.shanev.space.browser.FileDownloads.install(
+                            view, context,
+                            profileIdProvider = { profileId },
+                            sourceLabel = "Preview",
+                            askBeforeDownload = { settings.askBeforeDownload }
                         )
-                        view.addJavascriptInterface(
-                            id.web.shanev.space.browser.BlobDownloadBridge(context),
-                            id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
-                        )
-                        view.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                            when {
-                                url.startsWith("blob:") || url.startsWith("data:") -> {
-                                    android.widget.Toast.makeText(
-                                        context, "Saving to Downloads…",
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
-                                    id.web.shanev.space.browser.BlobDownload.start(
-                                        view, url, contentDisposition, mimeType
-                                    )
-                                }
-                                url.startsWith("http://") || url.startsWith("https://") -> {
-                                    runCatching {
-                                        val fileName = android.webkit.URLUtil.guessFileName(
-                                            url, contentDisposition, mimeType
-                                        )
-                                        val request = android.app.DownloadManager.Request(
-                                            android.net.Uri.parse(url)
-                                        ).apply {
-                                            setTitle(fileName)
-                                            setNotificationVisibility(
-                                                android.app.DownloadManager.Request
-                                                    .VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                                            )
-                                            setDestinationInExternalPublicDir(
-                                                android.os.Environment.DIRECTORY_DOWNLOADS,
-                                                fileName
-                                            )
-                                            userAgent?.let { addRequestHeader("User-Agent", it) }
-                                            mimeType?.let { setMimeType(it) }
-                                        }
-                                        context.getSystemService(
-                                            android.app.DownloadManager::class.java
-                                        ).enqueue(request)
-                                        android.widget.Toast.makeText(
-                                            context, "Downloading $fileName",
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
-                                    }.onFailure {
-                                        android.widget.Toast.makeText(
-                                            context, "Could not start the download.",
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                                else -> android.widget.Toast.makeText(
-                                    context, "Unsupported download link.",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-
                         view.webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(
                                 view: WebView,
@@ -352,6 +326,8 @@ fun LinkPreviewSheet(
                                 }
                                 WebViewSetup.flushCookies(profileId)
                                 id.web.shanev.space.browser.WebCompat
+                                    .inject(view)
+                                id.web.shanev.space.browser.FileDownloads
                                     .inject(view)
                             }
 
@@ -494,7 +470,10 @@ fun LinkPreviewSheet(
                                     android.webkit.PermissionRequest
                             ) {
                                 // Ask, like the full surfaces; never
-                                // grant camera/mic silently.
+                                // grant camera/mic silently. Deny a
+                                // still-open earlier request instead of
+                                // orphaning it unresolved.
+                                permissionRequest?.deny()
                                 permissionRequest = request
                             }
 
@@ -502,6 +481,7 @@ fun LinkPreviewSheet(
                                 request:
                                     android.webkit.PermissionRequest
                             ) {
+                                cancelledPermissionRequests.add(request)
                                 if (permissionRequest == request) {
                                     permissionRequest = null
                                 }
@@ -512,7 +492,8 @@ fun LinkPreviewSheet(
                                 callback: android.webkit
                                     .GeolocationPermissions.Callback
                             ) {
-                                geoRequest = origin to callback
+                                geoRequest?.let { (o, cb) -> cb.invoke(o, false, false) }
+                            geoRequest = origin to callback
                             }
 
                             override fun onShowCustomView(
@@ -710,27 +691,37 @@ fun LinkPreviewSheet(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val runtime = buildList {
-                        if (android.webkit.PermissionRequest
-                                .RESOURCE_VIDEO_CAPTURE in request.resources
-                        ) add(android.Manifest.permission.CAMERA)
-                        if (android.webkit.PermissionRequest
-                                .RESOURCE_AUDIO_CAPTURE in request.resources
-                        ) add(android.Manifest.permission.RECORD_AUDIO)
-                    }
                     permissionRequest = null
                     val activity = context as?
                         id.web.shanev.space.MainActivity
-                    if (runtime.isEmpty() || activity == null) {
-                        request.grant(request.resources)
+                    val runtime = id.web.shanev.space.browser
+                        .PermissionLogic.runtimePermissionsFor(
+                            request.resources.toList()
+                        )
+                    if (activity == null) {
+                        // Never grant without the runtime check.
+                        request.deny()
                     } else {
                         activity.requestRuntimePermissions(
                             runtime.toTypedArray()
                         ) { results ->
-                            if (results.values.all { it }) {
-                                request.grant(request.resources)
-                            } else {
-                                request.deny()
+                            if (!cancelledPermissionRequests
+                                    .remove(request)
+                            ) {
+                                val grantable = id.web.shanev.space
+                                    .browser.PermissionLogic
+                                    .grantableResources(
+                                        request.resources.toList(),
+                                        results.filterValues { it }.keys,
+                                        userApproved = true
+                                    )
+                                if (grantable.isEmpty()) {
+                                    request.deny()
+                                } else {
+                                    request.grant(
+                                        grantable.toTypedArray()
+                                    )
+                                }
                             }
                         }
                     }
@@ -768,7 +759,7 @@ fun LinkPreviewSheet(
                             )
                         ) { results ->
                             val granted = results.values.all { it }
-                            callback.invoke(origin, granted, granted)
+                            callback.invoke(origin, granted, false)
                         }
                     }
                 }) { Text("Allow") }

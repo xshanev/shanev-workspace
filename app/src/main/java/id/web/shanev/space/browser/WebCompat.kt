@@ -47,7 +47,9 @@ class WebCompatCallbacks(
     /** Ask the user before letting the page read the clipboard. */
     val onClipboardReadRequest: ((Boolean) -> Unit) -> Unit = { it(false) },
     val onFullscreenRequest: (Boolean) -> Unit = {},
-    val onPipRequest: () -> Unit = {}
+    val onPipRequest: () -> Unit = {},
+    /** Request Android RECORD_AUDIO; result true when granted. */
+    val onMicrophoneRequest: ((Boolean) -> Unit) -> Unit = { it(false) }
 )
 
 /**
@@ -114,8 +116,20 @@ object WebCompat {
 (function(){
 if(window.__shanevCompatInstalled) return;
 window.__shanevCompatInstalled=true;
-var bridge=window.ShanevCompat;
-if(!bridge) return;
+if(!window.ShanevCompat) return;
+// Dynamic proxy: pooled WebViews get a fresh native bridge (new
+// callbacks/surface) while this document-start script runs once;
+// always forward to the CURRENT bridge, never a captured stale one.
+var bridge={};
+['share','clipboardWrite','clipboardRead','vibrate','wakeLock',
+ 'sensorStart','sensorStop','fullscreen','pip','printPage',
+ 'speak','speakCancel','recognize','mediaSession',
+ 'mediaSessionState'].forEach(function(m){
+  bridge[m]=function(){
+    var b=window.ShanevCompat;
+    return b[m].apply(b,arguments);
+  };
+});
 var pending={};
 var seq=0;
 window.__shanevCompatResolve=function(id,ok,value){
@@ -523,8 +537,8 @@ class WebCompatBridge(
 ) {
     private val viewRef = WeakReference(view)
     private val main = Handler(Looper.getMainLooper())
-    private var sensorApproved = false
-    private var sensorDenied = false
+    private var sensorApprovedHost: String? = null
+    private var sensorDeniedHost: String? = null
     private val sensors = SensorForwarder(context, viewRef)
     private var wakeLockHeld = false
 
@@ -640,19 +654,25 @@ class WebCompatBridge(
     @JavascriptInterface
     fun sensorStart(id: String) {
         main.post {
+            // Approval is scoped to the current host: navigating to a
+            // different origin re-asks instead of inheriting it, while
+            // repeat requests from the same host do not re-prompt.
+            val host = viewRef.get()?.url
+                ?.let { android.net.Uri.parse(it).host }
             when {
-                sensorApproved -> {
+                host != null && host == sensorApprovedHost -> {
                     sensors.start()
                     resolve(id, true, "granted")
                 }
-                sensorDenied -> resolve(id, false, "denied")
+                host != null && host == sensorDeniedHost ->
+                    resolve(id, false, "denied")
                 else -> callbacks.onSensorRequest { approved ->
                     if (approved) {
-                        sensorApproved = true
+                        sensorApprovedHost = host
                         sensors.start()
                         resolve(id, true, "granted")
                     } else {
-                        sensorDenied = true
+                        sensorDeniedHost = host
                         resolve(id, false, "denied")
                     }
                 }
@@ -730,6 +750,22 @@ class WebCompatBridge(
     @JavascriptInterface
     fun recognize(id: String, lang: String) {
         main.post {
+            // SpeechRecognizer needs RECORD_AUDIO; without the runtime
+            // grant it just errors, which sites report as mic blocked.
+            val micGranted = androidx.core.content.ContextCompat
+                .checkSelfPermission(
+                    context, android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!micGranted) {
+                callbacks.onMicrophoneRequest { granted ->
+                    if (granted) {
+                        recognize(id, lang)
+                    } else {
+                        resolve(id, false, "microphone permission denied")
+                    }
+                }
+                return@post
+            }
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 resolve(id, false, "recognition unavailable")
                 return@post
@@ -955,166 +991,6 @@ fire('devicemotion',{
     beta:${num(Math.toDegrees((gy?.get(0) ?: 0f).toDouble()))},
     gamma:${num(Math.toDegrees((gy?.get(1) ?: 0f).toDouble()))}},
   interval:100});
-
-// window.print -> Android print framework (WebView print is a no-op)
-window.print=function(){ bridge.printPage(); };
-// File System Access API backed by the real file picker / downloads
-function pickFiles(opts,directory){
-  return new Promise(function(resolve,reject){
-    var input=document.createElement('input');
-    input.type='file';
-    input.multiple=!!(opts&&opts.multiple)||directory;
-    if(directory) input.webkitdirectory=true;
-    var types=(opts&&opts.types)||[];
-    var accept=[];
-    types.forEach(function(t){
-      var a=t&&t.accept||{};
-      Object.keys(a).forEach(function(mime){
-        accept.push(mime);
-        (a[mime]||[]).forEach(function(ext){ accept.push(ext); });
-      });
-    });
-    if(accept.length) input.accept=accept.join(',');
-    input.onchange=function(){
-      var files=Array.prototype.slice.call(input.files||[]);
-      if(!files.length){ reject(new DOMException('aborted','AbortError')); return; }
-      resolve(files.map(function(f){
-        return {kind:'file',name:f.name,
-          getFile:function(){ return Promise.resolve(f); },
-          queryPermission:function(){ return Promise.resolve('granted'); },
-          requestPermission:function(){ return Promise.resolve('granted'); }};
-      }));
-    };
-    input.oncancel=function(){
-      reject(new DOMException('aborted','AbortError')); };
-    input.click();
-  });
-}
-if(!window.showOpenFilePicker){
-  window.showOpenFilePicker=function(opts){ return pickFiles(opts,false); };
-}
-if(!window.showDirectoryPicker){
-  window.showDirectoryPicker=function(){
-    return pickFiles({},true).then(function(handles){
-      return {kind:'directory',name:'selected',
-        values:function(){
-          var i=0;
-          return {next:function(){
-            return Promise.resolve(i<handles.length?
-              {value:handles[i++],done:false}:{done:true}); },
-            [Symbol.asyncIterator]:function(){ return this; }};
-        },
-        keys:function(){ return this.values(); },
-        entries:function(){ return this.values(); }};
-    });
-  };
-}
-if(!window.showSaveFilePicker){
-  window.showSaveFilePicker=function(opts){
-    opts=opts||{};
-    var name=opts.suggestedName||'download';
-    return Promise.resolve({kind:'file',name:name,
-      createWritable:function(){
-        var chunks=[];
-        return Promise.resolve({
-          write:function(data){
-            chunks.push(data&&data.data!==undefined?data.data:data);
-            return Promise.resolve(); },
-          seek:function(){ return Promise.resolve(); },
-          truncate:function(){ chunks=[]; return Promise.resolve(); },
-          close:function(){
-            var blob=new Blob(chunks);
-            var a=document.createElement('a');
-            a.href=URL.createObjectURL(blob); a.download=name;
-            document.body.appendChild(a); a.click(); a.remove();
-            setTimeout(function(){ URL.revokeObjectURL(a.href); },4000);
-            return Promise.resolve(); },
-          abort:function(){ chunks=[]; return Promise.resolve(); }});
-      },
-      queryPermission:function(){ return Promise.resolve('granted'); },
-      requestPermission:function(){ return Promise.resolve('granted'); }});
-  };
-}
-// Speech synthesis -> Android TextToSpeech
-if(!window.speechSynthesis){
-  var synth={speaking:false,pending:false,paused:false,
-    speak:function(u){
-      synth.speaking=true;
-      bridge.speak(String(u&&u.text||''),
-        String(u&&u.lang||''),Number(u&&u.rate||1),
-        Number(u&&u.pitch||1));
-      if(u&&u.onstart) setTimeout(function(){ u.onstart({}); },50);
-      if(u&&u.onend) setTimeout(function(){
-        synth.speaking=false; u.onend({}); },1500);
-    },
-    cancel:function(){ synth.speaking=false; bridge.speakCancel(); },
-    pause:function(){},resume:function(){},
-    getVoices:function(){ return []; },
-    addEventListener:function(){},removeEventListener:function(){},
-    onvoiceschanged:null};
-  define(window,'speechSynthesis',synth);
-  window.SpeechSynthesisUtterance=function(text){
-    this.text=text||''; this.lang=''; this.rate=1; this.pitch=1;
-    this.volume=1; this.voice=null;
-    this.onstart=null; this.onend=null; this.onerror=null; };
-}
-// Speech recognition -> Android SpeechRecognizer (mic permission req.)
-if(!window.SpeechRecognition&&!window.webkitSpeechRecognition){
-  var Recognition=function(){
-    this.lang=''; this.continuous=false; this.interimResults=false;
-    this.maxAlternatives=1;
-    this.onresult=null; this.onerror=null; this.onend=null;
-    this.onstart=null; };
-  Recognition.prototype.start=function(){
-    var self=this;
-    if(self.onstart) self.onstart({});
-    callNative(function(id){
-      bridge.recognize(id,String(self.lang||'')); })
-    .then(function(text){
-      if(self.onresult){
-        var result=[{transcript:text,confidence:1}];
-        result.isFinal=true;
-        self.onresult({results:[result],resultIndex:0});
-      }
-      if(self.onend) self.onend({});
-    }).catch(function(e){
-      if(self.onerror) self.onerror({error:'not-allowed'});
-      if(self.onend) self.onend({});
-    });
-  };
-  Recognition.prototype.stop=function(){};
-  Recognition.prototype.abort=function(){};
-  window.SpeechRecognition=Recognition;
-  window.webkitSpeechRecognition=Recognition;
-}
-// Media Session -> Android MediaSession (lock screen / notification)
-if(!navigator.mediaSession){
-  var handlers={};
-  window.__shanevMediaAction=function(action){
-    var h=handlers[action];
-    if(h) try{ h({action:action}); }catch(e){}
-  };
-  var session={metadata:null,playbackState:'none',
-    setActionHandler:function(action,handler){
-      handlers[action]=handler; },
-    setPositionState:function(){}};
-  Object.defineProperty(session,'metadata',{
-    get:function(){ return session.__meta||null; },
-    set:function(m){
-      session.__meta=m;
-      bridge.mediaSession(String(m&&m.title||''),
-        String(m&&m.artist||''),String(m&&m.album||''));
-    }});
-  Object.defineProperty(session,'playbackState',{
-    get:function(){ return session.__state||'none'; },
-    set:function(v){
-      session.__state=v; bridge.mediaSessionState(String(v||'none')); }});
-  define(navigator,'mediaSession',session);
-  window.MediaMetadata=function(init){
-    init=init||{};
-    this.title=init.title||''; this.artist=init.artist||'';
-    this.album=init.album||''; this.artwork=init.artwork||[]; };
-}
 
 })();
 """.trimIndent()

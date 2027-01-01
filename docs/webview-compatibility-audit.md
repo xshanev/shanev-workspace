@@ -268,3 +268,25 @@ WebView (sites must offer web flow), rewriting a site's
 Permissions-Policy/CSP headers. Custom Tabs would gain browser
 session/features but destroy per-account isolation, so they are not
 used for account surfaces.
+
+## Universal file handling (download/save/export)
+
+Shared `FileDownloads` component on viewer, Browser and preview/popup:
+document-start blob registry (Blob object + anchor name captured before
+`revokeObjectURL`), per-download-ID streaming to MediaStore IS_PENDING,
+data URLs, profile cookies on every surface, recorded POST/Authorization
+requests replayed once via OkHttp with manual redirects (auth headers
+stripped cross-origin, cookies re-read per URL from the profile jar),
+Content-Disposition filename/filename* (RFC 5987), MIME extension
+correction, ask-before-download with SAF choose-location, completion
+notification with Open action, sanitised stage diagnostics in AppLog
+(detected/captured/metadata/data/storage/saved/failed:<stage>).
+
+Limits: blob streaming needs the page renderer alive (background
+suspension pauses it; partial entries are discarded, never reported
+saved). Multipart form bodies with file fields are not replayed (text
+fields only). Requests the page makes with bodies that cannot be
+recorded (FormData with files, streams) fall back to blob capture or
+plain GET. Not yet verified on a physical device; JS capture verified
+by Node harness, metadata logic by unit tests. Test page:
+`docs/test-pages/file-handling.html`.

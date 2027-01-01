@@ -70,7 +70,7 @@ object WebNavigation {
             "http", "https", "about", "data" -> false
             "blob" -> {
                 // Top-level blob navigation is a download in practice.
-                BlobDownload.start(view, uri.toString(), null, null)
+                FileDownloads.requestBlob(view, uri.toString(), null)
                 true
             }
             "intent" -> {

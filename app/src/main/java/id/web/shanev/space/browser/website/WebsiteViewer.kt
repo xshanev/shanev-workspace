@@ -1,17 +1,14 @@
 package id.web.shanev.space.browser.website
 
 import android.Manifest
-import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
-import android.os.Environment
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -23,7 +20,6 @@ import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SafeBrowsingResponse
 import android.webkit.SslErrorHandler
-import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -89,7 +85,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -132,13 +127,6 @@ import id.web.shanev.space.ui.components.UserAgentSheet
 import id.web.shanev.space.ui.components.WebsiteAvatar
 import id.web.shanev.space.ui.theme.LocalShanevPalette
 import id.web.shanev.space.util.Format
-
-private data class PendingDownload(
-    val url: String,
-    val userAgent: String?,
-    val contentDisposition: String?,
-    val mimeType: String?
-)
 
 private data class JsDialogRequest(
     val kind: Kind,
@@ -318,7 +306,6 @@ fun WebsiteViewerScreen(
     var sslErrorHost by remember { mutableStateOf<String?>(null) }
     var safeBrowsingHost by remember { mutableStateOf<String?>(null) }
 
-    var pendingDownload by remember { mutableStateOf<PendingDownload?>(null) }
     var jsDialog by remember { mutableStateOf<JsDialogRequest?>(null) }
     var jsPromptValue by remember { mutableStateOf("") }
     var permissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
@@ -376,48 +363,56 @@ fun WebsiteViewerScreen(
     }
 
     // -- Runtime permissions for camera/mic/location ------------------------
-    var afterPermissionGranted by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var afterPermissionDenied by remember { mutableStateOf<(() -> Unit)?>(null) }
-    // Via MainActivity fixed request codes; a Compose launcher here
-    // overflowed 16-bit request codes with FragmentActivity.
-    fun launchPermissionRequest(permissions: Array<String>) {
-        val activity = context as? id.web.shanev.space.MainActivity
-        if (activity == null) {
-            afterPermissionDenied?.invoke()
-            afterPermissionGranted = null
-            afterPermissionDenied = null
-            return
-        }
-        activity.requestRuntimePermissions(permissions) { results ->
-            if (results.values.all { it }) {
-                afterPermissionGranted?.invoke()
-            } else {
-                afterPermissionDenied?.invoke()
-                Toast.makeText(
-                    context,
-                    "Permission denied, the website cannot use it.",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            afterPermissionGranted = null
-            afterPermissionDenied = null
-        }
-    }
-
+    // Each caller keeps its own callback (no single shared slot that a
+    // second request could overwrite, leaving the first WebView
+    // PermissionRequest unresolved and the site reporting the mic as
+    // blocked). MainActivity queues the system dialogs themselves.
+    // checkSelfPermission is re-read on every request, so an Android
+    // "Allow once" grant is honoured while it lasts and re-asked after
+    // it expires or is revoked -- never cached as permanent.
     fun requestRuntimePermissions(
         permissions: List<String>,
-        onGranted: () -> Unit,
-        onDenied: () -> Unit
+        onResult: (Map<String, Boolean>) -> Unit
     ) {
-        val missing = permissions.filter {
-            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        if (permissions.isEmpty()) {
+            onResult(emptyMap())
+            return
         }
-        if (missing.isEmpty()) {
-            onGranted()
+        val activity = context as? id.web.shanev.space.MainActivity
+        if (activity == null) {
+            onResult(permissions.associateWith { false })
+            return
+        }
+        activity.requestRuntimePermissions(permissions.toTypedArray(), onResult)
+    }
+
+    // WebView requests cancelled by the page while a dialog (ours or
+    // Android's) is still open must never be granted afterwards.
+    val cancelledPermissionRequests = remember {
+        java.util.Collections.newSetFromMap(
+            java.util.WeakHashMap<PermissionRequest, Boolean>()
+        )
+    }
+
+    /** Grant exactly the requested resources Android now allows. */
+    fun resolvePermissionRequest(
+        request: PermissionRequest,
+        runtimeResults: Map<String, Boolean>,
+        userApproved: Boolean
+    ) {
+        if (cancelledPermissionRequests.remove(request)) return
+        val granted = runtimeResults.filterValues { it }.keys
+        val grantable = id.web.shanev.space.browser.PermissionLogic
+            .grantableResources(request.resources.toList(), granted, userApproved)
+        if (grantable.isEmpty()) {
+            request.deny()
+            Toast.makeText(
+                context,
+                "Permission denied, the website cannot use it.",
+                Toast.LENGTH_SHORT
+            ).show()
         } else {
-            afterPermissionGranted = onGranted
-            afterPermissionDenied = onDenied
-            launchPermissionRequest(missing.toTypedArray())
+            request.grant(grantable.toTypedArray())
         }
     }
 
@@ -426,63 +421,6 @@ fun WebsiteViewerScreen(
         canGoForward = view.canGoForward()
         view.url?.let { currentUrl = it }
         pageTitle = view.title ?: ""
-    }
-
-    fun startDownload(download: PendingDownload) {
-        val url = download.url
-        when {
-            url.startsWith("blob:") || url.startsWith("data:") -> {
-                // Generated inside the page (e.g. "save image" buttons):
-                // fetch the blob in-page and stream it to Downloads,
-                // like a real browser.
-                val view = webView
-                if (view == null) {
-                    Toast.makeText(
-                        context, "Could not save the file.", Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    Toast.makeText(
-                        context, "Saving to Downloads…", Toast.LENGTH_SHORT
-                    ).show()
-                    id.web.shanev.space.browser.BlobDownload.start(
-                        view, url, download.contentDisposition, download.mimeType
-                    )
-                }
-            }
-            !url.startsWith("http://") && !url.startsWith("https://") -> {
-                Toast.makeText(context, "Unsupported download link.", Toast.LENGTH_SHORT).show()
-            }
-            else -> {
-                runCatching {
-                    val fileName = URLUtil.guessFileName(
-                        url, download.contentDisposition, download.mimeType
-                    )
-                    val request = DownloadManager.Request(Uri.parse(url)).apply {
-                        setTitle(fileName)
-                        setDescription("Downloading from ${website.name}")
-                        setNotificationVisibility(
-                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                        )
-                        setDestinationInExternalPublicDir(
-                            Environment.DIRECTORY_DOWNLOADS, fileName
-                        )
-                        download.userAgent?.let { addRequestHeader("User-Agent", it) }
-                        // Cookies come from this account's profile only.
-                        ProfileManager.cookieManagerFor(account.profileId)
-                            .getCookie(url)
-                            ?.let { addRequestHeader("Cookie", it) }
-                        download.mimeType?.let { setMimeType(it) }
-                        setAllowedOverMetered(true)
-                        setAllowedOverRoaming(true)
-                    }
-                    val manager = context.getSystemService(DownloadManager::class.java)
-                    manager.enqueue(request)
-                    Toast.makeText(context, "Downloading $fileName", Toast.LENGTH_SHORT).show()
-                }.onFailure {
-                    Toast.makeText(context, "Download could not start.", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
     }
 
     fun applySettings(view: WebView) {
@@ -617,6 +555,7 @@ fun WebsiteViewerScreen(
                 }
                 if (s.javaScriptEnabled) {
                     id.web.shanev.space.browser.WebCompat.inject(view)
+                    id.web.shanev.space.browser.FileDownloads.inject(view)
                     applyAutoApprove(view)
                 }
             }
@@ -799,44 +738,37 @@ fun WebsiteViewerScreen(
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
-                // Auto-allow only when the user enabled it for this website
-                // and every requested resource is covered. Android runtime
-                // permission is still requested once if missing; it cannot
-                // and should not be bypassed.
+                // Auto-allow only when the user enabled it for this
+                // website AND the requesting origin is that website
+                // itself. Cross-origin frames and navigated-away pages
+                // get the normal prompt. Android runtime permission is
+                // still requested if missing; it cannot be bypassed.
                 val resources = request.resources.toList()
-                val auto = latestAutoAllow
-                val covered = resources.isNotEmpty() && resources.all { resource ->
-                    when (resource) {
-                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> auto.camera
-                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> auto.microphone
-                        // No Android runtime permission behind these;
-                        // auto-allow covers them so DRM/MIDI sites work.
-                        PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> true
-                        PermissionRequest.RESOURCE_MIDI_SYSEX -> true
-                        else -> false
-                    }
-                }
-                if (covered) {
-                    val runtimePermissions = buildList {
-                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in resources) {
-                            add(Manifest.permission.CAMERA)
-                        }
-                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in resources) {
-                            add(Manifest.permission.RECORD_AUDIO)
-                        }
-                    }
-                    requestRuntimePermissions(
-                        runtimePermissions,
-                        onGranted = { request.grant(request.resources) },
-                        onDenied = { request.deny() }
+                val covered = id.web.shanev.space.browser.PermissionLogic
+                    .autoAllowCovers(
+                        resources,
+                        latestAutoAllow,
+                        request.origin.host,
+                        UrlValidator.hostOf(latestWebsite.url)
                     )
+                if (covered) {
+                    requestRuntimePermissions(
+                        id.web.shanev.space.browser.PermissionLogic
+                            .runtimePermissionsFor(resources)
+                    ) { results ->
+                        resolvePermissionRequest(request, results, true)
+                    }
                 } else {
                     // Ask the user first; never grant camera/mic silently.
+                    // A still-open earlier request is denied rather than
+                    // orphaned unresolved.
+                    permissionRequest?.deny()
                     permissionRequest = request
                 }
             }
 
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                cancelledPermissionRequests.add(request)
                 if (permissionRequest == request) permissionRequest = null
             }
 
@@ -844,13 +776,24 @@ fun WebsiteViewerScreen(
                 origin: String,
                 callback: GeolocationPermissions.Callback
             ) {
-                if (latestAutoAllow.location) {
+                if (id.web.shanev.space.browser.PermissionLogic
+                        .autoAllowLocation(
+                            latestAutoAllow,
+                            UrlValidator.hostOf(origin),
+                            UrlValidator.hostOf(latestWebsite.url)
+                        )
+                ) {
+                    // retain=false always: the toggle is our persistence,
+                    // re-checked with fresh Android permission each time,
+                    // so Allow-once/revocation is honoured.
                     requestRuntimePermissions(
-                        listOf(Manifest.permission.ACCESS_FINE_LOCATION),
-                        onGranted = { callback.invoke(origin, true, true) },
-                        onDenied = { callback.invoke(origin, false, false) }
-                    )
+                        listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                    ) { results ->
+                        val granted = results.values.all { it }
+                        callback.invoke(origin, granted, false)
+                    }
                 } else {
+                    geoRequest?.let { it.callback.invoke(it.origin, false, false) }
                     geoRequest = GeoRequest(origin, callback)
                 }
             }
@@ -950,14 +893,6 @@ fun WebsiteViewerScreen(
             }
         }
 
-        view.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            val download = PendingDownload(url, userAgent, contentDisposition, mimeType)
-            if (latestSettings.askBeforeDownload) {
-                pendingDownload = download
-            } else {
-                startDownload(download)
-            }
-        }
 
         // Install the Notification shim before page scripts run, so React
         // hydration sees the same environment the server rendered for.
@@ -982,12 +917,11 @@ fun WebsiteViewerScreen(
         view.addJavascriptInterface(
             DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
         )
-        view.removeJavascriptInterface(
-            id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
-        )
-        view.addJavascriptInterface(
-            id.web.shanev.space.browser.BlobDownloadBridge(context),
-            id.web.shanev.space.browser.BlobDownload.BRIDGE_NAME
+        id.web.shanev.space.browser.FileDownloads.install(
+            view, context,
+            profileIdProvider = { account.profileId },
+            sourceLabel = website.name,
+            askBeforeDownload = { latestSettings.askBeforeDownload }
         )
 
         // In-page notification bridge for this account only.
@@ -1027,6 +961,11 @@ fun WebsiteViewerScreen(
                     activity?.let {
                         id.web.shanev.space.browser.PipState.enter(it)
                     }
+                },
+                onMicrophoneRequest = { result ->
+                    requestRuntimePermissions(
+                        listOf(Manifest.permission.RECORD_AUDIO)
+                    ) { results -> result(results.values.all { it }) }
                 }
             )
         )
@@ -2406,22 +2345,6 @@ fun WebsiteViewerScreen(
         )
     }
 
-    pendingDownload?.let { download ->
-        val fileName = URLUtil.guessFileName(
-            download.url, download.contentDisposition, download.mimeType
-        )
-        ConfirmationDialog(
-            title = "Download file?",
-            message = "$fileName\nFrom ${UrlValidator.hostOf(download.url) ?: download.url}",
-            confirmLabel = "Download",
-            onConfirm = {
-                pendingDownload = null
-                startDownload(download)
-            },
-            onDismiss = { pendingDownload = null }
-        )
-    }
-
     jsDialog?.let { request ->
         AlertDialog(
             onDismissRequest = {
@@ -2517,20 +2440,13 @@ fun WebsiteViewerScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val runtimePermissions = buildList {
-                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in resources) {
-                                add(Manifest.permission.CAMERA)
-                            }
-                            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in resources) {
-                                add(Manifest.permission.RECORD_AUDIO)
-                            }
-                        }
                         permissionRequest = null
                         requestRuntimePermissions(
-                            runtimePermissions,
-                            onGranted = { request.grant(request.resources) },
-                            onDenied = { request.deny() }
-                        )
+                            id.web.shanev.space.browser.PermissionLogic
+                                .runtimePermissionsFor(resources)
+                        ) { results ->
+                            resolvePermissionRequest(request, results, true)
+                        }
                     }
                 ) { Text("Allow", color = palette.accent) }
             },
@@ -2573,14 +2489,13 @@ fun WebsiteViewerScreen(
                     onClick = {
                         geoRequest = null
                         requestRuntimePermissions(
-                            listOf(Manifest.permission.ACCESS_FINE_LOCATION),
-                            onGranted = {
-                                request.callback.invoke(request.origin, true, false)
-                            },
-                            onDenied = {
-                                request.callback.invoke(request.origin, false, false)
-                            }
-                        )
+                            listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                        ) { results ->
+                            val granted = results.values.all { it }
+                            request.callback.invoke(
+                                request.origin, granted, false
+                            )
+                        }
                     }
                 ) { Text("Allow once", color = palette.accent) }
             },

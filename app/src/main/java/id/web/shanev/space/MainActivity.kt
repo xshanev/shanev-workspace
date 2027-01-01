@@ -27,7 +27,46 @@ class MainActivity : FragmentActivity() {
     // registration; with FragmentActivity those must fit in 16 bits and
     // overflowed ("Can only use lower 16 bits for requestCode"), which
     // corrupted picker results and crashed file uploads.
-    private var pendingDocumentResult: ((android.net.Uri?) -> Unit)? = null
+    // Document pickers are QUEUED like runtime permissions: SAF
+    // download location, backup export/import, error-report export
+    // and showSaveFilePicker all share REQUEST_DOCUMENT, and the old
+    // single callback slot let a second launch silently replace the
+    // first caller's result. One picker at a time, every caller
+    // still gets exactly one callback.
+    private data class PendingDocument(
+        val intent: Intent,
+        val onResult: (android.net.Uri?) -> Unit
+    )
+
+    private val documentQueue = ArrayDeque<PendingDocument>()
+    private var documentInFlight: PendingDocument? = null
+
+    private fun pumpDocumentQueue() {
+        if (documentInFlight != null) return
+        val next = documentQueue.removeFirstOrNull() ?: return
+        documentInFlight = next
+        id.web.shanev.space.browser.PipState.suppressAutoPip = true
+        val launched = runCatching {
+            @Suppress("DEPRECATION")
+            startActivityForResult(next.intent, REQUEST_DOCUMENT)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            documentInFlight = null
+            id.web.shanev.space.browser.PipState.suppressAutoPip = false
+            next.onResult(null)
+            pumpDocumentQueue()
+        }
+    }
+
+    private fun queueDocument(
+        intent: Intent,
+        onResult: (android.net.Uri?) -> Unit
+    ): Boolean {
+        documentQueue.addLast(PendingDocument(intent, onResult))
+        pumpDocumentQueue()
+        return true
+    }
 
     fun launchFilePicker(intent: Intent): Boolean =
         runCatching {
@@ -41,44 +80,24 @@ class MainActivity : FragmentActivity() {
         mimeType: String = "application/json",
         onResult: (android.net.Uri?) -> Unit
     ): Boolean {
-        pendingDocumentResult = onResult
-        id.web.shanev.space.browser.PipState.suppressAutoPip = true
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = mimeType
             putExtra(Intent.EXTRA_TITLE, fileName)
         }
-        return runCatching {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_DOCUMENT)
-            true
-        }.getOrElse {
-            pendingDocumentResult = null
-            id.web.shanev.space.browser.PipState.suppressAutoPip = false
-            false
-        }
+        return queueDocument(intent, onResult)
     }
 
     fun launchOpenDocument(
         types: Array<String>,
         onResult: (android.net.Uri?) -> Unit
     ): Boolean {
-        pendingDocumentResult = onResult
-        id.web.shanev.space.browser.PipState.suppressAutoPip = true
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, types)
         }
-        return runCatching {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_DOCUMENT)
-            true
-        }.getOrElse {
-            pendingDocumentResult = null
-            id.web.shanev.space.browser.PipState.suppressAutoPip = false
-            false
-        }
+        return queueDocument(intent, onResult)
     }
 
     @Deprecated("Fixed request codes for system pickers, see above")
@@ -122,12 +141,13 @@ class MainActivity : FragmentActivity() {
                 )
             }
             REQUEST_DOCUMENT -> {
-                val callback = pendingDocumentResult
-                pendingDocumentResult = null
+                val pending = documentInFlight
+                documentInFlight = null
                 id.web.shanev.space.browser.PipState.suppressAutoPip = false
-                callback?.invoke(
+                pending?.onResult(
                     if (resultCode == RESULT_OK) data?.data else null
                 )
+                pumpDocumentQueue()
             }
         }
     }
@@ -136,8 +156,43 @@ class MainActivity : FragmentActivity() {
     // request codes, for the same 16-bit reason as the pickers above.
     // A Compose RequestPermission launcher here crashed the app when
     // the user turned notifications on.
-    private var pendingNotificationResult: ((Boolean) -> Unit)? = null
-    private var pendingPermissionResult: ((Map<String, Boolean>) -> Unit)? = null
+    private val pendingNotificationResults =
+        mutableListOf<(Boolean) -> Unit>()
+
+    // Runtime permission requests are QUEUED, never overwritten. The
+    // old single pending callback meant a second request (viewer
+    // auto-allow racing a Browser dialog, geolocation racing mic, ...)
+    // silently replaced the first, whose WebView PermissionRequest then
+    // was never granted or denied -- the site just reported the
+    // microphone as blocked. One system dialog at a time; every queued
+    // caller still gets its own result.
+    private data class PendingPermissions(
+        val permissions: Array<String>,
+        val onResult: (Map<String, Boolean>) -> Unit
+    )
+
+    private val permissionQueue = ArrayDeque<PendingPermissions>()
+    private var permissionInFlight: PendingPermissions? = null
+
+    private fun pumpPermissionQueue() {
+        if (permissionInFlight != null) return
+        while (permissionQueue.isNotEmpty()) {
+            val next = permissionQueue.removeFirst()
+            // Fresh check every time: an Android "Allow once" grant is
+            // temporary and must not be treated as permanent, and an
+            // already-granted permission must not re-show the dialog.
+            val missing = next.permissions.filter {
+                checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isEmpty()) {
+                next.onResult(next.permissions.associateWith { true })
+                continue
+            }
+            permissionInFlight = next
+            requestPermissions(missing.toTypedArray(), REQUEST_RUNTIME_PERMISSIONS)
+            return
+        }
+    }
 
     fun requestNotificationPermission(onResult: (Boolean) -> Unit) {
         if (Build.VERSION.SDK_INT < 33 ||
@@ -147,7 +202,7 @@ class MainActivity : FragmentActivity() {
             onResult(true)
             return
         }
-        pendingNotificationResult = onResult
+        pendingNotificationResults.add(onResult)
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply()
         requestPermissions(
@@ -182,8 +237,12 @@ class MainActivity : FragmentActivity() {
         permissions: Array<String>,
         onResult: (Map<String, Boolean>) -> Unit
     ) {
-        pendingPermissionResult = onResult
-        requestPermissions(permissions, REQUEST_RUNTIME_PERMISSIONS)
+        if (permissions.isEmpty()) {
+            onResult(emptyMap())
+            return
+        }
+        permissionQueue.addLast(PendingPermissions(permissions, onResult))
+        pumpPermissionQueue()
     }
 
     override fun onRequestPermissionsResult(
@@ -194,22 +253,28 @@ class MainActivity : FragmentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
             REQUEST_NOTIFICATIONS -> {
-                val callback = pendingNotificationResult
-                pendingNotificationResult = null
-                callback?.invoke(
-                    grantResults.firstOrNull() ==
-                        PackageManager.PERMISSION_GRANTED
-                )
+                val callbacks = pendingNotificationResults.toList()
+                pendingNotificationResults.clear()
+                val granted = grantResults.firstOrNull() ==
+                    PackageManager.PERMISSION_GRANTED
+                callbacks.forEach { it(granted) }
             }
             REQUEST_RUNTIME_PERMISSIONS -> {
-                val callback = pendingPermissionResult
-                pendingPermissionResult = null
-                callback?.invoke(
-                    permissions.mapIndexed { index, permission ->
-                        permission to (grantResults.getOrNull(index) ==
-                            PackageManager.PERMISSION_GRANTED)
-                    }.toMap()
-                )
+                val pending = permissionInFlight
+                permissionInFlight = null
+                if (pending != null) {
+                    // Re-check instead of trusting grantResults alone:
+                    // "Allow once" shows as granted now and denied
+                    // later, and a permission granted in Settings
+                    // while the dialog was open counts too.
+                    pending.onResult(
+                        pending.permissions.associateWith {
+                            checkSelfPermission(it) ==
+                                PackageManager.PERMISSION_GRANTED
+                        }
+                    )
+                }
+                pumpPermissionQueue()
             }
         }
     }

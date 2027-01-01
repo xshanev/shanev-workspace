@@ -1,0 +1,1009 @@
+package id.web.shanev.space.browser
+
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import id.web.shanev.space.MainActivity
+import id.web.shanev.space.browser.profile.ProfileManager
+import id.web.shanev.space.util.AppLog
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.io.OutputStream
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Universal WebView file handling, shared by every surface (account
+ * viewer, Browser tab, link preview / popup). One implementation so
+ * behaviour cannot drift between surfaces.
+ *
+ * Mechanisms covered, all through the website's own UI:
+ * - HTML download links and DownloadListener GET downloads
+ *   (DownloadManager, profile cookies, background-safe).
+ * - Blob/data URLs: a document-start capture keeps a reference to the
+ *   Blob object itself (plus the anchor's download name) before the
+ *   site can revokeObjectURL it, then streams it in slices to native.
+ *   Per-download IDs, so concurrent downloads never collide. No
+ *   arbitrary size cap; data is streamed to MediaStore IS_PENDING.
+ * - Authenticated endpoints: profile cookies on every surface.
+ * - POST form downloads and fetch/XHR downloads carrying
+ *   Authorization/custom headers: the capture records the request the
+ *   page itself made; when a download for that URL starts, it is
+ *   replayed once via OkHttp with method/body/headers, redirects
+ *   followed manually and auth headers stripped cross-origin.
+ *   POST is never auto-retried.
+ * - Content-Disposition filename/filename* (RFC 5987), MIME ->
+ *   extension correction, sanitised names.
+ * - Optional ask-before-download dialog with a SAF "choose location"
+ *   route; completion notification with an Open action.
+ *
+ * Diagnostics log stages (detected/captured/metadata/data/storage/
+ * saved/failed:<stage>) without credentials or query strings.
+ *
+ * Lifecycle: HTTP downloads run in DownloadManager / OkHttp threads
+ * and survive background/PiP. Blob streaming depends on the page's JS
+ * staying alive; if Android suspends the renderer in background the
+ * transfer pauses and the stage log shows where it stopped — the
+ * partial MediaStore entry is removed, never reported as saved.
+ */
+object FileDownloads {
+
+    const val BRIDGE_NAME = "ShanevDownload"
+    private const val CHANNEL_ID = "shanev_downloads"
+    private val docStartInstalled: MutableSet<WebView> =
+        Collections.newSetFromMap(WeakHashMap<WebView, Boolean>())
+
+    private fun log(stage: String, detail: String) {
+        AppLog.log("download", "$stage $detail")
+    }
+
+    fun install(
+        view: WebView,
+        context: Context,
+        profileIdProvider: () -> String?,
+        sourceLabel: String,
+        askBeforeDownload: () -> Boolean
+    ) {
+        val bridge = FileDownloadBridge(
+            view, context, profileIdProvider, sourceLabel, askBeforeDownload
+        )
+        view.removeJavascriptInterface(BRIDGE_NAME)
+        view.addJavascriptInterface(bridge, BRIDGE_NAME)
+        if (WebViewFeature.isFeatureSupported(
+                WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        ) {
+            if (docStartInstalled.add(view)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        view, CAPTURE_SCRIPT, setOf("*")
+                    )
+                }
+            }
+        } else {
+            runCatching { view.evaluateJavascript(CAPTURE_SCRIPT, null) }
+        }
+        view.setDownloadListener { url, userAgent, disposition, mime, _ ->
+            bridge.onDownloadListener(url, userAgent, disposition, mime)
+        }
+    }
+
+    /** Route a top-level blob:/data: navigation into the shared flow. */
+    fun requestBlob(view: WebView, url: String, name: String?) {
+        view.evaluateJavascript(
+            "window.ShanevDownload&&ShanevDownload.requestBlobDownload(" +
+                "${JSONObject.quote(url)}," +
+                "${JSONObject.quote(name ?: "")})",
+            null
+        )
+    }
+
+    /** Re-inject capture after navigation (no document-start support). */
+    fun inject(view: WebView) {
+        runCatching { view.evaluateJavascript(CAPTURE_SCRIPT, null) }
+    }
+
+    internal fun toast(context: Context, message: String) {
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    internal fun notifySaved(
+        context: Context, fileName: String, uri: Uri?, mimeType: String
+    ) {
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID, "Downloads",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                )
+            }
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Download complete")
+                .setContentText(fileName)
+                .setAutoCancel(true)
+            if (uri != null) {
+                val open = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mimeType)
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                    )
+                }
+                builder.setContentIntent(
+                    PendingIntent.getActivity(
+                        context, fileName.hashCode(), open,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+            }
+            manager.notify(fileName.hashCode(), builder.build())
+        }
+    }
+
+    /** Opens a MediaStore Downloads entry for streaming writes. */
+    internal class PendingFile(
+        val uri: Uri?, val file: File?, val out: OutputStream,
+        val displayPath: String
+    )
+
+    internal fun openDownloadsTarget(
+        context: Context, fileName: String, mimeType: String
+    ): PendingFile {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(
+                    MediaStore.Downloads.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS
+                )
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+            ) ?: error("storage: could not create Downloads entry")
+            val out = context.contentResolver.openOutputStream(uri)
+                ?: run {
+                    runCatching {
+                        context.contentResolver.delete(uri, null, null)
+                    }
+                    error("storage: could not open Downloads entry")
+                }
+            return PendingFile(uri, null, out, "Downloads/$fileName")
+        }
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: context.filesDir
+        var target = File(dir, fileName)
+        var counter = 1
+        while (target.exists()) {
+            val base = fileName.substringBeforeLast('.', fileName)
+            val ext = fileName.substringAfterLast('.', "")
+            target = File(
+                dir,
+                if (ext.isEmpty()) "$base ($counter)"
+                else "$base ($counter).$ext"
+            )
+            counter++
+        }
+        return PendingFile(
+            null, target, target.outputStream(), target.absolutePath
+        )
+    }
+
+    internal fun finishTarget(context: Context, pending: PendingFile) {
+        pending.out.flush()
+        pending.out.close()
+        if (pending.uri != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        ) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            context.contentResolver.update(pending.uri, values, null, null)
+        }
+    }
+
+    internal fun discardTarget(context: Context, pending: PendingFile?) {
+        if (pending == null) return
+        runCatching { pending.out.close() }
+        pending.uri?.let {
+            runCatching { context.contentResolver.delete(it, null, null) }
+        }
+        pending.file?.let { runCatching { it.delete() } }
+    }
+
+    /**
+     * Document-start capture. Keeps Blob objects alive in a registry so
+     * revokeObjectURL cannot kill a download before it is read, records
+     * anchor download names, and records page-made POST/header requests
+     * so an attachment response can be replayed exactly once.
+     */
+    val CAPTURE_SCRIPT: String = """
+(function(){
+if(window.__shanevFileCapture) return;
+window.__shanevFileCapture=true;
+if(!window.ShanevDownload) return;
+// Dynamic proxy: install() may replace the native bridge on a pooled
+// WebView; the capture closure must always call the current bridge,
+// or recorded requests land in a stale bridge the DownloadListener
+// no longer consults.
+var bridge={
+  requestBlobDownload:function(u,n){
+    window.ShanevDownload.requestBlobDownload(u,n); },
+  recordRequest:function(u,m,h,b,c,s){
+    window.ShanevDownload.recordRequest(u,m,h,b,c,s); },
+  beginBlob:function(i,n,m,z){
+    window.ShanevDownload.beginBlob(i,n,m,z); },
+  chunkBlob:function(i,c,l){
+    window.ShanevDownload.chunkBlob(i,c,l); },
+  onBlobError:function(i,s){
+    window.ShanevDownload.onBlobError(i,s); }
+};
+var blobs={}; var blobOrder=[]; var blobBytes=0;
+var BLOB_RETAIN_CAP=512*1024*1024;
+function forget(url){
+  if(blobs[url]){ blobBytes-=blobs[url].size||0; delete blobs[url]; }
+  var i=blobOrder.indexOf(url); if(i>=0) blobOrder.splice(i,1);
+}
+function remember(url,blob){
+  if(blobs[url]) forget(url);
+  blobOrder.push(url); blobs[url]=blob; blobBytes+=blob.size||0;
+  // Retaining Blob objects defeats revokeObjectURL, but unbounded
+  // retention is a memory leak: evict oldest past the cap, always
+  // keeping the newest (the one a download click is about to use).
+  while(blobOrder.length>1&&
+      (blobOrder.length>24||blobBytes>BLOB_RETAIN_CAP)){
+    forget(blobOrder[0]);
+  }
+}
+try{
+  var origCreate=URL.createObjectURL.bind(URL);
+  var origRevoke=URL.revokeObjectURL.bind(URL);
+  URL.createObjectURL=function(obj){
+    var url=origCreate(obj);
+    try{ if(obj instanceof Blob) remember(url,obj); }catch(e){}
+    return url;
+  };
+  URL.revokeObjectURL=function(url){
+    // Registry keeps the Blob object itself; revoking the URL string
+    // no longer destroys the data before native reads it.
+    try{ origRevoke(url); }catch(e){}
+  };
+}catch(e){}
+// Anchor downloads (blob:/data:): two-phase. Capture phase only
+// records the candidate (href+name as clicked); the bubble phase at
+// document decides AFTER the site's own handlers and delegation have
+// run. If the site preventDefault()s, it took over saving itself and
+// we stand down. Modified/middle clicks are left to the browser.
+var pendingClicks=(typeof WeakMap!=='undefined')?new WeakMap():null;
+function anchorOf(ev){
+  try{
+    var path=ev.composedPath?ev.composedPath():null;
+    if(path) for(var i=0;i<path.length;i++){
+      if(path[i]&&path[i].tagName==='A') return path[i];
+    }
+  }catch(e){}
+  return ev.target&&ev.target.closest?ev.target.closest('a'):null;
+}
+document.addEventListener('click',function(ev){
+  try{
+    var a=anchorOf(ev);
+    if(!a||!a.href||!pendingClicks) return;
+    var href=a.href;
+    var isBlob=href.indexOf('blob:')===0;
+    var isData=href.indexOf('data:')===0;
+    if((isBlob||isData)&&(a.hasAttribute('download')||isBlob)){
+      pendingClicks.set(ev,{href:href,
+        name:a.getAttribute('download')||''});
+    }
+  }catch(e){}
+},true);
+document.addEventListener('click',function(ev){
+  try{
+    var cand=pendingClicks?pendingClicks.get(ev):null;
+    if(!cand) return;
+    pendingClicks.delete(ev);
+    if(ev.defaultPrevented) return; // site handled it
+    if(ev.button!==0||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey)
+      return; // new-tab/window intent: browser/popup path
+    ev.preventDefault();
+    bridge.requestBlobDownload(cand.href,cand.name);
+  }catch(e){}
+},false);
+// Record page-made requests that may produce a download.
+function recordRequest(url,method,headers,body,contentType,source){
+  try{
+    bridge.recordRequest(String(url),String(method||'GET'),
+      JSON.stringify(headers||{}),body||'',contentType||'',
+      source||'fetch');
+  }catch(e){}
+}
+try{
+  var origFetch=window.fetch;
+  window.fetch=function(input,init){
+    try{
+      var url=typeof input==='string'?input:(input&&input.url)||'';
+      var method=(init&&init.method)||(input&&input.method)||'GET';
+      var headers={};
+      var h=(init&&init.headers)||(input&&input.headers);
+      if(h){
+        if(typeof h.forEach==='function') h.forEach(function(v,k){headers[k]=v;});
+        else for(var k in h) headers[k]=h[k];
+      }
+      var body='';
+      var ct=headers['content-type']||headers['Content-Type']||'';
+      if(init&&typeof init.body==='string') body=init.body;
+      else if(init&&init.body instanceof URLSearchParams){
+        body=init.body.toString();
+        if(!ct) ct='application/x-www-form-urlencoded';
+      }
+      if(String(method).toUpperCase()!=='GET'||headers['authorization']||headers['Authorization'])
+        recordRequest(new URL(url,location.href).href,method,headers,body,ct,'fetch');
+    }catch(e){}
+    return origFetch.apply(this,arguments);
+  };
+}catch(e){}
+try{
+  var XHR=window.XMLHttpRequest;
+  var origOpen=XHR.prototype.open;
+  var origSetHeader=XHR.prototype.setRequestHeader;
+  var origSend=XHR.prototype.send;
+  XHR.prototype.open=function(method,url){
+    this.__shanevReq={method:method,url:new URL(url,location.href).href,headers:{}};
+    return origOpen.apply(this,arguments);
+  };
+  XHR.prototype.setRequestHeader=function(k,v){
+    if(this.__shanevReq) this.__shanevReq.headers[k]=v;
+    return origSetHeader.apply(this,arguments);
+  };
+  XHR.prototype.send=function(body){
+    try{
+      var r=this.__shanevReq;
+      if(r&&(String(r.method).toUpperCase()!=='GET'||
+          r.headers['authorization']||r.headers['Authorization'])){
+        var text=typeof body==='string'?body:'';
+        recordRequest(r.url,r.method,r.headers,text,
+          r.headers['content-type']||r.headers['Content-Type']||'','xhr');
+      }
+    }catch(e){}
+    return origSend.apply(this,arguments);
+  };
+}catch(e){}
+// Form submissions: two-phase like clicks. Capture records the
+// candidate; bubble records it natively only if the site did not
+// preventDefault (an AJAX-handled form never navigates, so there is
+// no attachment navigation to replay for). Navigation itself is
+// untouched. If the response is an attachment, DownloadListener
+// fires and native may replay the recorded POST once, after asking
+// the user, because the original POST already reached the server.
+var pendingForms=(typeof WeakMap!=='undefined')?new WeakMap():null;
+document.addEventListener('submit',function(ev){
+  try{
+    var form=ev.target;
+    var method=(form.method||'get').toUpperCase();
+    if(method!=='POST'||!pendingForms) return;
+    var action=new URL(form.action||location.href,location.href).href;
+    var params=new URLSearchParams();
+    var fd=new FormData(form);
+    fd.forEach(function(v,k){ if(typeof v==='string') params.append(k,v); });
+    pendingForms.set(ev,{action:action,body:params.toString()});
+  }catch(e){}
+},true);
+document.addEventListener('submit',function(ev){
+  try{
+    var cand=pendingForms?pendingForms.get(ev):null;
+    if(!cand) return;
+    pendingForms.delete(ev);
+    if(ev.defaultPrevented) return;
+    recordRequest(cand.action,'POST',{},cand.body,
+      'application/x-www-form-urlencoded','form');
+  }catch(e){}
+},false);
+// Native asks JS to stream a captured blob/data URL by download id.
+window.__shanevStreamBlob=function(id,url,name){
+  function fail(stage){ try{bridge.onBlobError(id,stage);}catch(e){} }
+  function stream(blob){
+    var mime=blob.type||'application/octet-stream';
+    try{ bridge.beginBlob(id,name||'',mime,blob.size); }
+    catch(e){ fail('captured'); return; }
+    var CHUNK=256*1024; var offset=0;
+    function next(){
+      if(offset>=blob.size){
+        try{ bridge.chunkBlob(id,'',true); }catch(e){}
+        forget(url);
+        return;
+      }
+      var slice=blob.slice(offset,offset+CHUNK);
+      offset+=CHUNK;
+      slice.arrayBuffer().then(function(buf){
+        var bytes=new Uint8Array(buf); var bin='';
+        for(var i=0;i<bytes.length;i+=8192){
+          bin+=String.fromCharCode.apply(null,
+            bytes.subarray(i,i+8192));
+        }
+        var last=offset>=blob.size;
+        try{ bridge.chunkBlob(id,btoa(bin),last); }
+        catch(e){ fail('data'); return; }
+        if(last) forget(url); else next();
+      }).catch(function(){ fail('data'); });
+    }
+    if(blob.size===0){
+      try{ bridge.chunkBlob(id,'',true); }catch(e){}
+      forget(url);
+    } else next();
+  }
+  try{
+    if(blobs[url]){ stream(blobs[url]); return; }
+    fetch(url).then(function(r){return r.blob();})
+      .then(stream).catch(function(){ fail('captured'); });
+  }catch(e){ fail('captured'); }
+};
+})();
+""".trimIndent()
+}
+
+class FileDownloadBridge(
+    private val view: WebView,
+    private val context: Context,
+    private val profileIdProvider: () -> String?,
+    private val sourceLabel: String,
+    private val askBeforeDownload: () -> Boolean
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val ids = AtomicLong(0)
+    private val active = ConcurrentHashMap<Long, ActiveBlob>()
+    private val recorded = ConcurrentHashMap<String, RecordedRequest>()
+
+    private class ActiveBlob(
+        val fileName: String, val mimeType: String,
+        val pending: FileDownloads.PendingFile,
+        @Volatile var done: Boolean = false
+    )
+
+    private data class RecordedRequest(
+        val method: String, val headers: Map<String, String>,
+        val body: String, val contentType: String, val at: Long,
+        val source: String
+    )
+
+    private fun log(stage: String, detail: String) =
+        AppLog.log("download", "$stage $detail")
+
+    private fun hostOf(url: String): String =
+        DownloadLogic.originOf(url)?.host ?: "page"
+
+    // ---- JS -> native: captured blob/data anchor download ----
+    @JavascriptInterface
+    fun requestBlobDownload(url: String, suggestedName: String?) {
+        val id = ids.incrementAndGet()
+        log("detected", "blob from ${hostOf(view.url ?: "")}")
+        main.post {
+            confirmIfNeeded(
+                suggestedName?.takeIf { it.isNotBlank() } ?: "file",
+                onApproved = { chooseLocation ->
+                    log("captured", "blob id=$id")
+                    if (chooseLocation) {
+                        streamBlobToSaf(id, url, suggestedName)
+                    } else {
+                        view.evaluateJavascript(
+                            "window.__shanevStreamBlob($id," +
+                                "${JSONObject.quote(url)}," +
+                                "${JSONObject.quote(suggestedName ?: "")})",
+                            null
+                        )
+                    }
+                },
+                onCancelled = { log("cancelled", "blob id=$id") }
+            )
+        }
+    }
+
+    private fun streamBlobToSaf(id: Long, url: String, name: String?) {
+        val activity = context as? MainActivity
+        if (activity == null) {
+            view.evaluateJavascript(
+                "window.__shanevStreamBlob($id,${JSONObject.quote(url)}," +
+                    "${JSONObject.quote(name ?: "")})", null
+            )
+            return
+        }
+        val fileName = DownloadLogic.sanitiseFileName(name, null)
+        activity.launchCreateDocument(fileName, "*/*") { uri ->
+            if (uri == null) {
+                log("cancelled", "saf blob id=$id")
+                return@launchCreateDocument
+            }
+            safTargets[id] = uri
+            view.evaluateJavascript(
+                "window.__shanevStreamBlob($id,${JSONObject.quote(url)}," +
+                    "${JSONObject.quote(name ?: "")})", null
+            )
+        }
+    }
+
+    private val safTargets = ConcurrentHashMap<Long, Uri>()
+
+    @JavascriptInterface
+    fun beginBlob(id: Long, name: String?, mime: String?, size: Long) {
+        val mimeType = mime?.takeIf { it.isNotBlank() }
+            ?: "application/octet-stream"
+        val fileName = DownloadLogic.sanitiseFileName(name, mimeType)
+        log("metadata", "blob id=$id name=$fileName mime=$mimeType size=$size")
+        runCatching {
+            val safUri = safTargets.remove(id)
+            val pending = if (safUri != null) {
+                val out = context.contentResolver.openOutputStream(safUri)
+                    ?: error("storage: could not open chosen location")
+                FileDownloads.PendingFile(
+                    safUri, null, out, fileName
+                )
+            } else {
+                FileDownloads.openDownloadsTarget(context, fileName, mimeType)
+            }
+            active[id] = ActiveBlob(fileName, mimeType, pending)
+            log("storage", "blob id=$id started")
+        }.onFailure {
+            log("failed:storage", "blob id=$id")
+            FileDownloads.toast(context, "Could not save the file (storage).")
+        }
+    }
+
+    @JavascriptInterface
+    fun chunkBlob(id: Long, base64Chunk: String?, isLast: Boolean) {
+        val entry = active[id] ?: return
+        synchronized(entry) {
+            if (entry.done) return
+            runCatching {
+                if (!base64Chunk.isNullOrEmpty()) {
+                    entry.pending.out.write(
+                        Base64.decode(base64Chunk, Base64.DEFAULT)
+                    )
+                }
+                if (isLast) {
+                    entry.done = true
+                    active.remove(id)
+                    Thread {
+                        val result = runCatching {
+                            FileDownloads.finishTarget(context, entry.pending)
+                        }
+                        if (result.isSuccess) {
+                            log("saved", "blob id=$id ${entry.fileName}")
+                            FileDownloads.toast(
+                                context,
+                                "Saved ${entry.fileName} to Downloads"
+                            )
+                            FileDownloads.notifySaved(
+                                context, entry.fileName,
+                                entry.pending.uri, entry.mimeType
+                            )
+                        } else {
+                            log("failed:storage", "blob id=$id finish")
+                            FileDownloads.discardTarget(context, entry.pending)
+                            FileDownloads.toast(
+                                context, "Could not save the file (storage)."
+                            )
+                        }
+                    }.start()
+                }
+            }.onFailure {
+                entry.done = true
+                active.remove(id)
+                FileDownloads.discardTarget(context, entry.pending)
+                log("failed:data", "blob id=$id")
+                FileDownloads.toast(
+                    context, "Could not save the file (data transfer)."
+                )
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun onBlobError(id: Long, stage: String?) {
+        val entry = active.remove(id)
+        if (entry != null) {
+            synchronized(entry) {
+                entry.done = true
+                FileDownloads.discardTarget(context, entry.pending)
+            }
+        }
+        log("failed:${stage ?: "captured"}", "blob id=$id")
+        FileDownloads.toast(
+            context,
+            "Could not save the file (${stage ?: "capture"} stage)."
+        )
+    }
+
+    // ---- JS -> native: recorded page request (POST / auth headers) ----
+    @JavascriptInterface
+    fun recordRequest(
+        url: String, method: String, headersJson: String,
+        body: String?, contentType: String?, source: String?
+    ) {
+        runCatching {
+            val json = JSONObject(headersJson)
+            val headers = mutableMapOf<String, String>()
+            json.keys().forEach { key ->
+                // Never store hop-by-hop / cookie headers from the page;
+                // cookies come from the profile jar only.
+                if (!key.equals("cookie", true) &&
+                    !key.equals("host", true) &&
+                    !key.equals("content-length", true)
+                ) headers[key] = json.optString(key)
+            }
+            recorded[url] = RecordedRequest(
+                method.uppercase(), headers, body ?: "",
+                contentType ?: "", System.currentTimeMillis(),
+                source ?: "fetch"
+            )
+            if (recorded.size > 32) {
+                recorded.entries.minByOrNull { it.value.at }
+                    ?.let { recorded.remove(it.key) }
+            }
+        }
+    }
+
+    // ---- DownloadListener (all surfaces) ----
+    fun onDownloadListener(
+        url: String, userAgent: String?,
+        contentDisposition: String?, mimeType: String?
+    ) {
+        log("detected", "listener host=${hostOf(url)}")
+        when {
+            url.startsWith("blob:") || url.startsWith("data:") ->
+                requestBlobDownload(
+                    url,
+                    DownloadLogic.parseContentDisposition(contentDisposition)
+                )
+            url.startsWith("http://") || url.startsWith("https://") -> {
+                val fileName = DownloadLogic.resolveFileName(
+                    null, url, contentDisposition, mimeType
+                )
+                main.post {
+                    confirmIfNeeded(
+                        fileName,
+                        onApproved = { chooseLocation ->
+                            startHttp(
+                                url, userAgent, contentDisposition,
+                                mimeType, fileName, chooseLocation
+                            )
+                        },
+                        onCancelled = { log("cancelled", "http $fileName") }
+                    )
+                }
+            }
+            else -> {
+                log("failed:detected", "unsupported scheme")
+                FileDownloads.toast(context, "Unsupported download link.")
+            }
+        }
+    }
+
+    private fun confirmIfNeeded(
+        fileName: String,
+        onApproved: (chooseLocation: Boolean) -> Unit,
+        onCancelled: () -> Unit
+    ) {
+        if (!askBeforeDownload()) {
+            onApproved(false)
+            return
+        }
+        var settled = false
+        fun settle(action: () -> Unit) {
+            if (!settled) {
+                settled = true
+                action()
+            }
+        }
+        AlertDialog.Builder(context)
+            .setTitle("Download file?")
+            .setMessage("$fileName\nFrom $sourceLabel")
+            .setPositiveButton("Download") { _, _ ->
+                settle { onApproved(false) }
+            }
+            .setNeutralButton("Choose location") { _, _ ->
+                settle { onApproved(true) }
+            }
+            .setNegativeButton("Cancel") { _, _ -> settle(onCancelled) }
+            .setOnCancelListener { settle(onCancelled) }
+            .show()
+    }
+
+    /**
+     * Replay policy, the duplicate-request guard:
+     * - fetch/XHR non-GET is NEVER replayed. The page already executed
+     *   it and holds the response; a file it produced reaches us as a
+     *   blob download. Replaying would repeat a non-idempotent call.
+     * - GET with Authorization may replay: GET is safe/idempotent by
+     *   HTTP semantics, and a navigation cannot carry the header.
+     * - Form POST may replay only fresh (<120 s), single-use, and
+     *   only after explicit user confirmation, because the original
+     *   form navigation already sent that POST once and WebView
+     *   discarded the attachment body.
+     */
+    private fun replayCandidate(url: String): RecordedRequest? {
+        val rec = recorded[url] ?: return null
+        val fresh = System.currentTimeMillis() - rec.at < 120_000
+        val eligible = fresh && when {
+            rec.method == "GET" -> rec.headers.keys.any {
+                it.equals("authorization", true)
+            }
+            rec.source == "form" -> true
+            else -> false
+        }
+        if (!eligible) {
+            if (!fresh) recorded.remove(url)
+            return null
+        }
+        return rec
+    }
+
+    private fun startHttp(
+        url: String, userAgent: String?, contentDisposition: String?,
+        mimeType: String?, fileName: String, chooseLocation: Boolean
+    ) {
+        val rec = replayCandidate(url)?.also { recorded.remove(url) }
+        val needsReplay = rec != null
+        if (rec != null && rec.method != "GET") {
+            // Explicit confirmation: this sends the form a second time.
+            var settled = false
+            AlertDialog.Builder(context)
+                .setTitle("Send form again to download?")
+                .setMessage(
+                    "$fileName\nThe website answered your form with a " +
+                        "file, but Android WebView cannot hand that " +
+                        "file to the app. Downloading sends the same " +
+                        "form once more. Continue only if submitting " +
+                        "it twice is safe."
+                )
+                .setPositiveButton("Send again") { _, _ ->
+                    if (!settled) {
+                        settled = true
+                        proceedHttp(
+                            url, userAgent, mimeType, fileName,
+                            chooseLocation, rec
+                        )
+                    }
+                }
+                .setNegativeButton("Cancel") { _, _ ->
+                    if (!settled) {
+                        settled = true
+                        log("cancelled", "post-replay $fileName")
+                    }
+                }
+                .setOnCancelListener {
+                    if (!settled) {
+                        settled = true
+                        log("cancelled", "post-replay $fileName")
+                    }
+                }
+                .show()
+            return
+        }
+        proceedHttp(url, userAgent, mimeType, fileName, chooseLocation, rec)
+    }
+
+    private fun proceedHttp(
+        url: String, userAgent: String?, mimeType: String?,
+        fileName: String, chooseLocation: Boolean,
+        rec: RecordedRequest?
+    ) {
+        val needsReplay = rec != null
+        if (chooseLocation) {
+            val activity = context as? MainActivity
+            if (activity != null) {
+                activity.launchCreateDocument(
+                    fileName, mimeType ?: "*/*"
+                ) { uri ->
+                    if (uri == null) {
+                        log("cancelled", "saf http $fileName")
+                    } else {
+                        Thread {
+                            streamHttp(
+                                url, userAgent, rec, mimeType,
+                                fileName, uri
+                            )
+                        }.start()
+                    }
+                }
+                return
+            }
+        }
+        if (needsReplay && rec != null) {
+            log("captured", "replay ${rec.method} host=${hostOf(url)}")
+            Thread {
+                streamHttp(url, userAgent, rec, mimeType, fileName, null)
+            }.start()
+            return
+        }
+        // Plain GET: DownloadManager (background-safe), profile cookies.
+        runCatching {
+            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                setTitle(fileName)
+                setDescription("Downloading from $sourceLabel")
+                setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                )
+                setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS, fileName
+                )
+                userAgent?.let { addRequestHeader("User-Agent", it) }
+                profileIdProvider()?.let { profileId ->
+                    ProfileManager.cookieManagerFor(profileId)
+                        .getCookie(url)
+                        ?.let { addRequestHeader("Cookie", it) }
+                }
+                mimeType?.let { setMimeType(it) }
+                setAllowedOverMetered(true)
+                setAllowedOverRoaming(true)
+            }
+            context.getSystemService(DownloadManager::class.java)
+                .enqueue(request)
+            log("storage", "downloadmanager $fileName")
+            FileDownloads.toast(context, "Downloading $fileName")
+        }.onFailure {
+            log("failed:storage", "downloadmanager $fileName")
+            FileDownloads.toast(context, "Download could not start.")
+        }
+    }
+
+    /**
+     * OkHttp streaming download for POST/auth/SAF cases. Redirects are
+     * followed manually: auth headers only to the original origin,
+     * cookies re-read per URL from the profile jar. POST body is sent
+     * once; on redirect 301/302/303 it becomes GET (browser rules),
+     * 307/308 keeps method+body. No automatic retry.
+     */
+    private fun streamHttp(
+        originalUrl: String, userAgent: String?,
+        rec: RecordedRequest?, mimeHint: String?,
+        suggestedName: String, safUri: Uri?
+    ) {
+        val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+        var url = originalUrl
+        var method = rec?.method ?: "GET"
+        var body = rec?.body ?: ""
+        var pending: FileDownloads.PendingFile? = null
+        try {
+            var hops = 0
+            while (true) {
+                val builder = Request.Builder().url(url)
+                userAgent?.let { builder.header("User-Agent", it) }
+                profileIdProvider()?.let { profileId ->
+                    ProfileManager.cookieManagerFor(profileId)
+                        .getCookie(url)
+                        ?.let { builder.header("Cookie", it) }
+                }
+                if (rec != null &&
+                    DownloadLogic.mayForwardAuthHeaders(originalUrl, url)
+                ) {
+                    rec.headers.forEach { (k, v) ->
+                        if (!k.equals("content-type", true)) {
+                            builder.header(k, v)
+                        }
+                    }
+                }
+                if (method == "GET" || method == "HEAD") {
+                    builder.get()
+                } else {
+                    builder.method(
+                        method,
+                        body.toRequestBody(
+                            (rec?.contentType?.takeIf { it.isNotBlank() }
+                                ?: "application/x-www-form-urlencoded")
+                                .toMediaTypeOrNull()
+                        )
+                    )
+                }
+                client.newCall(builder.build()).execute().use { response ->
+                    val location = response.header("Location")
+                    if (response.code in 301..308 && location != null &&
+                        hops < 10
+                    ) {
+                        hops++
+                        val next = response.request.url.resolve(location)
+                            ?.toString() ?: error("metadata: bad redirect")
+                        if (response.code in listOf(301, 302, 303) &&
+                            method != "GET"
+                        ) {
+                            method = "GET"
+                            body = ""
+                        }
+                        url = next
+                        return@use
+                    }
+                    if (!response.isSuccessful) {
+                        error("data: HTTP ${response.code}")
+                    }
+                    val mimeType = response.header("Content-Type")
+                        ?.substringBefore(';')?.trim()
+                        ?: mimeHint ?: "application/octet-stream"
+                    val fileName = DownloadLogic.resolveFileName(
+                        suggestedName, url,
+                        response.header("Content-Disposition"), mimeType
+                    )
+                    log(
+                        "metadata",
+                        "http name=$fileName mime=$mimeType host=${hostOf(url)}"
+                    )
+                    val target = if (safUri != null) {
+                        val out = context.contentResolver
+                            .openOutputStream(safUri)
+                            ?: error("storage: could not open location")
+                        FileDownloads.PendingFile(safUri, null, out, fileName)
+                    } else {
+                        FileDownloads.openDownloadsTarget(
+                            context, fileName, mimeType
+                        )
+                    }
+                    pending = target
+                    log("storage", "http $fileName started")
+                    val source = response.body?.byteStream()
+                        ?: error("data: empty body")
+                    source.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            target.out.write(buffer, 0, read)
+                        }
+                    }
+                    FileDownloads.finishTarget(context, target)
+                    pending = null
+                    log("saved", "http $fileName")
+                    FileDownloads.toast(
+                        context, "Saved $fileName to Downloads"
+                    )
+                    FileDownloads.notifySaved(
+                        context, fileName, target.uri, mimeType
+                    )
+                    return
+                }
+            }
+        } catch (e: Exception) {
+            FileDownloads.discardTarget(context, pending)
+            val stage = e.message?.substringBefore(':')
+                ?.takeIf { it in listOf("metadata", "data", "storage") }
+                ?: "data"
+            log("failed:$stage", "http host=${hostOf(originalUrl)}")
+            FileDownloads.toast(
+                context, "Download failed ($stage stage)."
+            )
+        }
+    }
+}
