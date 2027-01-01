@@ -1787,10 +1787,30 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                 WebView: ${webViewVersion(context)}
                 Session isolation: ${if (ProfileManager.isSupported) "active" else "unavailable on this WebView"}
 
-                Known limitation: "Login with Google" does not work inside
-                Space accounts because Google blocks sign-in from embedded
-                WebViews. Use email/password sign-in in Space, or open
-                Google-only websites in your browser.
+                Known limitations (Android WebView platform limits):
+                • "Login with Google" does not work inside Space accounts
+                  because Google blocks sign-in from embedded WebViews.
+                  Use email/password sign-in, or open Google-only
+                  websites in your browser.
+                • No Web Push while the app is closed; optional badge
+                  polling is periodic, not real-time.
+                • No Chrome extensions.
+                • No Web Bluetooth, USB, HID, Serial, XR or NFC.
+                • No FedCM sign-in prompts.
+                • No screen sharing (getDisplayMedia).
+                • Passkeys only work on websites that accept this app;
+                  arbitrary websites may reject them.
+                • DRM video is Widevine L3 only, so HD streams may play
+                  at lower resolution.
+                • The proxy/VPN applies to all spaces at once; different
+                  accounts cannot use different proxies simultaneously.
+                • Free public VPN nodes are not safe or private: their
+                  operators can see which sites you visit and your real
+                  IP. Use your own trusted config for sensitive logins.
+                • 32-bit devices are not supported (arm64 only).
+                • Backup files do not include localStorage/IndexedDB,
+                  so some websites may ask you to sign in once after
+                  restoring.
 
                 Created by xshanev
                 github.com/xshanev/shanev-workspace

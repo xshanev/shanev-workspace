@@ -18,3 +18,6 @@ Date: 2027-01-02
 
 ## Security
 - Known limitation: "Login with Google" does not work inside Space accounts because Google blocks sign-in from embedded WebViews. Use email/password sign-in in Space, or open Google-only websites in your browser.
+- Known limitations: no Web Push while the app is closed (badge polling is periodic, not real-time), no Chrome extensions, no Web Bluetooth/USB/HID/Serial/XR/NFC, no FedCM, and no screen sharing (getDisplayMedia).
+- Known limitations: passkeys only work on websites that accept this app, DRM video is Widevine L3 only (HD may play at lower resolution), and 32-bit devices are not supported (arm64 only).
+- Known limitations: the proxy/VPN applies to all spaces at once (no different proxy per account simultaneously), free public VPN nodes are not safe or private, and backup files do not include localStorage/IndexedDB so some websites may ask you to sign in once after restoring.
