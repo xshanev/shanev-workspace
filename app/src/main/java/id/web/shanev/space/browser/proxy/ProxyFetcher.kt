@@ -73,7 +73,8 @@ data class ProxyNode(
 )
 
 /**
- * Fetches free public proxy nodes (VLESS/Trojan/SS/VMess) from public
+ * Fetches free public proxy nodes (VLESS/Trojan/SS/VMess/Hysteria2/
+ * TUIC) from public
  * GitHub lists, filters by country keyword in the node name, and
  * converts them to Mihomo YAML. These are untrusted third-party
  * servers; the UI warns about that. HTTPS content stays encrypted,
@@ -306,6 +307,12 @@ object ProxyFetcher {
                     parseShadowsocks(uri, fallbackName)
                 uri.startsWith("vmess://") ->
                     parseVmess(uri, fallbackName)
+                uri.startsWith("hysteria2://") ->
+                    parseHysteria2(uri, "hysteria2://", fallbackName)
+                uri.startsWith("hy2://") ->
+                    parseHysteria2(uri, "hy2://", fallbackName)
+                uri.startsWith("tuic://") ->
+                    parseTuic(uri, fallbackName)
                 else -> null
             }
         }.getOrNull()
@@ -413,8 +420,10 @@ object ProxyFetcher {
     /** Nodes asking to skip certificate verification are dropped:
         through an untrusted node that is exactly how MITM happens. */
     private fun wantsInsecure(query: Map<String, String>): Boolean =
-        listOf("allowInsecure", "insecure", "skip-cert-verify")
-            .any { query[it] == "1" || query[it]?.lowercase() == "true" }
+        listOf(
+            "allowInsecure", "allow_insecure", "allow-insecure",
+            "insecure", "skip-cert-verify", "skip_cert_verify"
+        ).any { query[it] == "1" || query[it]?.lowercase() == "true" }
 
     private fun transportFields(
         query: Map<String, String>,
@@ -713,6 +722,128 @@ object ProxyFetcher {
             cleanName(json.optString("ps"), fallback), "vmess",
             host, port, fields,
             tls = json.optString("tls") == "tls"
+        )
+    }
+
+    /**
+     * hysteria2://password@host:port?sni=&obfs=salamander&
+     * obfs-password=&insecure=0&alpn=&pinSHA256=#name (hy2:// alias).
+     * QUIC+TLS, so skip-cert-verify is never emitted: insecure=1
+     * nodes are dropped like every other protocol here.
+     */
+    private fun parseHysteria2(
+        uri: String,
+        scheme: String,
+        fallback: String
+    ): ProxyNode? {
+        val parts = splitUri(uri, scheme) ?: return null
+        val query = parts.query
+        if (wantsInsecure(query)) return null
+        val fields = mutableListOf(
+            "type: hysteria2",
+            "server: ${q(parts.host)}",
+            "port: ${parts.port}",
+            "password: ${q(parts.credential)}",
+            "udp: true"
+        )
+        val sni = (query["sni"] ?: query["peer"] ?: parts.host)
+            .takeIf { isValidHost(it) } ?: parts.host
+        fields += "sni: ${q(sni)}"
+        // Salamander is the only obfs Mihomo converts here; an
+        // unknown obfs (or salamander without its password, or a
+        // stray obfs-password with no obfs type) converted without
+        // obfs is a broken node, so drop it instead.
+        val obfs = query["obfs"]?.trim()?.lowercase().orEmpty()
+        val obfsPassword = (query["obfs-password"]
+            ?: query["obfs_password"] ?: query["obfsPassword"])
+            ?.takeIf { it.isNotBlank() }
+        when {
+            obfs.isEmpty() && obfsPassword == null -> Unit
+            obfs == "salamander" && obfsPassword != null &&
+                !hasControl(obfsPassword) -> {
+                fields += "obfs: salamander"
+                fields += "obfs-password: ${q(obfsPassword)}"
+            }
+            else -> return null
+        }
+        alpnField(query["alpn"])?.let { fields += it }
+        // pinSHA256 is a SHA-256 cert fingerprint, plain or
+        // colon-separated hex. Only a well-formed one is emitted;
+        // a malformed pin is omitted (normal TLS verification
+        // still applies, this never weakens it to skip-verify).
+        (query["pinSHA256"] ?: query["pin-sha256"])?.trim()
+            ?.takeIf {
+                Regex("^[0-9a-fA-F]{64}$").matches(it) ||
+                    Regex("^([0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2}$")
+                        .matches(it)
+            }
+            ?.let { fields += "fingerprint: ${q(it.lowercase())}" }
+        return ProxyNode(
+            cleanName(parts.name, fallback), "hysteria2",
+            parts.host, parts.port, fields, tls = true
+        )
+    }
+
+    /**
+     * tuic://uuid:password@host:port?congestion_control=bbr&
+     * udp_relay_mode=native&alpn=h3&sni=&allow_insecure=0#name
+     * (TUIC v5; v4 token-only links have no valid UUID and drop).
+     * Unknown congestion/relay values are a Mihomo config-load
+     * error, so they drop the node like an unknown VLESS flow.
+     */
+    private fun parseTuic(uri: String, fallback: String): ProxyNode? {
+        val parts = splitUri(uri, "tuic://") ?: return null
+        val query = parts.query
+        if (wantsInsecure(query)) return null
+        val uuid = parts.credential.substringBefore(':')
+        val password = parts.credential.substringAfter(':', "")
+        if (!isValidUuid(uuid) || password.isBlank() ||
+            hasControl(password)
+        ) {
+            return null
+        }
+        val fields = mutableListOf(
+            "type: tuic",
+            "server: ${q(parts.host)}",
+            "port: ${parts.port}",
+            "uuid: ${q(uuid)}",
+            "password: ${q(password)}",
+            "udp: true"
+        )
+        val sni = (query["sni"] ?: query["peer"] ?: parts.host)
+            .takeIf { isValidHost(it) } ?: parts.host
+        fields += "sni: ${q(sni)}"
+        val congestion = (query["congestion_control"]
+            ?: query["congestion-controller"]
+            ?: query["congestionControl"])
+            ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (congestion != null) {
+            if (congestion !in setOf("bbr", "cubic", "new_reno")) {
+                return null
+            }
+            fields += "congestion-controller: ${q(congestion)}"
+        }
+        val udpRelayMode = (query["udp_relay_mode"]
+            ?: query["udp-relay-mode"] ?: query["udpRelayMode"])
+            ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (udpRelayMode != null) {
+            if (udpRelayMode !in setOf("native", "quic")) return null
+            fields += "udp-relay-mode: ${q(udpRelayMode)}"
+        }
+        alpnField(query["alpn"])?.let { fields += it }
+        val reduceRtt = (query["reduce_rtt"] ?: query["reduce-rtt"]
+            ?: query["zero_rtt_handshake"])
+            ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (reduceRtt != null) {
+            when (reduceRtt) {
+                "1", "true" -> fields += "reduce-rtt: true"
+                "0", "false" -> fields += "reduce-rtt: false"
+                else -> return null
+            }
+        }
+        return ProxyNode(
+            cleanName(parts.name, fallback), "tuic",
+            parts.host, parts.port, fields, tls = true
         )
     }
 

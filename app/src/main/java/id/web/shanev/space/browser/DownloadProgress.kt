@@ -53,11 +53,24 @@ data class DownloadEntry(
     val source: String = "",
     val startedAt: Long = System.currentTimeMillis(),
     val lastProgressAt: Long = System.currentTimeMillis(),
-    val finishedAt: Long? = null
+    val finishedAt: Long? = null,
+    // Chunk-arrival evidence, recorded separately from byte
+    // progress so the stall detector can tell "no chunk ever
+    // arrived / chunks stopped" apart from "chunks are flowing
+    // but the progress figure is stale" (a store/UI bug, not a
+    // dead transfer).
+    val chunkCount: Long = 0,
+    val lastChunkAt: Long = 0,
+    // Bytes copied cache -> Downloads during the saving phase
+    // (blob downloads capture to app-private cache first).
+    val savedBytes: Long = 0
 ) {
     val percent: Int?
         get() = if (totalBytes > 0) {
-            ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
+            val basis = if (status == DownloadStatus.SAVING &&
+                savedBytes > 0
+            ) savedBytes else downloadedBytes
+            ((basis * 100) / totalBytes).toInt().coerceIn(0, 100)
         } else null
 }
 
@@ -65,13 +78,42 @@ data class DownloadEntry(
 object DownloadStateLogic {
     const val STALL_MS = 15_000L
 
+    enum class StallKind {
+        NONE, NO_CHUNKS, CHUNKS_STOPPED, SAVING_STALLED,
+        FLOWING_UI_STALE
+    }
+
     fun isStalled(entry: DownloadEntry, now: Long): Boolean =
         // Only a transfer that started moving bytes can stall.
         // WAITING (approval/dialog) must never become "Stalled at
         // waiting": approval has its own watchdog/timeout path.
+        // A recent chunk arrival also proves life even if the
+        // progress figure has not moved: that is FLOWING_UI_STALE,
+        // a store/UI problem, and must not label a live transfer
+        // as stalled.
         (entry.status == DownloadStatus.DOWNLOADING ||
             entry.status == DownloadStatus.SAVING) &&
-            now - entry.lastProgressAt >= STALL_MS
+            now - entry.lastProgressAt >= STALL_MS &&
+            now - entry.lastChunkAt >= STALL_MS
+
+    /** Why an entry looks stuck; NONE when it is healthy/finished. */
+    fun stallKind(entry: DownloadEntry, now: Long): StallKind {
+        if (entry.status != DownloadStatus.DOWNLOADING &&
+            entry.status != DownloadStatus.SAVING
+        ) return StallKind.NONE
+        val progressStale = now - entry.lastProgressAt >= STALL_MS
+        if (!progressStale) return StallKind.NONE
+        if (now - entry.lastChunkAt < STALL_MS) {
+            return StallKind.FLOWING_UI_STALE
+        }
+        return when {
+            entry.status == DownloadStatus.SAVING ->
+                StallKind.SAVING_STALLED
+            entry.chunkCount == 0L && entry.downloadedBytes == 0L ->
+                StallKind.NO_CHUNKS
+            else -> StallKind.CHUNKS_STOPPED
+        }
+    }
 
     /** Speed EMA from a progress sample; 0 when no time elapsed. */
     fun speed(prev: DownloadEntry, downloaded: Long, now: Long): Long {
@@ -118,6 +160,7 @@ object DownloadStore {
     private val cancelActions = ConcurrentHashMap<Long, () -> Unit>()
     private val retryActions = ConcurrentHashMap<Long, () -> Unit>()
     private val lastNotifyAt = ConcurrentHashMap<Long, Long>()
+    private val lastStaleDiagAt = ConcurrentHashMap<Long, Long>()
     private var appContext: Context? = null
     private val main = Handler(Looper.getMainLooper())
     private var stallLoopRunning = false
@@ -197,6 +240,7 @@ object DownloadStore {
                 status = when (stage) {
                     "waiting" -> DownloadStatus.WAITING
                     "saving", "storage" -> DownloadStatus.SAVING
+                    "capture" -> DownloadStatus.DOWNLOADING
                     else -> if (it.status == DownloadStatus.WAITING ||
                         it.status == DownloadStatus.STALLED
                     ) DownloadStatus.DOWNLOADING else it.status
@@ -207,18 +251,53 @@ object DownloadStore {
         }
     }
 
-    fun progress(id: Long, downloaded: Long, total: Long) {
+    fun progress(
+        id: Long, downloaded: Long, total: Long, stage: String = "data"
+    ) {
         val now = System.currentTimeMillis()
         update(id) { prev ->
             if (!prev.status.active) prev else prev.copy(
                 status = DownloadStatus.DOWNLOADING,
-                stage = "data",
+                stage = stage,
                 downloadedBytes = max(prev.downloadedBytes, downloaded),
                 totalBytes = if (total > 0) total else prev.totalBytes,
                 speedBps = DownloadStateLogic.speed(prev, downloaded, now),
                 lastProgressAt = if (downloaded > prev.downloadedBytes) {
                     now
                 } else prev.lastProgressAt
+            )
+        }
+    }
+
+    /**
+     * A chunk physically arrived from the page. Recorded apart
+     * from [progress] so stall diagnosis can distinguish a dead
+     * chunk stream from a stale progress figure.
+     */
+    fun chunkSeen(id: Long) {
+        val now = System.currentTimeMillis()
+        update(id) { prev ->
+            if (!prev.status.active) prev else prev.copy(
+                chunkCount = prev.chunkCount + 1,
+                lastChunkAt = now
+            )
+        }
+    }
+
+    /** Cache -> Downloads copy progress (blob saving phase). */
+    fun savingProgress(id: Long, copied: Long, total: Long) {
+        val now = System.currentTimeMillis()
+        update(id) { prev ->
+            if (!prev.status.active) prev else prev.copy(
+                status = DownloadStatus.SAVING,
+                stage = "saving",
+                // Capture already completed: downloaded == total.
+                downloadedBytes = if (total > 0) total
+                    else prev.downloadedBytes,
+                totalBytes = if (total > 0) total else prev.totalBytes,
+                savedBytes = max(prev.savedBytes, copied),
+                speedBps = 0,
+                lastProgressAt = now
             )
         }
     }
@@ -308,6 +387,7 @@ object DownloadStore {
             it.copy(
                 status = DownloadStatus.WAITING, stage = "waiting",
                 downloadedBytes = 0, speedBps = 0, error = null,
+                chunkCount = 0, lastChunkAt = 0, savedBytes = 0,
                 finishedAt = null,
                 lastProgressAt = System.currentTimeMillis()
             )
@@ -332,6 +412,32 @@ object DownloadStore {
                         it.stage == "detected" &&
                         now - it.startedAt > 6_000
                 }
+                // Chunks flowing but progress figure stale: log
+                // the distinction (throttled) instead of stalling
+                // a live transfer; the chunk log lines in
+                // FileDownloads prove which side is broken.
+                _entries.value.filter {
+                    DownloadStateLogic.stallKind(it, now) ==
+                        DownloadStateLogic.StallKind.FLOWING_UI_STALE
+                }.forEach { flowing ->
+                    if (now - (lastStaleDiagAt[flowing.id] ?: 0) >=
+                        DownloadStateLogic.STALL_MS
+                    ) {
+                        lastStaleDiagAt[flowing.id] = now
+                        AppLog.log(
+                            "download",
+                            "flowing-ui-stale id=${flowing.id} " +
+                                "stage=${flowing.stage} " +
+                                "bytes=${flowing.downloadedBytes}/" +
+                                "${flowing.totalBytes} " +
+                                "chunks=${flowing.chunkCount} " +
+                                "msSinceChunk=" +
+                                "${now - flowing.lastChunkAt} " +
+                                "msSinceProgress=" +
+                                "${now - flowing.lastProgressAt}"
+                        )
+                    }
+                }
                 _entries.value.filter {
                     DownloadStateLogic.isStalled(it, now)
                 }.forEach { stalled ->
@@ -340,8 +446,18 @@ object DownloadStore {
                     }
                     AppLog.log(
                         "download",
-                        "stalled id=${stalled.id} stage=${stalled.stage} " +
-                            "bytes=${stalled.downloadedBytes}/${stalled.totalBytes}"
+                        "stalled id=${stalled.id} " +
+                            "kind=" +
+                            "${DownloadStateLogic.stallKind(stalled, now)} " +
+                            "stage=${stalled.stage} " +
+                            "bytes=${stalled.downloadedBytes}/" +
+                            "${stalled.totalBytes} " +
+                            "saved=${stalled.savedBytes} " +
+                            "chunks=${stalled.chunkCount} " +
+                            "msSinceChunk=" +
+                            "${if (stalled.lastChunkAt > 0) now - stalled.lastChunkAt else -1} " +
+                            "msSinceProgress=" +
+                            "${now - stalled.lastProgressAt}"
                     )
                     entry(stalled.id)?.let { notify(it, force = true) }
                 }

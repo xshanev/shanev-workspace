@@ -99,6 +99,7 @@ import id.web.shanev.space.ui.components.ShanevIcon
 import id.web.shanev.space.util.ChangelogKind
 import id.web.shanev.space.util.UpdateInfoFormat
 import id.web.shanev.space.util.UpdateLogic
+import id.web.shanev.space.util.UpdateDownloadSize
 import id.web.shanev.space.util.UpdateMeta
 import id.web.shanev.space.util.parseChangelog
 
@@ -377,7 +378,8 @@ private fun MainContent(
                             addWebsiteKey++
                             showAddWebsite = true
                         },
-                        onExitBrowser = { tab = MainTab.HOME }
+                        onExitBrowser = { tab = MainTab.HOME },
+                        onOpenVpnStatus = { showVpnStatus = true }
                     )
                     MainTab.NOTIFICATIONS -> NotificationsScreen(
                         viewModel = viewModel,
@@ -574,6 +576,35 @@ private fun UpdateInfoRows(meta: UpdateMeta) {
             .border(1.dp, palette.border, RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
+        if (!UpdateDownloadSize.isKnown(meta.downloadSizeBytes)) {
+            // Size metadata not certain yet: skeleton bars instead
+            // of a number that would change a moment later.
+            repeat(3) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(72.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(palette.border)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(palette.border)
+                    )
+                }
+            }
+            return@Column
+        }
         UpdateInfoFormat.summaryLines(meta).forEach { (label, value) ->
             Row(
                 modifier = Modifier
@@ -1108,13 +1139,36 @@ private fun UpdateDownloadDialog() {
                             trackColor = palette.border
                         )
                         Spacer(Modifier.height(12.dp))
-                        Text(
-                            "${mb(download.downloadedBytes)} MB of " +
-                                "${mb(download.totalBytes)} MB · " +
-                                "${download.percent}%",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textPrimary
-                        )
+                        if (UpdateDownloadSize.isKnown(
+                                download.totalBytes
+                            )
+                        ) {
+                            Text(
+                                "${mb(download.downloadedBytes)} MB of " +
+                                    "${mb(download.totalBytes)} MB · " +
+                                    "${download.percent}%",
+                                style = MaterialTheme.typography
+                                    .bodyMedium,
+                                color = palette.textPrimary
+                            )
+                        } else {
+                            // No trustworthy total yet: skeleton,
+                            // never a provisional number.
+                            Box(
+                                modifier = Modifier
+                                    .width(180.dp)
+                                    .height(12.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette.border)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Calculating download size…",
+                                style = MaterialTheme.typography
+                                    .bodyMedium,
+                                color = palette.textSecondary
+                            )
+                        }
                         Text(
                             "Speed ${mb(download.speedBytesPerSec)} MB/s",
                             style = MaterialTheme.typography.bodyMedium,

@@ -220,6 +220,33 @@ data class UpdateMeta(
     }
 }
 
+/**
+ * Single source of truth for the byte total shown while an update
+ * downloads. GitHub asset metadata is known before the dialog opens
+ * (delta size when a patch exists, else full APK), so the first
+ * frame already shows the final number; the HTTP Content-Length is
+ * only a fallback when metadata was missing. This prevents the
+ * full-APK size flashing before the delta size replaces it.
+ */
+object UpdateDownloadSize {
+    /** Total for the initial state, before any HTTP response. */
+    fun initial(apkSizeBytes: Long, deltaSizeBytes: Long): Long =
+        if (deltaSizeBytes > 0) deltaSizeBytes
+        else apkSizeBytes.coerceAtLeast(0)
+
+    /**
+     * Total once the response arrives. Known metadata wins so the
+     * displayed number never changes mid-download; Content-Length
+     * fills in only when metadata had no size at all.
+     */
+    fun confirmed(knownBytes: Long, contentLength: Long): Long =
+        if (knownBytes > 0) knownBytes
+        else contentLength.coerceAtLeast(0)
+
+    /** False while no trustworthy size exists: show a skeleton. */
+    fun isKnown(totalBytes: Long): Boolean = totalBytes > 0
+}
+
 object UpdateInfoFormat {
     fun mb(bytes: Long): String = when {
         bytes <= 0 -> "—"

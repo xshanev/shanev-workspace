@@ -267,9 +267,20 @@ private fun detailLine(entry: DownloadEntry): String {
         DownloadStatus.STALLED ->
             "Stalled at ${entry.stage} · $size · ${entry.location}"
         DownloadStatus.WAITING ->
-            "Waiting · ${entry.location}"
+            // Blob captured to cache, waiting on approval dialog.
+            if (entry.downloadedBytes > 0) {
+                "Waiting · $size · ${entry.location}"
+            } else {
+                "Waiting · ${entry.location}"
+            }
         DownloadStatus.SAVING ->
-            "Saving · $size · ${entry.location}"
+            "Saving · " +
+                "${DownloadStateLogic.formatBytes(entry.savedBytes)}" +
+                (if (entry.totalBytes > 0) {
+                    " / " +
+                        DownloadStateLogic.formatBytes(entry.totalBytes)
+                } else "") +
+                " · ${entry.location}"
         DownloadStatus.DOWNLOADING ->
             "Downloading · $size · ${entry.location}"
     }

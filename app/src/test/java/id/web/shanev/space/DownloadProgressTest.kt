@@ -67,6 +67,58 @@ class DownloadProgressTest {
     }
 
     @Test
+    fun stallKindDistinguishesChunkFlow() {
+        val now = 100_000L
+        // No chunk ever arrived.
+        assertEquals(
+            DownloadStateLogic.StallKind.NO_CHUNKS,
+            DownloadStateLogic.stallKind(
+                entry(lastProgressAt = 0), now
+            )
+        )
+        // Chunks flowed, then stopped.
+        assertEquals(
+            DownloadStateLogic.StallKind.CHUNKS_STOPPED,
+            DownloadStateLogic.stallKind(
+                entry(downloaded = 500, lastProgressAt = 0)
+                    .copy(chunkCount = 2, lastChunkAt = 0),
+                now
+            )
+        )
+        // Chunks still arriving but progress figure stale:
+        // not a stall, a store/UI problem.
+        val flowing = entry(downloaded = 500, lastProgressAt = 0)
+            .copy(chunkCount = 9, lastChunkAt = now - 1_000)
+        assertEquals(
+            DownloadStateLogic.StallKind.FLOWING_UI_STALE,
+            DownloadStateLogic.stallKind(flowing, now)
+        )
+        assertFalse(DownloadStateLogic.isStalled(flowing, now))
+        // Saving phase stall is its own kind.
+        assertEquals(
+            DownloadStateLogic.StallKind.SAVING_STALLED,
+            DownloadStateLogic.stallKind(
+                entry(DownloadStatus.SAVING, lastProgressAt = 0),
+                now
+            )
+        )
+        // Healthy / waiting entries: no kind.
+        assertEquals(
+            DownloadStateLogic.StallKind.NONE,
+            DownloadStateLogic.stallKind(
+                entry(lastProgressAt = now), now
+            )
+        )
+        assertEquals(
+            DownloadStateLogic.StallKind.NONE,
+            DownloadStateLogic.stallKind(
+                entry(DownloadStatus.WAITING, lastProgressAt = 0),
+                now
+            )
+        )
+    }
+
+    @Test
     fun speedFromSamples() {
         val prev = entry(downloaded = 0, lastProgressAt = 0)
         assertEquals(1000L, DownloadStateLogic.speed(prev, 1000, 1000))

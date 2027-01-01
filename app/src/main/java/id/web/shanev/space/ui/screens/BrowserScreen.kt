@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -91,16 +92,32 @@ import id.web.shanev.space.browser.WebNavigation
 import id.web.shanev.space.browser.WebViewSetup
 import id.web.shanev.space.util.AppLog
 import id.web.shanev.space.browser.profile.ProfileManager
+import id.web.shanev.space.browser.proxy.ProxyCoreController
+import id.web.shanev.space.browser.proxy.ProxyLocation
+import id.web.shanev.space.data.preferences.AppSettings
+import id.web.shanev.space.domain.AccountAutoAllowOverride
+import id.web.shanev.space.domain.AiSiteConfig
+import id.web.shanev.space.domain.AiUsage
+import id.web.shanev.space.domain.AiUsageBridge
+import id.web.shanev.space.domain.AutoApproveBridge
 import id.web.shanev.space.domain.BrowserDataCodec
 import id.web.shanev.space.domain.BrowserShortcut
 import id.web.shanev.space.domain.SearchEngine
+import id.web.shanev.space.domain.SiteAutoAllow
+import id.web.shanev.space.domain.SiteUserAgent
+import id.web.shanev.space.domain.UsageSnapshot
 import id.web.shanev.space.domain.UrlResult
 import id.web.shanev.space.domain.UrlValidator
+import id.web.shanev.space.domain.UserAgentPreset
+import id.web.shanev.space.domain.UserAgents
 import id.web.shanev.space.ui.SpaceViewModel
+import id.web.shanev.space.ui.components.ConfirmationDialog
 import id.web.shanev.space.ui.components.DevToolsSheet
+import id.web.shanev.space.ui.components.IconCircleButton
 import id.web.shanev.space.ui.components.LinkPreviewSheet
 import id.web.shanev.space.ui.components.PageErrorView
 import id.web.shanev.space.ui.components.ShanevIcon
+import id.web.shanev.space.ui.components.UserAgentSheet
 import id.web.shanev.space.ui.components.WebsiteAvatar
 import id.web.shanev.space.ui.components.liquidGlass
 import id.web.shanev.space.ui.theme.LocalShanevPalette
@@ -113,6 +130,150 @@ private object BrowserHolder {
     var webView: WebView? = null
 }
 
+// -- Per-host Browser overrides ----------------------------------------------
+// The viewer stores auto-allow per website+account and user agent per
+// website. The Browser has neither, so its overrides are keyed by host
+// inside the same encoded settings strings, under a "browser|<host>"
+// namespace that can never collide with the viewer's numeric website
+// ids / "w<id>a<id>" account keys. Both codecs preserve unknown entries
+// when rewriting, so viewer and Browser entries coexist untouched and
+// no SettingsStore schema change (or duplicate mapping) is needed.
+private fun browserHostKey(host: String): String =
+    "browser|" + host.lowercase().removePrefix("www.")
+
+/**
+ * Host override for [host], falling back to a parent domain's entry
+ * (an override set on example.com also covers sub.example.com, the
+ * same same-site rule the viewer applies), or null when none is set.
+ */
+private fun decodeBrowserAutoAllow(
+    encoded: String,
+    host: String
+): AccountAutoAllowOverride? {
+    val entries = encoded.split(';').filter { it.isNotBlank() }
+    var candidate = host.lowercase().removePrefix("www.")
+    while (true) {
+        val key = browserHostKey(candidate)
+        val entry = entries.firstOrNull {
+            it.substringBefore(':') == key
+        }
+        if (entry != null) {
+            val flags = entry.substringAfter(':', "").split(',').toSet()
+            fun tri(on: String, off: String): Boolean? = when {
+                on in flags -> true
+                off in flags -> false
+                else -> null
+            }
+            return AccountAutoAllowOverride(
+                microphone = tri("mic", "nomic"),
+                camera = tri("camera", "nocamera"),
+                location = tri("loc", "noloc"),
+                notifications = tri("notif", "nonotif"),
+                autoApprovePrompts = tri("approve", "noapprove")
+            )
+        }
+        val parent = candidate.substringAfter('.', "")
+        // Stop before a bare TLD: "com" must never carry an override.
+        if (!parent.contains('.')) return null
+        candidate = parent
+    }
+}
+
+private fun encodeBrowserAutoAllow(
+    encoded: String,
+    host: String,
+    value: AccountAutoAllowOverride
+): String {
+    val key = browserHostKey(host)
+    val flags = buildList {
+        fun addTri(v: Boolean?, on: String, off: String) {
+            if (v == true) add(on) else if (v == false) add(off)
+        }
+        addTri(value.microphone, "mic", "nomic")
+        addTri(value.camera, "camera", "nocamera")
+        addTri(value.location, "loc", "noloc")
+        addTri(value.notifications, "notif", "nonotif")
+        addTri(value.autoApprovePrompts, "approve", "noapprove")
+    }
+    val rest = encoded.split(';')
+        .filter { it.isNotBlank() && it.substringBefore(':') != key }
+    val mine = if (flags.isEmpty()) emptyList()
+        else listOf("$key:${flags.joinToString(",")}")
+    return (rest + mine).joinToString(";")
+}
+
+/** Effective Browser auto-allow: per-host override > global default. */
+private fun effectiveBrowserAutoAllow(
+    settings: AppSettings,
+    host: String?
+): SiteAutoAllow = AiSiteConfig.resolve(
+    AiSiteConfig.decodeGlobal(settings.autoAllowDefault),
+    null,
+    host?.let {
+        decodeBrowserAutoAllow(settings.accountAutoAllow, it)
+    } ?: AccountAutoAllowOverride()
+)
+
+private fun decodeBrowserUserAgent(
+    encoded: String,
+    host: String
+): SiteUserAgent? {
+    val key = browserHostKey(host)
+    val entry = encoded.split(';')
+        .firstOrNull { it.substringBefore('=') == key } ?: return null
+    val value = entry.substringAfter('=', "")
+    val preset = UserAgentPreset.entries
+        .firstOrNull { it.name == value.substringBefore('~') }
+        ?: return null
+    val custom = if (preset == UserAgentPreset.CUSTOM) {
+        runCatching {
+            String(
+                android.util.Base64.decode(
+                    value.substringAfter('~', ""),
+                    android.util.Base64.URL_SAFE or
+                        android.util.Base64.NO_WRAP
+                ),
+                Charsets.UTF_8
+            )
+        }.getOrDefault("")
+    } else ""
+    return SiteUserAgent(preset, custom)
+}
+
+/** Pass null value to clear the host override (back to global). */
+private fun encodeBrowserUserAgent(
+    encoded: String,
+    host: String,
+    value: SiteUserAgent?
+): String {
+    val key = browserHostKey(host)
+    val rest = encoded.split(';')
+        .filter {
+            it.isNotBlank() && it.substringBefore('=') != key
+        }
+    val mine = if (value == null) {
+        emptyList()
+    } else if (value.preset == UserAgentPreset.CUSTOM) {
+        val encodedUa = android.util.Base64.encodeToString(
+            value.custom.trim().toByteArray(Charsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
+        )
+        listOf("$key=CUSTOM~$encodedUa")
+    } else {
+        listOf("$key=${value.preset.name}")
+    }
+    return (rest + mine).joinToString(";")
+}
+
+/**
+ * Shortcuts double as Browser bookmarks. An empty list must not encode
+ * to blank: decodeShortcuts treats blank as "use the defaults", so a
+ * tab-only sentinel (dropped by the decoder) keeps "deleted all"
+ * deleted instead of resurrecting the defaults.
+ */
+private fun encodeShortcutsOrEmpty(items: List<BrowserShortcut>): String =
+    if (items.isEmpty()) "\t" else BrowserDataCodec.encodeShortcuts(items)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(
@@ -120,7 +281,8 @@ fun BrowserScreen(
     initialUrl: String?,
     onInitialUrlConsumed: () -> Unit,
     onAddAsWebsite: (String, String) -> Unit,
-    onExitBrowser: () -> Unit = {}
+    onExitBrowser: () -> Unit = {},
+    onOpenVpnStatus: () -> Unit = {}
 ) {
     val palette = LocalShanevPalette.current
     val context = LocalContext.current
@@ -149,6 +311,16 @@ fun BrowserScreen(
     var showDownloads by remember { mutableStateOf(false) }
     var showDevTools by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var showBookmarks by remember { mutableStateOf(false) }
+    var showSiteInfo by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var showUserAgentPicker by remember { mutableStateOf(false) }
+    var showUsage by remember { mutableStateOf(false) }
+    var usageLoading by remember { mutableStateOf(false) }
+    var usageSnapshot by remember { mutableStateOf<UsageSnapshot?>(null) }
+    var usageError by remember { mutableStateOf<String?>(null) }
+    var fullscreen by remember { mutableStateOf(false) }
+    val activity = context as? android.app.Activity
     var previewUrl by remember { mutableStateOf<String?>(null) }
     var permissionRequest by remember {
         mutableStateOf<android.webkit.PermissionRequest?>(null)
@@ -217,6 +389,62 @@ fun BrowserScreen(
     val networkEntries = DevToolsStore.network(devToolsKey)
     val latestSettings by rememberUpdatedState(settings)
 
+    // Live AI usage, read in-page from the Browser profile's own
+    // session exactly like the viewer does for an account profile.
+    fun refreshUsage() {
+        val view = webView ?: run {
+            usageError = "Page not ready yet"; return
+        }
+        usageLoading = true
+        usageError = null
+        view.addJavascriptInterface(
+            AiUsageBridge { json ->
+                view.post {
+                    usageLoading = false
+                    AiUsage.parse(json, System.currentTimeMillis())
+                        .onSuccess { usageSnapshot = it }
+                        .onFailure {
+                            usageError = it.message ?: "Usage unavailable"
+                        }
+                }
+            },
+            AiUsageBridge.BRIDGE_NAME
+        )
+        view.evaluateJavascript(AiUsage.FETCH_SCRIPT, null)
+        view.postDelayed({
+            if (usageLoading) {
+                usageLoading = false
+                if (usageSnapshot == null) {
+                    usageError = "Timed out reading usage"
+                }
+            }
+        }, 20_000)
+    }
+
+    // Settle a permission request after the Android runtime check,
+    // shared by the Allow dialog and the per-host auto-allow path.
+    // A request the page cancelled meanwhile is never granted.
+    fun resolveBrowserPermission(
+        request: android.webkit.PermissionRequest,
+        runtimeResults: Map<String, Boolean>
+    ) {
+        if (cancelledPermissionRequests.remove(request)) {
+            id.web.shanev.space.browser.PermissionDiagnostics
+                .cancelled("browser", request)
+            return
+        }
+        id.web.shanev.space.browser.PermissionDiagnostics
+            .runtimeResult("browser", request, runtimeResults)
+        val grantable = id.web.shanev.space.browser.PermissionLogic
+            .grantableResources(
+                request.resources.toList(),
+                runtimeResults.filterValues { it }.keys,
+                userApproved = true
+            )
+        id.web.shanev.space.browser.PermissionDiagnostics
+            .settle("browser", request, grantable)
+    }
+
     fun refreshNav(view: WebView) {
         canGoBack = view.canGoBack()
         canGoForward = view.canGoForward()
@@ -274,7 +502,117 @@ fun BrowserScreen(
         }
     }
 
-    val effectiveUa = WebViewSetup.resolveUserAgent(settings, desktopMode)
+    // Per-host adaptations of the viewer's per-website/account state.
+    val currentHost = UrlValidator.hostOf(currentUrl)
+    val browserAutoAllowOverride = currentHost?.let {
+        decodeBrowserAutoAllow(settings.accountAutoAllow, it)
+    } ?: AccountAutoAllowOverride()
+    val browserAutoAllow = effectiveBrowserAutoAllow(settings, currentHost)
+    fun setBrowserAutoAllow(value: AccountAutoAllowOverride) {
+        val host = currentHost ?: return
+        viewModel.updateSettings {
+            it.copy(
+                accountAutoAllow = encodeBrowserAutoAllow(
+                    it.accountAutoAllow, host, value
+                )
+            )
+        }
+    }
+    // Tri-state cycle for the More menu: inherit -> on -> off.
+    fun cycle(current: Boolean?): Boolean? = when (current) {
+        null -> true
+        true -> false
+        false -> null
+    }
+    fun triLabel(override: Boolean?, effective: Boolean): String =
+        when (override) {
+            null -> "Default (${if (effective) "On" else "Off"})"
+            true -> "On"
+            false -> "Off"
+        }
+    // Reads latestSettings + the view's live URL, so the WebViewClient
+    // closure installed once in the factory never sees stale values.
+    fun applyAutoApprove(view: WebView?) {
+        val host = UrlValidator.hostOf(view?.url ?: currentUrl)
+        val enabled = effectiveBrowserAutoAllow(latestSettings, host)
+            .autoApprovePrompts && AiSiteConfig.isKnownAiHost(host)
+        view?.evaluateJavascript(
+            if (enabled) AutoApproveBridge.START_SCRIPT
+            else AutoApproveBridge.STOP_SCRIPT,
+            null
+        )
+    }
+    LaunchedEffect(browserAutoAllow.autoApprovePrompts, currentHost) {
+        // Host or override change: start/stop the observer for the
+        // host now showing, never leaking it to the next site.
+        applyAutoApprove(webView)
+    }
+
+    // Fullscreen hides our chrome and the navigation bar, but the
+    // status bar (clock/battery) stays, like the viewer.
+    LaunchedEffect(fullscreen) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = androidx.core.view.WindowCompat
+            .getInsetsController(window, window.decorView)
+        if (fullscreen) {
+            controller.hide(
+                androidx.core.view.WindowInsetsCompat.Type.navigationBars()
+            )
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat
+                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            controller.show(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars()
+            )
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.window?.let { window ->
+                androidx.core.view.WindowCompat
+                    .getInsetsController(window, window.decorView)
+                    .show(
+                        androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                    )
+            }
+        }
+    }
+
+    // Picture in picture, same treatment as the viewer: manual entry
+    // from the menu, auto entry on leave only when the user enabled
+    // it in Settings, and the page re-layouts for the small window.
+    val inPip by id.web.shanev.space.browser.PipState.inPip
+    LaunchedEffect(inPip) {
+        webView?.let { view ->
+            view.settings.textZoom = if (inPip) 80 else 100
+            view.setInitialScale(if (inPip) 45 else 0)
+            view.evaluateJavascript(
+                "window.dispatchEvent(new Event('resize'))", null
+            )
+        }
+    }
+    LaunchedEffect(settings.pipEnabled) {
+        id.web.shanev.space.browser.PipState.autoPipEnabled =
+            settings.pipEnabled
+    }
+    DisposableEffect(Unit) {
+        id.web.shanev.space.browser.PipState.viewerOpen = true
+        onDispose {
+            id.web.shanev.space.browser.PipState.viewerOpen = false
+        }
+    }
+
+    val browserUaOverride = currentHost?.let {
+        decodeBrowserUserAgent(settings.siteUserAgents, it)
+    }
+    fun resolveBrowserUa(desktop: Boolean): String = UserAgents.resolve(
+        globalPreset = settings.userAgentPreset,
+        globalCustom = settings.userAgentCustom,
+        desktopMode = desktop,
+        siteOverride = browserUaOverride
+    )
+    val effectiveUa = resolveBrowserUa(desktopMode)
     var appliedUa by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(effectiveUa, webView) {
         val view = webView ?: return@LaunchedEffect
@@ -316,6 +654,11 @@ fun BrowserScreen(
     }
     BackHandler(enabled = !editingAddress && !canGoBack) {
         onExitBrowser()
+    }
+    // Registered last so Back leaves fullscreen before navigating.
+    BackHandler(enabled = fullscreen) {
+        fullscreen = false
+        barVisible = true
     }
 
     Column(
@@ -359,9 +702,39 @@ fun BrowserScreen(
                             view: WebView,
                             request: WebResourceRequest
                         ): Boolean {
-                            return WebNavigation.handleScheme(
-                                context, view, request.url
-                            )
+                            val scheme = request.url.scheme?.lowercase()
+                            if (scheme != "http" && scheme != "https") {
+                                return WebNavigation.handleScheme(
+                                    context, view, request.url
+                                )
+                            }
+                            // Link preview panel, same rule as the
+                            // viewer: a tapped main-frame link that
+                            // leaves the current site opens in the
+                            // preview sheet instead of replacing the
+                            // page. Sign-in flows stay in the main
+                            // frame so OAuth can complete, and the
+                            // first navigation from the start page
+                            // (no current host) never previews.
+                            val targetHost = request.url.host?.lowercase()
+                            val showingHost =
+                                UrlValidator.hostOf(currentUrl)
+                            val leavesSite = targetHost != null &&
+                                showingHost != null &&
+                                targetHost != showingHost &&
+                                !targetHost.endsWith(".$showingHost") &&
+                                !showingHost.endsWith(".$targetHost")
+                            return if (request.isForMainFrame &&
+                                request.hasGesture() &&
+                                leavesSite &&
+                                !WebNavigation.isAuthHost(targetHost) &&
+                                latestSettings.linkPreviewEnabled
+                            ) {
+                                previewUrl = request.url.toString()
+                                true
+                            } else {
+                                false
+                            }
                         }
 
                         override fun shouldInterceptRequest(
@@ -471,6 +844,7 @@ fun BrowserScreen(
                             )
                             id.web.shanev.space.browser.WebCompat
                                 .inject(view)
+                            applyAutoApprove(view)
                             view.evaluateJavascript(
                                 DevToolsStore.RESOURCE_TIMING_SCRIPT, null
                             )
@@ -638,18 +1012,66 @@ fun BrowserScreen(
                         override fun onPermissionRequest(
                             request: android.webkit.PermissionRequest
                         ) {
-                            // Ask first; never grant camera/mic silently.
-                            // Deny a still-open earlier request instead
-                            // of orphaning it unresolved.
                             id.web.shanev.space.browser
                                 .PermissionDiagnostics
                                 .requested("browser", request)
-                            permissionRequest?.let {
-                                id.web.shanev.space.browser
-                                    .PermissionDiagnostics
-                                    .deny("browser", it, "superseded")
+                            // Per-host auto-allow (More menu): only
+                            // when the user enabled it for this exact
+                            // host (or a parent domain) and every
+                            // requested resource is covered. Android
+                            // runtime permission is still requested
+                            // if missing; it cannot be bypassed.
+                            val resources = request.resources.toList()
+                            val originHost = request.origin.host
+                            val covered = id.web.shanev.space.browser
+                                .PermissionLogic.autoAllowCovers(
+                                    resources,
+                                    effectiveBrowserAutoAllow(
+                                        latestSettings, originHost
+                                    ),
+                                    originHost,
+                                    originHost
+                                )
+                            if (covered) {
+                                val mainActivity = context as?
+                                    id.web.shanev.space.MainActivity
+                                if (mainActivity == null) {
+                                    // Never grant without the
+                                    // runtime check.
+                                    id.web.shanev.space.browser
+                                        .PermissionDiagnostics
+                                        .deny(
+                                            "browser", request,
+                                            "no-activity"
+                                        )
+                                } else {
+                                    mainActivity
+                                        .requestRuntimePermissions(
+                                            id.web.shanev.space.browser
+                                                .PermissionLogic
+                                                .runtimePermissionsFor(
+                                                    resources
+                                                )
+                                                .toTypedArray()
+                                        ) { results ->
+                                            resolveBrowserPermission(
+                                                request, results
+                                            )
+                                        }
+                                }
+                            } else {
+                                // Ask first; never grant camera/mic
+                                // silently. Deny a still-open earlier
+                                // request instead of orphaning it.
+                                permissionRequest?.let {
+                                    id.web.shanev.space.browser
+                                        .PermissionDiagnostics
+                                        .deny(
+                                            "browser", it, "superseded"
+                                        )
+                                }
+                                permissionRequest = request
                             }
-                            permissionRequest = request
                         }
 
                         override fun onPermissionRequestCanceled(
@@ -668,8 +1090,44 @@ fun BrowserScreen(
                             callback:
                                 android.webkit.GeolocationPermissions.Callback
                         ) {
-                            geoRequest?.let { (o, cb) -> cb.invoke(o, false, false) }
-                            geoRequest = origin to callback
+                            val originHost = UrlValidator.hostOf(origin)
+                            if (id.web.shanev.space.browser.PermissionLogic
+                                    .autoAllowLocation(
+                                        effectiveBrowserAutoAllow(
+                                            latestSettings, originHost
+                                        ),
+                                        originHost,
+                                        originHost
+                                    )
+                            ) {
+                                // retain=false always: the toggle is
+                                // our persistence, re-checked with
+                                // fresh Android permission each time.
+                                val mainActivity = context as?
+                                    id.web.shanev.space.MainActivity
+                                if (mainActivity == null) {
+                                    callback.invoke(origin, false, false)
+                                } else {
+                                    mainActivity
+                                        .requestRuntimePermissions(
+                                            arrayOf(
+                                                android.Manifest.permission
+                                                    .ACCESS_FINE_LOCATION
+                                            )
+                                        ) { results ->
+                                            val granted = results.values
+                                                .all { it }
+                                            callback.invoke(
+                                                origin, granted, false
+                                            )
+                                        }
+                                }
+                            } else {
+                                geoRequest?.let { (o, cb) ->
+                                    cb.invoke(o, false, false)
+                                }
+                                geoRequest = origin to callback
+                            }
                         }
 
                         override fun onCloseWindow(window: WebView) {
@@ -766,6 +1224,29 @@ fun BrowserScreen(
                         }
                     }
                     DevToolsBridge.install(view, devToolsKey)
+                    // Auto-approve observer bridge: the page can only
+                    // report that a button was clicked, for a toast.
+                    // The observer itself only runs on known AI hosts
+                    // with the per-host toggle on (applyAutoApprove).
+                    view.removeJavascriptInterface(
+                        AutoApproveBridge.BRIDGE_NAME
+                    )
+                    view.addJavascriptInterface(
+                        AutoApproveBridge { label ->
+                            android.os.Handler(
+                                android.os.Looper.getMainLooper()
+                            ).post {
+                                Toast.makeText(
+                                    context,
+                                    "Auto-approved in-page prompt" +
+                                        if (label.isBlank()) ""
+                                        else " ($label)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        AutoApproveBridge.BRIDGE_NAME
+                    )
                     id.web.shanev.space.browser.WebCompat.install(
                         view, context,
                         id.web.shanev.space.browser.WebCompatCallbacks(
@@ -777,6 +1258,7 @@ fun BrowserScreen(
                                     "read your clipboard" to result
                             },
                             onFullscreenRequest = { enter ->
+                                fullscreen = enter
                                 barVisible = !enter
                             },
                             onPipRequest = {
@@ -811,6 +1293,13 @@ fun BrowserScreen(
                                 }
                             },
                             onWebNotification = { title, body ->
+                                // Per-host in-page notifications
+                                // toggle (More menu); default on.
+                                if (effectiveBrowserAutoAllow(
+                                        latestSettings,
+                                        UrlValidator.hostOf(currentUrl)
+                                    ).notifications
+                                ) {
                                 id.web.shanev.space.notification.NotificationPoster
                                     .post(
                                         context,
@@ -828,6 +1317,7 @@ fun BrowserScreen(
                                         "",
                                         latestSettings
                                     )
+                                }
                             },
                             onDirectoryPickerRequest = { result ->
                                 val activity = context as?
@@ -1153,13 +1643,30 @@ fun BrowserScreen(
                     Spacer(Modifier.height(24.dp))
                 }
             }
+
+            if (fullscreen) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                ) {
+                    GlassCircleButton(
+                        R.drawable.ic_x, "Exit fullscreen", true
+                    ) {
+                        fullscreen = false
+                        barVisible = true
+                    }
+                }
+            }
         }
 
         // Safari-style floating bottom address bar. It lives in its own
         // strip above the app navigation, so it never covers page content;
         // scrolling down collapses it and the page reclaims the space.
         val barStripHeight by animateDpAsState(
-            targetValue = if (barVisible || editingAddress) 64.dp else 0.dp,
+            targetValue = if ((barVisible || editingAddress) &&
+                !fullscreen
+            ) 64.dp else 0.dp,
             animationSpec = tween(240),
             label = "browserBarStrip"
         )
@@ -1496,9 +2003,9 @@ fun BrowserScreen(
             showDownloads = false
         }
     }
-    if (showMore) {
+    if (showUsage) {
         ModalBottomSheet(
-            onDismissRequest = { showMore = false },
+            onDismissRequest = { showUsage = false },
             sheetState = rememberModalBottomSheetState(),
             containerColor = palette.surface
         ) {
@@ -1507,115 +2014,913 @@ fun BrowserScreen(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
-                Text(
-                    pageTitle.ifBlank { "Browser" },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    currentUrl ?: "No page open",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(12.dp))
-                BrowserMenuRow(R.drawable.ic_search, "Find in page") {
-                    showMore = false
-                    showFind = true
-                }
-                BrowserMenuRow(R.drawable.ic_download, "Downloads") {
-                    showMore = false
-                    showDownloads = true
-                }
-                BrowserMenuRow(R.drawable.ic_house, "Home") {
-                    showMore = false
-                    goHome()
-                }
-                BrowserMenuRow(R.drawable.ic_compass, "Start page") {
-                    showMore = false
-                    showStartPage()
-                }
-                BrowserMenuRow(R.drawable.ic_arrow_right, "Forward") {
-                    showMore = false
-                    if (canGoForward) webView?.goForward()
-                }
-                BrowserMenuRow(R.drawable.ic_history, "History") {
-                    showMore = false
-                    showHistory = true
-                }
-                BrowserMenuRow(R.drawable.ic_plus, "Add as website") {
-                    val url = currentUrl
-                    showMore = false
-                    if (url != null) {
-                        onAddAsWebsite(
-                            pageTitle.ifBlank {
-                                UrlValidator.hostOf(url) ?: "Website"
-                            },
-                            url
-                        )
-                    }
-                }
-                BrowserMenuRow(
-                    if (desktopMode) R.drawable.ic_smartphone else R.drawable.ic_monitor,
-                    if (desktopMode) "Mobile site" else "Desktop site"
-                ) {
-                    desktopMode = !desktopMode
-                    webView?.let { view ->
-                        view.settings.userAgentString =
-                            WebViewSetup.resolveUserAgent(
-                                settings, desktopMode
-                            )
-                        view.reload()
-                    }
-                    showMore = false
-                }
-                BrowserMenuRow(R.drawable.ic_terminal, "Developer tools") {
-                    showMore = false
-                    showDevTools = true
-                }
-                BrowserMenuRow(R.drawable.ic_copy, "Copy URL") {
-                    val clipboard =
-                        context.getSystemService(ClipboardManager::class.java)
-                    clipboard.setPrimaryClip(
-                        ClipData.newPlainText("URL", currentUrl ?: "")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Usage / limits",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f)
                     )
-                    Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
-                    showMore = false
+                    TextButton(
+                        onClick = { refreshUsage() },
+                        enabled = !usageLoading
+                    ) { Text(if (usageLoading) "Reading…" else "Refresh") }
                 }
-                BrowserMenuRow(R.drawable.ic_share_2, "Share URL") {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, currentUrl ?: "")
-                    }
-                    context.startActivity(Intent.createChooser(intent, "Share URL"))
-                    showMore = false
+                val snap = usageSnapshot
+                if (usageLoading && snap == null) {
+                    Spacer(Modifier.height(16.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = palette.accent
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Reading live usage from this Browser session…",
+                        color = palette.textSecondary
+                    )
                 }
-                BrowserMenuRow(R.drawable.ic_external_link, "Open in external browser") {
-                    currentUrl?.let { url ->
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                if (snap != null) {
+                    Text(
+                        listOfNotNull(snap.site, snap.plan)
+                            .joinToString(" · "),
+                        color = palette.textSecondary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    snap.meters.forEach { meter ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                meter.label,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            meter.usedPercent?.let { pct ->
+                                Text(
+                                    "${pct.toInt()}% used · " +
+                                        "${(100 - pct).toInt()}% left",
+                                    color = palette.textPrimary
+                                )
+                            }
+                        }
+                        meter.usedPercent?.let { pct ->
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { (pct / 100.0).toFloat() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = if (pct >= 90) Color(0xFFE5484D)
+                                    else if (pct >= 70) Color(0xFFF5A524)
+                                    else palette.accent,
+                                trackColor = palette.surfaceRaised
                             )
                         }
+                        val sub = listOfNotNull(
+                            meter.detail,
+                            meter.resetsAtMs?.let { ms ->
+                                "Resets " + java.text.SimpleDateFormat(
+                                    "EEE d MMM HH:mm",
+                                    java.util.Locale.getDefault()
+                                ).format(java.util.Date(ms))
+                            }
+                        ).joinToString(" · ")
+                        if (sub.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                sub,
+                                color = palette.textSecondary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
                     }
-                    showMore = false
+                    Text(
+                        "Source: ${snap.source} · fetched " +
+                            java.text.SimpleDateFormat(
+                                "HH:mm:ss", java.util.Locale.getDefault()
+                            ).format(java.util.Date(snap.fetchedAtMs)),
+                        color = palette.textSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
-                BrowserMenuRow(R.drawable.ic_trash_2, "Clear browser data") {
-                    ProfileManager.clearProfileData(BROWSER_PROFILE_ID)
-                    webView?.clearCache(true)
-                    webView?.clearHistory()
-                    Toast.makeText(
-                        context, "Browser data cleared", Toast.LENGTH_SHORT
-                    ).show()
-                    showMore = false
+                usageError?.let { err ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Could not read live usage: $err",
+                        color = Color(0xFFE5484D)
+                    )
                 }
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = {
+                    showUsage = false
+                    AiSiteConfig.usageUrlFor(currentHost)
+                        ?.let { previewUrl = it }
+                }) { Text("Open official usage page") }
                 Spacer(Modifier.height(14.dp))
             }
         }
+    }
+
+    // -- More menu --------------------------------------------------------------
+    // Same items, order and grouping as the Space viewer's menu,
+    // adapted where the viewer is account-bound: auto-allow and user
+    // agent are per host, bookmarks are the Browser favourites, and
+    // account rows (account info / switch account) do not exist here.
+    if (showMore) {
+        val hasPage = currentUrl != null && currentUrl != "about:blank"
+        val host = currentHost
+        ModalBottomSheet(
+            onDismissRequest = { showMore = false },
+            sheetState = rememberModalBottomSheetState(
+                skipPartiallyExpanded = true
+            ),
+            containerColor = palette.surface
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+            ) {
+                item(key = "browser-more-0") {
+                    Text(
+                        pageTitle.ifBlank { "Browser" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                item(key = "browser-more-1") {
+                    Text(
+                        if (hasPage) currentUrl!! else "No page open",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasPage) palette.accent
+                            else palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (hasPage) {
+                            Modifier.clickable {
+                                showMore = false
+                                fullscreen = false
+                                startEditing()
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                }
+                item(key = "browser-more-2") {
+                    Spacer(Modifier.height(14.dp))
+                }
+                item(key = "browser-more-3") {
+                    BrowserMenuRow(R.drawable.ic_search, "Find in page") {
+                        showMore = false
+                        showFind = true
+                    }
+                }
+                item(key = "browser-more-4") {
+                    BrowserMenuRow(R.drawable.ic_download, "Downloads") {
+                        showMore = false
+                        showDownloads = true
+                    }
+                }
+                item(key = "browser-more-5") {
+                    BrowserMenuRow(R.drawable.ic_history, "History") {
+                        showMore = false
+                        showHistory = true
+                    }
+                }
+                item(key = "browser-more-6") {
+                    BrowserMenuRow(
+                        R.drawable.ic_copy, "Copy URL",
+                        enabled = hasPage
+                    ) {
+                        val clipboard = context.getSystemService(
+                            ClipboardManager::class.java
+                        )
+                        clipboard.setPrimaryClip(
+                            ClipData.newPlainText("URL", currentUrl ?: "")
+                        )
+                        Toast.makeText(
+                            context, "URL copied", Toast.LENGTH_SHORT
+                        ).show()
+                        showMore = false
+                    }
+                }
+                item(key = "browser-more-7") {
+                    BrowserMenuRow(
+                        R.drawable.ic_pencil, "Edit URL",
+                        enabled = hasPage
+                    ) {
+                        showMore = false
+                        fullscreen = false
+                        startEditing()
+                    }
+                }
+                item(key = "browser-more-8") {
+                    BrowserMenuRow(
+                        R.drawable.ic_share_2, "Share URL",
+                        enabled = hasPage
+                    ) {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, currentUrl ?: "")
+                            putExtra(Intent.EXTRA_SUBJECT, pageTitle)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(intent, "Share URL")
+                        )
+                        showMore = false
+                    }
+                }
+                item(key = "browser-more-9") {
+                    BrowserMenuRow(
+                        R.drawable.ic_external_link,
+                        "Open in external browser",
+                        enabled = hasPage
+                    ) {
+                        currentUrl?.let { url ->
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                )
+                            }
+                        }
+                        showMore = false
+                    }
+                }
+                item(key = "browser-more-10") {
+                    BrowserMenuRow(
+                        if (desktopMode) R.drawable.ic_smartphone
+                            else R.drawable.ic_monitor,
+                        if (desktopMode) "Mobile site" else "Desktop site",
+                        trailing = if (desktopMode) "On" else null
+                    ) {
+                        val nextDesktop = !desktopMode
+                        desktopMode = nextDesktop
+                        webView?.let { view ->
+                            val nextUa = resolveBrowserUa(nextDesktop)
+                            view.settings.userAgentString = nextUa
+                            // Keep the UA effect from reloading twice.
+                            appliedUa = nextUa
+                            view.reload()
+                        }
+                        showMore = false
+                    }
+                }
+                item(key = "browser-more-11") {
+                    BrowserMenuRow(
+                        R.drawable.ic_smartphone,
+                        "User agent",
+                        trailing = UserAgents.labelFor(
+                            settings.userAgentPreset,
+                            browserUaOverride
+                        )
+                    ) {
+                        showMore = false
+                        showUserAgentPicker = true
+                    }
+                }
+                item(key = "browser-more-12") {
+                    BrowserMenuRow(
+                        R.drawable.ic_bookmark, "Add bookmark",
+                        enabled = hasPage
+                    ) {
+                        val url = currentUrl
+                        showMore = false
+                        if (url != null) {
+                            if (shortcuts.any { it.url == url }) {
+                                Toast.makeText(
+                                    context,
+                                    "Already in bookmarks",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                val name = pageTitle.ifBlank {
+                                    UrlValidator.hostOf(url) ?: "Bookmark"
+                                }
+                                viewModel.updateSettings {
+                                    it.copy(
+                                        browserShortcuts =
+                                            BrowserDataCodec.encodeShortcuts(
+                                                shortcuts +
+                                                    BrowserShortcut(name, url)
+                                            )
+                                    )
+                                }
+                                Toast.makeText(
+                                    context,
+                                    "Bookmark saved",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                }
+                item(key = "browser-more-13") {
+                    BrowserMenuRow(R.drawable.ic_star, "Bookmarks") {
+                        showMore = false
+                        showBookmarks = true
+                    }
+                }
+                item(key = "browser-more-14") {
+                    BrowserMenuRow(R.drawable.ic_house, "Home") {
+                        showMore = false
+                        goHome()
+                    }
+                }
+                item(key = "browser-more-15") {
+                    BrowserMenuRow(R.drawable.ic_compass, "Start page") {
+                        showMore = false
+                        showStartPage()
+                    }
+                }
+                item(key = "browser-more-16") {
+                    BrowserMenuRow(
+                        R.drawable.ic_info, "Website information",
+                        enabled = hasPage
+                    ) {
+                        showMore = false
+                        showSiteInfo = true
+                    }
+                }
+                item(key = "browser-more-17") {
+                    BrowserMenuRow(
+                        R.drawable.ic_refresh_ccw, "Reload",
+                        enabled = hasPage
+                    ) {
+                        webView?.reload()
+                        showMore = false
+                    }
+                }
+                item(key = "browser-more-18") {
+                    BrowserMenuRow(
+                        R.drawable.ic_arrow_right, "Forward",
+                        enabled = canGoForward
+                    ) {
+                        showMore = false
+                        if (canGoForward) webView?.goForward()
+                    }
+                }
+                item(key = "browser-more-19") {
+                    BrowserMenuRow(
+                        R.drawable.ic_picture_in_picture_2,
+                        "Picture in picture"
+                    ) {
+                        showMore = false
+                        id.web.shanev.space.browser.PipState.enter(activity)
+                    }
+                }
+                item(key = "browser-more-20") {
+                    BrowserMenuRow(
+                        R.drawable.ic_maximize_2, "Fullscreen",
+                        trailing = if (fullscreen) "On" else null
+                    ) {
+                        fullscreen = !fullscreen
+                        if (fullscreen) barVisible = false
+                        showMore = false
+                    }
+                }
+                item(key = "browser-more-21") {
+                    BrowserMenuRow(
+                        R.drawable.ic_history,
+                        "Hard reload (clear cache)",
+                        enabled = hasPage
+                    ) {
+                        webView?.clearCache(true)
+                        webView?.reload()
+                        showMore = false
+                    }
+                }
+                item(key = "browser-more-22") {
+                    BrowserMenuRow(
+                        R.drawable.ic_plus, "Add as website",
+                        enabled = hasPage
+                    ) {
+                        val url = currentUrl
+                        showMore = false
+                        if (url != null) {
+                            onAddAsWebsite(
+                                pageTitle.ifBlank {
+                                    UrlValidator.hostOf(url) ?: "Website"
+                                },
+                                url
+                            )
+                        }
+                    }
+                }
+                item(key = "browser-more-23") {
+                    BrowserMenuRow(
+                        R.drawable.ic_terminal, "Developer tools"
+                    ) {
+                        showMore = false
+                        showDevTools = true
+                    }
+                }
+                item(key = "browser-more-24") {
+                    BrowserMenuRow(
+                        R.drawable.ic_bug,
+                        "Eruda overlay",
+                        trailing = if (settings.erudaEnabled) "On" else "Off"
+                    ) {
+                        val next = !settings.erudaEnabled
+                        viewModel.updateSettings {
+                            it.copy(erudaEnabled = next)
+                        }
+                        webView?.let { view ->
+                            if (next) {
+                                ErudaInjector.injectIfEnabled(view, true)
+                            } else {
+                                ErudaInjector.remove(view)
+                            }
+                        }
+                    }
+                }
+                item(key = "browser-more-25") {
+                    BrowserMenuRow(
+                        R.drawable.ic_panel_bottom_open,
+                        "Link preview panel",
+                        trailing = if (settings.linkPreviewEnabled) {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                    ) {
+                        viewModel.updateSettings {
+                            it.copy(
+                                linkPreviewEnabled =
+                                    !it.linkPreviewEnabled
+                            )
+                        }
+                    }
+                }
+                item(key = "browser-more-26") {
+                    val proxyState by ProxyCoreController.state
+                        .collectAsState()
+                    BrowserMenuRow(
+                        R.drawable.ic_shield,
+                        "Proxy (all spaces)",
+                        trailing = when (proxyState) {
+                            ProxyCoreController.State.ON -> "On"
+                            ProxyCoreController.State.STARTING -> "Starting…"
+                            else -> "Off"
+                        }
+                    ) {
+                        val next =
+                            proxyState != ProxyCoreController.State.ON &&
+                                proxyState !=
+                                    ProxyCoreController.State.STARTING
+                        viewModel.updateSettings {
+                            it.copy(proxyEnabled = next)
+                        }
+                        if (next) {
+                            ProxyCoreController.enable(
+                                context,
+                                runCatching {
+                                    ProxyLocation.valueOf(
+                                        settings.proxyLocation
+                                    )
+                                }.getOrDefault(ProxyLocation.SINGAPORE),
+                                settings.proxyCustomConfig
+                            ) { ok ->
+                                if (ok) {
+                                    webView?.reload()
+                                } else {
+                                    viewModel.updateSettings {
+                                        it.copy(proxyEnabled = false)
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        ProxyCoreController.error.value
+                                            ?: "Could not start proxy",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        } else {
+                            ProxyCoreController.disable {
+                                webView?.reload()
+                            }
+                        }
+                        showMore = false
+                    }
+                }
+                item(key = "browser-more-27") {
+                    BrowserMenuRow(R.drawable.ic_activity, "VPN status") {
+                        showMore = false
+                        onOpenVpnStatus()
+                    }
+                }
+                item(key = "browser-more-28") {
+                    // -- AI site / auto-allow (per host) ----------------
+                    val knownAi = AiSiteConfig.isKnownAiHost(host)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        when {
+                            host == null -> "Auto-allow"
+                            knownAi -> "AI site · auto-allow for $host"
+                            else -> "Auto-allow for $host"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.accent
+                    )
+                    if (host == null) {
+                        Text(
+                            "Open a website to set auto-allow for its " +
+                                "host in the Browser profile.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                    } else {
+                        Text(
+                            "Per host in the Browser profile: tap to " +
+                                "cycle Default / On / Off. Default " +
+                                "comes from Settings. Android may " +
+                                "still ask once for the system " +
+                                "permission.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                        BrowserMenuRow(
+                            R.drawable.ic_mic, "Auto-allow microphone",
+                            trailing = triLabel(
+                                browserAutoAllowOverride.microphone,
+                                browserAutoAllow.microphone
+                            )
+                        ) {
+                            setBrowserAutoAllow(
+                                browserAutoAllowOverride.copy(
+                                    microphone = cycle(
+                                        browserAutoAllowOverride.microphone
+                                    )
+                                )
+                            )
+                        }
+                        BrowserMenuRow(
+                            R.drawable.ic_video, "Auto-allow camera",
+                            trailing = triLabel(
+                                browserAutoAllowOverride.camera,
+                                browserAutoAllow.camera
+                            )
+                        ) {
+                            setBrowserAutoAllow(
+                                browserAutoAllowOverride.copy(
+                                    camera = cycle(
+                                        browserAutoAllowOverride.camera
+                                    )
+                                )
+                            )
+                        }
+                        BrowserMenuRow(
+                            R.drawable.ic_map_pin, "Auto-allow location",
+                            trailing = triLabel(
+                                browserAutoAllowOverride.location,
+                                browserAutoAllow.location
+                            )
+                        ) {
+                            setBrowserAutoAllow(
+                                browserAutoAllowOverride.copy(
+                                    location = cycle(
+                                        browserAutoAllowOverride.location
+                                    )
+                                )
+                            )
+                        }
+                        BrowserMenuRow(
+                            R.drawable.ic_bell, "In-page notifications",
+                            trailing = triLabel(
+                                browserAutoAllowOverride.notifications,
+                                browserAutoAllow.notifications
+                            )
+                        ) {
+                            setBrowserAutoAllow(
+                                browserAutoAllowOverride.copy(
+                                    notifications = cycle(
+                                        browserAutoAllowOverride
+                                            .notifications
+                                    )
+                                )
+                            )
+                        }
+                        if (knownAi) {
+                            BrowserMenuRow(
+                                R.drawable.ic_check,
+                                "Auto-approve in-page prompts",
+                                trailing = triLabel(
+                                    browserAutoAllowOverride
+                                        .autoApprovePrompts,
+                                    browserAutoAllow.autoApprovePrompts
+                                )
+                            ) {
+                                val nextOverride = cycle(
+                                    browserAutoAllowOverride
+                                        .autoApprovePrompts
+                                )
+                                setBrowserAutoAllow(
+                                    browserAutoAllowOverride.copy(
+                                        autoApprovePrompts = nextOverride
+                                    )
+                                )
+                                val next = nextOverride
+                                    ?: AiSiteConfig.decodeGlobal(
+                                        settings.autoAllowDefault
+                                    ).autoApprovePrompts
+                                if (next) {
+                                    Toast.makeText(
+                                        context,
+                                        "Warning: Shanev will click " +
+                                            "Approve/Allow/Setuju " +
+                                            "buttons in approval " +
+                                            "dialogs for you. Turn " +
+                                            "this off if unsure.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    webView?.evaluateJavascript(
+                                        AutoApproveBridge.START_SCRIPT,
+                                        null
+                                    )
+                                } else {
+                                    webView?.evaluateJavascript(
+                                        AutoApproveBridge.STOP_SCRIPT,
+                                        null
+                                    )
+                                }
+                            }
+                            if (AiSiteConfig.usageUrlFor(host) != null) {
+                                BrowserMenuRow(
+                                    R.drawable.ic_gauge, "Usage / limits"
+                                ) {
+                                    showMore = false
+                                    showUsage = true
+                                    refreshUsage()
+                                }
+                                Text(
+                                    "Live % used, remaining and reset " +
+                                        "for this Browser session, " +
+                                        "read from the site itself.",
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier
+                                        .padding(horizontal = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                item(key = "browser-more-29") {
+                    BrowserMenuRow(
+                        R.drawable.ic_trash_2, "Clear browser data",
+                        destructive = true
+                    ) {
+                        showMore = false
+                        showClearConfirm = true
+                    }
+                }
+                item(key = "browser-more-30") {
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+        }
+    }
+
+    if (showBookmarks) {
+        ModalBottomSheet(
+            onDismissRequest = { showBookmarks = false },
+            sheetState = rememberModalBottomSheetState(
+                skipPartiallyExpanded = true
+            ),
+            containerColor = palette.surface
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+            ) {
+                item(key = "bookmarks-header") {
+                    Text(
+                        "Bookmarks · Browser",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (shortcuts.isEmpty()) {
+                        Text(
+                            "No bookmarks yet. Use More → Add bookmark " +
+                                "while browsing.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+                itemsIndexed(
+                    shortcuts,
+                    key = { index, shortcut ->
+                        "bookmark-$index-${shortcut.url}"
+                    }
+                ) { _, shortcut ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showBookmarks = false
+                                navigate(shortcut.url)
+                            }
+                            .padding(vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ShanevIcon(
+                            R.drawable.ic_bookmark, null,
+                            tint = palette.accent, size = 19.dp
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                shortcut.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                shortcut.url,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconCircleButton(
+                            resId = R.drawable.ic_trash_2,
+                            contentDescription = "Delete bookmark",
+                            onClick = {
+                                val next = shortcuts - shortcut
+                                viewModel.updateSettings {
+                                    it.copy(
+                                        browserShortcuts =
+                                            encodeShortcutsOrEmpty(next)
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+                item(key = "bookmarks-footer") {
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+
+    if (showSiteInfo) {
+        BrowserInfoDialog(
+            title = "Website information",
+            rows = listOf(
+                "Website" to pageTitle.ifBlank {
+                    currentHost ?: "Browser"
+                },
+                "Address" to (currentUrl ?: "—"),
+                "Host" to (currentHost ?: "—"),
+                "Connection" to if (
+                    currentUrl?.startsWith("https://") == true
+                ) {
+                    "Encrypted (HTTPS)"
+                } else {
+                    "Not encrypted (HTTP)"
+                },
+                "Session isolation" to if (ProfileManager.isSupported) {
+                    "Isolated Browser profile, separate from accounts"
+                } else {
+                    "Shared profile (WebView too old)"
+                },
+                "JavaScript" to if (settings.javaScriptEnabled) {
+                    "On"
+                } else {
+                    "Off"
+                },
+                "Desktop site" to if (desktopMode) "On" else "Off",
+                "User agent" to UserAgents.labelFor(
+                    settings.userAgentPreset, browserUaOverride
+                ),
+                "Third-party cookies" to if (
+                    settings.thirdPartyCookies
+                ) {
+                    "Allowed"
+                } else {
+                    "Blocked"
+                },
+                "Proxy (all spaces)" to when (
+                    ProxyCoreController.state.value
+                ) {
+                    ProxyCoreController.State.ON -> "On"
+                    ProxyCoreController.State.STARTING -> "Starting…"
+                    else -> "Off"
+                }
+            ),
+            onDismiss = { showSiteInfo = false }
+        )
+    }
+
+    if (showClearConfirm) {
+        ConfirmationDialog(
+            title = "Clear browser data?",
+            message = "Cookies, storage, cache and history for the " +
+                "Browser profile will be deleted and you will be " +
+                "logged out of sites opened in the Browser. Account " +
+                "workspaces are not affected.",
+            confirmLabel = "Clear data",
+            destructive = true,
+            onConfirm = {
+                showClearConfirm = false
+                ProfileManager.clearProfileData(BROWSER_PROFILE_ID)
+                webView?.clearCache(true)
+                webView?.clearHistory()
+                Toast.makeText(
+                    context, "Browser data cleared", Toast.LENGTH_SHORT
+                ).show()
+            },
+            onDismiss = { showClearConfirm = false }
+        )
+    }
+
+    if (showUserAgentPicker) {
+        val host = currentHost
+        UserAgentSheet(
+            title = if (host != null) {
+                "User agent for $host"
+            } else {
+                "User agent (global)"
+            },
+            selectedPreset = browserUaOverride?.preset
+                ?: if (host == null) {
+                    UserAgentPreset.fromName(settings.userAgentPreset)
+                } else {
+                    null
+                },
+            customValue = browserUaOverride?.custom
+                ?: settings.userAgentCustom,
+            includeUseGlobal = host != null,
+            globalLabel = UserAgentPreset
+                .fromName(settings.userAgentPreset).label,
+            onUseGlobal = {
+                if (host != null) {
+                    viewModel.updateSettings {
+                        it.copy(
+                            siteUserAgents = encodeBrowserUserAgent(
+                                it.siteUserAgents, host, null
+                            )
+                        )
+                    }
+                }
+                showUserAgentPicker = false
+            },
+            onSelectPreset = { preset ->
+                if (host != null) {
+                    viewModel.updateSettings {
+                        it.copy(
+                            siteUserAgents = encodeBrowserUserAgent(
+                                it.siteUserAgents, host,
+                                SiteUserAgent(preset)
+                            )
+                        )
+                    }
+                } else {
+                    viewModel.updateSettings {
+                        it.copy(userAgentPreset = preset.name)
+                    }
+                }
+                showUserAgentPicker = false
+            },
+            onSelectCustom = { custom ->
+                if (host != null) {
+                    viewModel.updateSettings {
+                        it.copy(
+                            siteUserAgents = encodeBrowserUserAgent(
+                                it.siteUserAgents, host,
+                                SiteUserAgent(
+                                    UserAgentPreset.CUSTOM, custom
+                                )
+                            )
+                        )
+                    }
+                } else {
+                    viewModel.updateSettings {
+                        it.copy(
+                            userAgentPreset = UserAgentPreset.CUSTOM.name,
+                            userAgentCustom = custom
+                        )
+                    }
+                }
+                showUserAgentPicker = false
+            },
+            onDismiss = { showUserAgentPicker = false }
+        )
     }
 
     if (showHistory) {
@@ -1716,40 +3021,22 @@ fun BrowserScreen(
             confirmButton = {
                 TextButton(onClick = {
                     permissionRequest = null
-                    val activity = context as?
+                    val mainActivity = context as?
                         id.web.shanev.space.MainActivity
                     val runtime = id.web.shanev.space.browser
                         .PermissionLogic.runtimePermissionsFor(
                             request.resources.toList()
                         )
-                    if (activity == null) {
+                    if (mainActivity == null) {
                         // Never grant without the runtime check.
                         id.web.shanev.space.browser
                             .PermissionDiagnostics
                             .deny("browser", request, "no-activity")
                     } else {
-                        activity.requestRuntimePermissions(
+                        mainActivity.requestRuntimePermissions(
                             runtime.toTypedArray()
                         ) { results ->
-                            if (!cancelledPermissionRequests
-                                    .remove(request)
-                            ) {
-                                id.web.shanev.space.browser
-                                    .PermissionDiagnostics
-                                    .runtimeResult(
-                                        "browser", request, results
-                                    )
-                                val grantable = id.web.shanev.space
-                                    .browser.PermissionLogic
-                                    .grantableResources(
-                                        request.resources.toList(),
-                                        results.filterValues { it }.keys,
-                                        userApproved = true
-                                    )
-                                id.web.shanev.space.browser
-                                    .PermissionDiagnostics
-                                    .settle("browser", request, grantable)
-                            }
+                            resolveBrowserPermission(request, results)
                         }
                     }
                 }) { Text("Allow") }
@@ -1999,22 +3286,87 @@ private fun SuggestionRow(
 }
 
 @Composable
-private fun BrowserMenuRow(iconRes: Int, label: String, onClick: () -> Unit) {
+private fun BrowserMenuRow(
+    iconRes: Int,
+    label: String,
+    trailing: String? = null,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     val palette = LocalShanevPalette.current
+    val alpha = if (enabled) 1f else 0.35f
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 14.dp),
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ShanevIcon(iconRes, null, tint = palette.textPrimary, size = 20.dp)
+        ShanevIcon(
+            iconRes, null,
+            tint = (if (destructive) palette.danger else palette.accent)
+                .copy(alpha = alpha),
+            size = 20.dp
+        )
         Spacer(Modifier.width(14.dp))
         Text(
             label,
             style = MaterialTheme.typography.bodyLarge,
-            color = palette.textPrimary
+            color = (if (destructive) palette.danger
+                else palette.textPrimary).copy(alpha = alpha),
+            modifier = Modifier.weight(1f)
         )
+        if (trailing != null) {
+            Text(
+                trailing,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.accent.copy(alpha = alpha)
+            )
+        }
     }
+}
+
+@Composable
+private fun BrowserInfoDialog(
+    title: String,
+    rows: List<Pair<String, String>>,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfaceRaised,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary
+            )
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                rows.forEach { (label, value) ->
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                    Text(
+                        value,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done", color = palette.accent)
+            }
+        }
+    )
 }

@@ -3,6 +3,7 @@ package id.web.shanev.space
 import id.web.shanev.space.util.ChangelogKind
 import id.web.shanev.space.util.UpdateInfoFormat
 import id.web.shanev.space.util.UpdateLogic
+import id.web.shanev.space.util.UpdateDownloadSize
 import id.web.shanev.space.util.UpdateMeta
 import id.web.shanev.space.util.parseChangelog
 import org.junit.Assert.assertEquals
@@ -163,5 +164,36 @@ class UpdateLogicTest {
                 // Zone-dependent day; only shape is asserted.
                 it.replace(Regex("^\\d+"), "1")
             })
+    }
+
+    @Test
+    fun downloadSizeNeverFlickersFromFullToDelta() {
+        // Delta present: first frame already shows the patch size,
+        // and the HTTP Content-Length cannot change it.
+        val initial = UpdateDownloadSize.initial(
+            apkSizeBytes = 27_000_000, deltaSizeBytes = 2_100_000
+        )
+        assertEquals(2_100_000, initial)
+        assertEquals(
+            initial,
+            UpdateDownloadSize.confirmed(initial, 2_100_000)
+        )
+        assertEquals(
+            initial,
+            UpdateDownloadSize.confirmed(initial, 27_000_000)
+        )
+        // No delta: full APK size from the first frame.
+        assertEquals(
+            27_000_000,
+            UpdateDownloadSize.initial(27_000_000, 0)
+        )
+        // No metadata: unknown -> skeleton, Content-Length fills in.
+        assertEquals(0, UpdateDownloadSize.initial(0, 0))
+        assertFalse(UpdateDownloadSize.isKnown(0))
+        assertEquals(
+            2_100_000,
+            UpdateDownloadSize.confirmed(0, 2_100_000)
+        )
+        assertTrue(UpdateDownloadSize.isKnown(2_100_000))
     }
 }

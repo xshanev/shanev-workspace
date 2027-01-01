@@ -118,6 +118,107 @@ class DownloadLogicTest {
     }
 
     @Test
+    fun multipartEnctypeDetection() {
+        assertTrue(DownloadLogic.isMultipartEnctype("multipart/form-data"))
+        assertTrue(
+            DownloadLogic.isMultipartEnctype(
+                " Multipart/Form-Data ; boundary=x"
+            )
+        )
+        assertFalse(
+            DownloadLogic.isMultipartEnctype(
+                "application/x-www-form-urlencoded"
+            )
+        )
+        assertFalse(DownloadLogic.isMultipartEnctype(null))
+        assertFalse(DownloadLogic.isMultipartEnctype(""))
+    }
+
+    @Test
+    fun multipartCaptureCap() {
+        val cap = DownloadLogic.MULTIPART_CAPTURE_CAP_BYTES
+        assertEquals(32L * 1024 * 1024, cap)
+        assertTrue(DownloadLogic.multipartCaptureAllowed(0))
+        assertTrue(DownloadLogic.multipartCaptureAllowed(cap))
+        assertFalse(DownloadLogic.multipartCaptureAllowed(cap + 1))
+        assertFalse(DownloadLogic.multipartCaptureAllowed(-1))
+    }
+
+    @Test
+    fun multipartChunkFitsDeclaredAndCap() {
+        // Within declared part size and total cap.
+        assertTrue(
+            DownloadLogic.multipartChunkFits(0, 100, 100, 0)
+        )
+        // Beyond the part's declared size: page streamed extra.
+        assertFalse(
+            DownloadLogic.multipartChunkFits(90, 20, 100, 90)
+        )
+        // Within part, beyond total cap.
+        val cap = DownloadLogic.MULTIPART_CAPTURE_CAP_BYTES
+        assertFalse(
+            DownloadLogic.multipartChunkFits(0, 10, cap + 10, cap - 5)
+        )
+        assertFalse(
+            DownloadLogic.multipartChunkFits(0, -1, 100, 0)
+        )
+    }
+
+    @Test
+    fun multipartFileNameSanitisedButBlankStaysBlank() {
+        // No file selected: browser sends filename="" and servers
+        // distinguish it, so blank must survive.
+        assertEquals("", DownloadLogic.sanitiseMultipartFileName(""))
+        assertEquals("", DownloadLogic.sanitiseMultipartFileName(null))
+        assertEquals(
+            "photo.jpg",
+            DownloadLogic.sanitiseMultipartFileName(
+                "C:\\fakepath\\photo.jpg"
+            )
+        )
+        assertEquals(
+            "evil.pdf",
+            DownloadLogic.sanitiseMultipartFileName("../../evil.pdf")
+        )
+        // Quote/CR/LF can never break the disposition header.
+        val cleaned = DownloadLogic.sanitiseMultipartFileName(
+            "a\"b\r\nc.txt"
+        )
+        assertFalse(cleaned.contains('"'))
+        assertFalse(cleaned.contains('\r'))
+        assertFalse(cleaned.contains('\n'))
+    }
+
+    @Test
+    fun multipartAttachmentSummaryNamesFilesAndSizes() {
+        val summary = DownloadLogic.multipartAttachmentSummary(
+            listOf(
+                DownloadLogic.CapturedFilePart("laporan.pdf", 1536),
+                DownloadLogic.CapturedFilePart("", 0),
+                DownloadLogic.CapturedFilePart(
+                    "foto.png", 2 * 1024 * 1024
+                )
+            )
+        )
+        assertTrue(summary.contains("laporan.pdf (1.5 KB)"))
+        assertTrue(summary.contains("foto.png (2.0 MB)"))
+        assertTrue(summary.contains("1 empty file field(s)"))
+        // Long lists collapse instead of flooding the dialog.
+        val many = DownloadLogic.multipartAttachmentSummary(
+            (1..8).map {
+                DownloadLogic.CapturedFilePart("f$it.txt", 10)
+            }
+        )
+        assertTrue(many.contains("f5.txt"))
+        assertFalse(many.contains("f6.txt"))
+        assertTrue(many.contains("3 more file(s)"))
+        assertEquals(
+            "",
+            DownloadLogic.multipartAttachmentSummary(emptyList())
+        )
+    }
+
+    @Test
     fun resolvePrefersContentDisposition() {
         assertEquals(
             "from-header.pdf",

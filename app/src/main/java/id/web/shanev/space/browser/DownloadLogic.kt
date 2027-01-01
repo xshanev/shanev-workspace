@@ -134,4 +134,91 @@ object DownloadLogic {
      */
     fun mayForwardAuthHeaders(originalUrl: String, targetUrl: String): Boolean =
         sameOrigin(originalUrl, targetUrl)
+
+    // ---- multipart/form-data form capture (download replay) ----
+
+    /**
+     * Hard cap on the total File bytes captured from one multipart
+     * form so it can be replayed once for a download. Above this the
+     * capture is refused honestly (never replayed incomplete): the
+     * original submission still reaches the site untouched, only the
+     * attachment-download replay is unavailable.
+     */
+    const val MULTIPART_CAPTURE_CAP_BYTES: Long = 32L * 1024 * 1024
+
+    /** One file part of a captured multipart form (name + size only). */
+    data class CapturedFilePart(val fileName: String, val sizeBytes: Long)
+
+    fun isMultipartEnctype(enctype: String?): Boolean =
+        enctype?.substringBefore(';')?.trim()
+            ?.equals("multipart/form-data", ignoreCase = true) == true
+
+    /** Total declared File bytes fit the capture cap (0 is allowed). */
+    fun multipartCaptureAllowed(totalFileBytes: Long): Boolean =
+        totalFileBytes in 0..MULTIPART_CAPTURE_CAP_BYTES
+
+    /**
+     * One incoming base64 chunk fits both the part's declared size
+     * and the capture cap. Guards native cache writes against a page
+     * streaming more than it declared at capture time.
+     */
+    fun multipartChunkFits(
+        partReceivedBytes: Long, chunkBytes: Long,
+        partDeclaredBytes: Long, totalReceivedBytes: Long
+    ): Boolean =
+        chunkBytes >= 0 && partDeclaredBytes >= 0 &&
+            partReceivedBytes >= 0 && totalReceivedBytes >= 0 &&
+            partReceivedBytes + chunkBytes <= partDeclaredBytes &&
+            totalReceivedBytes + chunkBytes <= MULTIPART_CAPTURE_CAP_BYTES
+
+    /**
+     * File name for a replayed multipart part. A blank name stays
+     * blank: that is exactly what a browser sends for a file input
+     * with nothing selected, and servers distinguish it. Path
+     * separators, quotes and control characters are stripped so the
+     * name can never break out of the Content-Disposition header.
+     */
+    fun sanitiseMultipartFileName(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val cleaned = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\u0000-\\u001f\"\\\\]"), "_")
+            .trim().trim('.')
+        return cleaned.ifBlank { "file" }.take(180)
+    }
+
+    /** Human size for the replay confirmation dialog. */
+    fun formatCaptureBytes(bytes: Long): String = when {
+        bytes < 0 -> "?"
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 ->
+            String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+        else ->
+            String.format(
+                java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024)
+            )
+    }
+
+    /**
+     * Dialog lines naming every attached file that would be sent
+     * again, so consent is informed. Empty-file parts (nothing
+     * selected) are counted, not named. At most [maxListed] names
+     * are spelled out; the rest collapse into one line.
+     */
+    fun multipartAttachmentSummary(
+        files: List<CapturedFilePart>, maxListed: Int = 5
+    ): String {
+        val named = files.filter { it.fileName.isNotBlank() }
+        val emptyCount = files.size - named.size
+        val lines = mutableListOf<String>()
+        named.take(maxListed).forEach {
+            lines += "• ${it.fileName} (${formatCaptureBytes(it.sizeBytes)})"
+        }
+        if (named.size > maxListed) {
+            lines += "• …and ${named.size - maxListed} more file(s)"
+        }
+        if (emptyCount > 0) {
+            lines += "• $emptyCount empty file field(s)"
+        }
+        return lines.joinToString("\n")
+    }
 }

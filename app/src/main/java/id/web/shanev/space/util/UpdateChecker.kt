@@ -58,8 +58,47 @@ data class AppUpdate(
  */
 object UpdateChecker {
 
-    private const val RELEASES_API =
-        "https://api.github.com/repos/xshanev/shanev-workspace/releases/latest"
+    /**
+     * Repo name candidates, newest first. The repository may be
+     * renamed shanev-workspace -> Shanev-Space; GitHub redirects
+     * the old name, but trying the new name first keeps updates
+     * working even if that redirect ever stops, and falling back
+     * to the old name keeps this build working before the rename
+     * happens (the new name 404s until then). Never create a new
+     * repository under the old name: that breaks the redirect and
+     * strands every installed version on a dead update URL.
+     */
+    internal val REPO_CANDIDATES = listOf(
+        "xshanev/Shanev-Space",
+        "xshanev/shanev-workspace"
+    )
+
+    /** GET JSON from the first repo candidate that answers 200. */
+    private fun fetchRepoJson(path: String): JSONObject {
+        var lastCode = 0
+        for (repo in REPO_CANDIDATES) {
+            val connection = URL(
+                "https://api.github.com/repos/$repo/$path"
+            ).openConnection() as HttpURLConnection
+            connection.setRequestProperty(
+                "Accept", "application/vnd.github+json"
+            )
+            connection.setRequestProperty("User-Agent", "ShanevSpace")
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 10_000
+            // HttpURLConnection follows the 301 GitHub sends for a
+            // renamed repository on GET, so the legacy candidate
+            // also resolves after the rename.
+            lastCode = connection.responseCode
+            if (lastCode == 200) {
+                return JSONObject(
+                    connection.inputStream.bufferedReader().readText()
+                )
+            }
+            connection.disconnect()
+        }
+        error("GitHub releases HTTP $lastCode")
+    }
 
     suspend fun check(currentVersion: String): AppUpdate? =
         checkDetailed(currentVersion).getOrNull()
@@ -75,17 +114,7 @@ object UpdateChecker {
         currentVersion: String
     ): Result<AppUpdate?> = runCatching {
         withContext(Dispatchers.IO) {
-            val connection = URL(RELEASES_API).openConnection() as HttpURLConnection
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", "ShanevSpace")
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 10_000
-            if (connection.responseCode != 200) {
-                error("GitHub releases HTTP ${connection.responseCode}")
-            }
-            val json = JSONObject(
-                connection.inputStream.bufferedReader().readText()
-            )
+            val json = fetchRepoJson("releases/latest")
             val tag = json.optString("tag_name").removePrefix("v")
             if (tag.isBlank() || !isNewer(tag, currentVersion)) {
                 return@withContext null
@@ -135,21 +164,8 @@ object UpdateChecker {
     ): ReleaseInfo? =
         withContext(Dispatchers.IO) {
             runCatching {
-                val url = "https://api.github.com/repos/xshanev/" +
-                    "shanev-workspace/releases/tags/v$versionName"
-                val connection =
-                    URL(url).openConnection() as HttpURLConnection
-                connection.setRequestProperty(
-                    "Accept", "application/vnd.github+json"
-                )
-                connection.setRequestProperty("User-Agent", "ShanevSpace")
-                connection.connectTimeout = 10_000
-                connection.readTimeout = 10_000
-                if (connection.responseCode != 200) {
-                    return@runCatching null
-                }
-                val json = JSONObject(
-                    connection.inputStream.bufferedReader().readText()
+                val json = fetchRepoJson(
+                    "releases/tags/v$versionName"
                 )
                 var apkSize = 0L
                 var deltaSize = 0L
@@ -184,20 +200,8 @@ object UpdateChecker {
     suspend fun fetchReleaseNotes(versionName: String): String? =
         withContext(Dispatchers.IO) {
             runCatching {
-                val url = "https://api.github.com/repos/xshanev/" +
-                    "shanev-workspace/releases/tags/v$versionName"
-                val connection =
-                    URL(url).openConnection() as HttpURLConnection
-                connection.setRequestProperty(
-                    "Accept", "application/vnd.github+json"
-                )
-                connection.setRequestProperty("User-Agent", "ShanevSpace")
-                connection.connectTimeout = 10_000
-                connection.readTimeout = 10_000
-                if (connection.responseCode != 200) return@runCatching null
-                JSONObject(
-                    connection.inputStream.bufferedReader().readText()
-                ).optString("body").takeIf { it.isNotBlank() }
+                fetchRepoJson("releases/tags/v$versionName")
+                    .optString("body").takeIf { it.isNotBlank() }
             }.getOrNull()
         }
 
@@ -264,7 +268,9 @@ object UpdateChecker {
         _downloadState.value = DownloadState(
             versionName = update.versionName,
             downloadedBytes = 0,
-            totalBytes = update.apkSizeBytes,
+            // Delta size when patching, never the full APK size:
+            // the first frame must already show the final total.
+            totalBytes = update.downloadSizeBytes,
             speedBytesPerSec = 0,
             phase = DownloadPhase.DOWNLOADING
         )
@@ -295,8 +301,11 @@ object UpdateChecker {
                     }
                     val body = response.body
                         ?: error("Download failed (empty response)")
-                    val total = body.contentLength()
-                        .takeIf { it > 0 } ?: update.downloadSizeBytes
+                    val responseTotal = body.contentLength()
+                    val total = UpdateDownloadSize.confirmed(
+                        knownBytes = update.downloadSizeBytes,
+                        contentLength = responseTotal
+                    )
                     var downloaded = 0L
                     var lastReportAt = System.currentTimeMillis()
                     var lastReportBytes = 0L
@@ -329,9 +338,12 @@ object UpdateChecker {
                             }
                         }
                     }
-                    check(total <= 0 || downloaded >= total) {
+                    check(
+                        responseTotal <= 0 ||
+                            downloaded >= responseTotal
+                    ) {
                         "Download incomplete " +
-                            "($downloaded of $total bytes)"
+                            "($downloaded of $responseTotal bytes)"
                     }
                     _downloadState.value = DownloadState(
                         versionName = update.versionName,
@@ -392,7 +404,10 @@ object UpdateChecker {
                         versionName = update.versionName,
                         downloadedBytes = _downloadState.value
                             ?.downloadedBytes ?: 0,
-                        totalBytes = update.apkSizeBytes,
+                        totalBytes = _downloadState.value
+                            ?.totalBytes
+                            ?.takeIf { it > 0 }
+                            ?: update.downloadSizeBytes,
                         speedBytesPerSec = 0,
                         phase = DownloadPhase.FAILED,
                         error = failure?.message
