@@ -119,6 +119,41 @@ class DownloadProgressTest {
     }
 
     @Test
+    fun waitingWatchdogBoundsAt20Seconds() {
+        val waiting = entry(DownloadStatus.WAITING)
+            .copy(
+                stage = "waiting",
+                waitingFor = "page to send the file",
+                waitingSince = 1_000
+            )
+        assertFalse(
+            DownloadStateLogic.waitingTimedOut(waiting, 20_999)
+        )
+        assertTrue(
+            DownloadStateLogic.waitingTimedOut(waiting, 21_000)
+        )
+        // Detected-only entries expire quietly at 6 s instead.
+        assertFalse(
+            DownloadStateLogic.waitingTimedOut(
+                waiting.copy(stage = "detected"), 999_999
+            )
+        )
+        // Finished/downloading never time out as waiting.
+        assertFalse(
+            DownloadStateLogic.waitingTimedOut(
+                waiting.copy(status = DownloadStatus.DOWNLOADING),
+                999_999
+            )
+        )
+        assertEquals(
+            "Waiting for page to send the file · 7s",
+            DownloadStateLogic.waitingLabel(
+                waiting.copy(waitingElapsedSec = 7)
+            )
+        )
+    }
+
+    @Test
     fun speedFromSamples() {
         val prev = entry(downloaded = 0, lastProgressAt = 0)
         assertEquals(1000L, DownloadStateLogic.speed(prev, 1000, 1000))

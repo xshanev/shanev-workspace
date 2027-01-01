@@ -98,7 +98,8 @@ object ErrorReporter {
             appendLine(deviceInfo(context))
             appendLine()
             appendLine("```")
-            appendLine(sanitize(detail).take(12000))
+            // Tail, never head: newest lines are the evidence.
+            appendLine(sanitize(detail).takeLast(60000))
             appendLine("```")
         }
 
@@ -108,7 +109,12 @@ object ErrorReporter {
      * Copy/Export in the same dialog.
      */
     fun githubIssueUrl(context: Context, title: String, detail: String): String {
-        val body = buildReport(context, title, detail).take(5500)
+        val report = buildReport(context, title, detail)
+        val body = if (report.length <= 5500) report else
+            report.take(800) + "
+...[truncated, newest tail]...
+" +
+                report.takeLast(4600)
         val enc = { value: String ->
             URLEncoder.encode(value, "UTF-8").replace("+", "%20")
         }

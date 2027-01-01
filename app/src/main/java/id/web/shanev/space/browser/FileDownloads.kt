@@ -119,6 +119,9 @@ object FileDownloads {
     internal val sharedSafTargets = ConcurrentHashMap<Long, Uri>()
     internal val sharedBeginSeen =
         Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    // Keyed by ENTRY id, not blob id: ack-retry creates a new blob
+    // id for the same entry, so keying by blob id reset the count
+    // every 3 s and looped Waiting forever (device: 1 minute).
     internal val sharedAckRetries = ConcurrentHashMap<Long, Int>()
     // REMOVE-AFTER-PROOF: parallel capture attempts per download
     // id, keyed "id:strategy". First verified-complete attempt is
@@ -130,6 +133,13 @@ object FileDownloads {
     internal val sharedFailedStrategies =
         ConcurrentHashMap<Long, MutableSet<String>>()
     internal val sharedWinner = ConcurrentHashMap<Long, String>()
+    // Blob ids whose approval dialog is on screen unsettled:
+    // watchdog must error clearly, not auto-retry past consent.
+    internal val sharedDiagLast = ConcurrentHashMap<String, Long>()
+    internal val sharedDiagSuppressed =
+        ConcurrentHashMap<String, Int>()
+    internal val sharedDialogPending =
+        Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
 
     private fun log(stage: String, detail: String) {
         AppLog.log("download", "$stage $detail")
@@ -220,13 +230,35 @@ object FileDownloads {
         // when the blob was created in a (cross-origin) iframe --
         // registry miss + cross-origin fetch failure, the muse.ai
         // artifact-download symptom.
+        AppLog.log(
+            "download",
+            "detected request-blob name=${name ?: "file"}"
+        )
         inject(view)
         view.evaluateJavascript(
-            "window.__shanevStartBlobDownload&&" +
+            "(function(){if(window.__shanevStartBlobDownload){" +
                 "__shanevStartBlobDownload(${JSONObject.quote(url)}," +
-                "${JSONObject.quote(name ?: "")},'navigation')",
-            null
-        )
+                "${JSONObject.quote(name ?: "")},'navigation');" +
+                "return 'started';}return 'missing-capture';})()"
+        ) { result ->
+            AppLog.log(
+                "download",
+                "detected request-blob result=$result"
+            )
+            if (result?.contains("missing") == true) {
+                val entryId = DownloadStore.begin(
+                    name?.takeIf { it.isNotBlank() } ?: "file",
+                    "navigation",
+                    waitingFor = "page capture script"
+                )
+                DownloadStore.error(
+                    entryId, "captured",
+                    "Page capture script is not running, so the " +
+                        "file could not be read. Reload the page " +
+                        "and try again."
+                )
+            }
+        }
     }
 
     /** Re-inject capture after navigation (no document-start support). */
@@ -616,8 +648,15 @@ window.__shanevStartBlobDownload=function(url,name,via){
   var id;
   try{ id=bridge.requestBlobDownload(url,name||'',via||'click',
     knownSize,expected.join(',')); }
-  catch(e){ return; }
-  if(!id||id<=0) return;
+  catch(e){
+    try{ bridge.diag('request-blob-threw',
+      String(e&&e.name||'error')); }catch(_){}
+    return;
+  }
+  if(!id||id<=0){
+    bridge.diag('request-blob-deduped',location.host);
+    return;
+  }
   bridge.strategyDiag(id,'E','detected','via='+(via||'click'));
   // D: registry object, immediate, immune to revoke.
   if(registryBlob){
@@ -684,6 +723,22 @@ function anchorOf(ev){
 }
 function clickCapture(ev){
   try{
+    // Save/Download BUTTONS (AI sites): no anchor exists yet at
+    // tap time; if the site handler dies before creating one,
+    // this log line is the only evidence the tap happened.
+    try{
+      var t=ev.target;
+      var btn=t&&t.closest?t.closest(
+        'button,[role="button"],input[type="button"],'+
+        'input[type="submit"]'):null;
+      if(btn){
+        var label=String(btn.innerText||btn.value||
+          btn.getAttribute('aria-label')||'').slice(0,60);
+        if(/download|unduh|save|simpan|export|ekspor/i
+            .test(label))
+          bridge.diag('save-button-click',location.host);
+      }
+    }catch(e){}
     var a=anchorOf(ev);
     if(!a||!a.href||!pendingClicks) return;
     var href=a.href;
@@ -706,9 +761,14 @@ function clickBubble(ev){
     var cand=pendingClicks?pendingClicks.get(ev):null;
     if(!cand) return;
     pendingClicks.delete(ev);
-    if(ev.defaultPrevented) return; // site handled it
-    if(ev.button!==0||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey)
+    if(ev.defaultPrevented){
+      bridge.diag('click-site-handled',location.host);
+      return; // site handled it
+    }
+    if(ev.button!==0||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey){
+      bridge.diag('click-modified',location.host);
       return; // new-tab/window intent: browser/popup path
+    }
     ev.preventDefault();
     window.__shanevStartBlobDownload(cand.href,cand.name,'click');
   }catch(e){}
@@ -1260,7 +1320,37 @@ class FileDownloadBridge(
     fun diag(kind: String?, detail: String?) {
         val safe = (detail ?: "").take(80)
             .replace(Regex("[^A-Za-z0-9._: /-]"), "_")
-        log("diag", "${kind ?: "?"} $safe surface=$sourceLabel")
+        val k = kind ?: "?"
+        // Spam kinds (every shadow root / iframe / worker on
+        // heavy pages) flooded the ring buffer and evicted the
+        // [download] evidence. Rate-limit per kind+detail to
+        // 1/min with a suppressed-count summary; download-ish
+        // kinds always pass.
+        val spammy = k in setOf(
+            "shadow-root", "frame", "worker"
+        )
+        if (spammy) {
+            val key = "$k|$safe|$sourceLabel"
+            val now = System.currentTimeMillis()
+            val last = FileDownloads.sharedDiagLast[key] ?: 0
+            if (now - last < 60_000) {
+                FileDownloads.sharedDiagSuppressed
+                    .merge(key, 1) { a, b -> a + b }
+                return
+            }
+            FileDownloads.sharedDiagLast[key] = now
+            val suppressed =
+                FileDownloads.sharedDiagSuppressed.remove(key) ?: 0
+            log(
+                "diag",
+                "$k $safe surface=$sourceLabel" +
+                    if (suppressed > 0) {
+                        " suppressed=$suppressed"
+                    } else ""
+            )
+            return
+        }
+        log("diag", "$k $safe surface=$sourceLabel")
     }
 
     // REMOVE-AFTER-PROOF: strategy race arbitration helpers.
@@ -1434,7 +1524,8 @@ class FileDownloadBridge(
         approvals[id] = 0
         val entryId = DownloadStore.begin(
             suggestedName?.takeIf { it.isNotBlank() } ?: "file",
-            sourceLabel, totalBytes = size
+            sourceLabel, totalBytes = size,
+            waitingFor = "page to send the file"
         )
         blobEntries[id] = entryId
         // REMOVE-AFTER-PROOF: expected strategy set for race.
@@ -1461,6 +1552,49 @@ class FileDownloadBridge(
             recentBlobUrls.remove(url)
             main.post {
                 FileDownloads.requestBlob(view, url, suggestedName)
+            }
+        }
+        // 20 s WAITING watchdog: if no strategy produced a
+        // winner (bridge dead, frame gone, dialog never settled),
+        // retry once through another start path, then error
+        // clearly. Cache/approval state is preserved for Retry.
+        DownloadStore.registerWaitingWatchdog(entryId) { entry ->
+            when {
+                FileDownloads.sharedDialogPending.contains(id) -> {
+                    FileDownloads.sharedDialogPending.remove(id)
+                    DownloadStore.error(
+                        entryId, "waiting",
+                        "Download approval was not answered in " +
+                            "20s. Tap Retry to try again."
+                    )
+                    true
+                }
+                FileDownloads.sharedWinner.containsKey(id) ||
+                    active.containsKey(id) -> {
+                    // Captured, waiting on approval/location:
+                    // do not re-download; surface a clear error,
+                    // cache kept, Retry reopens save choice.
+                    DownloadStore.error(
+                        entryId, "waiting",
+                        "File captured but save was not confirmed " +
+                            "in 20s. Tap Retry to choose where " +
+                            "to save it."
+                    )
+                    true
+                }
+                entry.autoRetryCount <
+                    DownloadStateLogic.MAX_AUTO_RETRIES -> {
+                    log(
+                        "waiting-timeout",
+                        "blob id=$id retrying other strategy"
+                    )
+                    recentBlobUrls.remove(url)
+                    approvals[id] = -1
+                    cancelAttempts(id)
+                    DownloadStore.retry(entryId, automatic = true)
+                    true
+                }
+                else -> false
             }
         }
         log(
@@ -1491,10 +1625,16 @@ class FileDownloadBridge(
             log("approved", "blob id=$id auto")
             return id
         }
+        FileDownloads.sharedDialogPending.add(id)
+        DownloadStore.stage(
+            entryId, "waiting",
+            waitingFor = "download approval"
+        )
         main.post {
             confirmIfNeeded(
                 suggestedName?.takeIf { it.isNotBlank() } ?: "file",
                 onApproved = { chooseLocation ->
+                    FileDownloads.sharedDialogPending.remove(id)
                     log("approved", "blob id=$id dialog")
                     if (chooseLocation) {
                         approveBlobToSaf(id, suggestedName)
@@ -1504,6 +1644,7 @@ class FileDownloadBridge(
                     }
                 },
                 onCancelled = {
+                    FileDownloads.sharedDialogPending.remove(id)
                     approvals[id] = -1
                     cancelAttempts(id)
                     active.remove(id)?.let { entry ->
@@ -1533,10 +1674,15 @@ class FileDownloadBridge(
             if (FileDownloads.sharedBeginSeen.contains(id)) return@postDelayed
             val entry = DownloadStore.entry(entryId)
             if (entry == null || !entry.status.active) return@postDelayed
-            val retries = FileDownloads.sharedAckRetries[id] ?: 0
-            log("ack-missing", "blob id=$id retries=$retries")
+            val retries =
+                FileDownloads.sharedAckRetries[entryId] ?: 0
+            log(
+                "ack-missing",
+                "blob id=$id entry=$entryId retries=$retries"
+            )
             if (retries < 1) {
-                FileDownloads.sharedAckRetries[id] = retries + 1
+                FileDownloads.sharedAckRetries[entryId] =
+                    retries + 1
                 recentBlobUrls.remove(url)
                 // Retire the old id: if its frame later delivers
                 // anyway, beginBlob rejects it instead of running
@@ -1545,9 +1691,12 @@ class FileDownloadBridge(
                 FileDownloads.requestBlob(view, url, name)
             } else {
                 approvals[id] = -1
+                FileDownloads.sharedAckRetries.remove(entryId)
                 DownloadStore.error(
                     entryId, "captured",
-                    "The page did not start sending the file"
+                    "The page did not start sending the file " +
+                        "after a retry. Tap Retry or download " +
+                        "it again from the page."
                 )
             }
         }, 3_000)
@@ -1645,6 +1794,9 @@ class FileDownloadBridge(
             return false
         }
         FileDownloads.sharedBeginSeen.add(id)
+        blobEntries[id]?.let {
+            FileDownloads.sharedAckRetries.remove(it)
+        }
         if (FileDownloads.sharedBeginSeen.size > 128) {
             FileDownloads.sharedBeginSeen.removeIf { it < id - 64 }
         }
@@ -1818,11 +1970,17 @@ class FileDownloadBridge(
                     destination().mode ==
                     DownloadDestinationMode.ASK
                 ) {
-                    DownloadStore.stage(entry.entryId, "waiting")
+                    DownloadStore.stage(
+                        entry.entryId, "waiting",
+                        waitingFor = "you to choose a save location"
+                    )
                     diagEntry(id, "captured winner=$st asking destination")
                     main.post { approveBlobToSaf(id, entry.fileName) }
                 } else if (approvals[id] == 0) {
-                    DownloadStore.stage(entry.entryId, "waiting")
+                    DownloadStore.stage(
+                        entry.entryId, "waiting",
+                        waitingFor = "download approval"
+                    )
                     diagEntry(
                         id,
                         "captured winner=$st waiting approval " +
@@ -1920,7 +2078,10 @@ class FileDownloadBridge(
     private fun showChooseLocationDialog(
         id: Long, entry: FileDownloads.ActiveBlob
     ) {
-        DownloadStore.stage(entry.entryId, "waiting")
+        DownloadStore.stage(
+            entry.entryId, "waiting",
+            waitingFor = "you to choose a save location"
+        )
         DownloadStore.registerRetry(entry.entryId) {
             approvals[id] = 0
             approveBlobToSaf(id, entry.fileName)
@@ -2460,13 +2621,37 @@ class FileDownloadBridge(
                 val fileName = DownloadLogic.resolveFileName(
                     null, url, contentDisposition, mimeType
                 )
-                val entryId = DownloadStore.begin(fileName, sourceLabel)
+                val entryId = DownloadStore.begin(
+                    fileName, sourceLabel,
+                    waitingFor = if (askBeforeDownload()) {
+                        "download approval"
+                    } else "server to respond"
+                )
                 DownloadStore.registerRetry(entryId) {
                     main.post {
                         startHttp(
                             url, userAgent, contentDisposition,
                             mimeType, fileName, false, entryId
                         )
+                    }
+                }
+                if (askBeforeDownload()) {
+                    // Never auto-retry past an unanswered
+                    // approval dialog.
+                    DownloadStore.registerWaitingWatchdog(
+                        entryId
+                    ) { entry ->
+                        if (entry.waitingFor ==
+                            "download approval"
+                        ) {
+                            DownloadStore.error(
+                                entryId, "waiting",
+                                "Download approval was not " +
+                                    "answered in 20s. Tap " +
+                                    "Retry to try again."
+                            )
+                            true
+                        } else false
                     }
                 }
                 main.post {
@@ -2697,6 +2882,20 @@ class FileDownloadBridge(
         fileName: String, chooseLocation: Boolean,
         rec: RecordedRequest, entryId: Long
     ) {
+        DownloadStore.stage(
+            entryId, "waiting",
+            waitingFor = "form resend approval"
+        )
+        DownloadStore.registerWaitingWatchdog(entryId) { entry ->
+            if (entry.waitingFor == "form resend approval") {
+                DownloadStore.error(
+                    entryId, "waiting",
+                    "Form resend approval was not answered " +
+                        "in 20s; the form was not sent again."
+                )
+                true
+            } else false
+        }
         val attachments = rec.multipart?.let {
             DownloadLogic.multipartAttachmentSummary(it.fileSummary())
         }.orEmpty()
@@ -2772,6 +2971,10 @@ class FileDownloadBridge(
         ) {
             val activity = context as? MainActivity
             if (activity != null) {
+                DownloadStore.stage(
+                    entryId, "waiting",
+                    waitingFor = "you to choose a save location"
+                )
                 activity.launchCreateDocument(
                     fileName, mimeType ?: "*/*"
                 ) { uri ->
@@ -2915,7 +3118,10 @@ class FileDownloadBridge(
                 }
             }
         }
-        DownloadStore.stage(entryId, "waiting")
+        DownloadStore.stage(
+            entryId, "waiting",
+            waitingFor = "you to choose a save location"
+        )
         DownloadStore.registerRetry(entryId) { main.post { pick() } }
         var settled = false
         runCatching {
@@ -2965,6 +3171,7 @@ class FileDownloadBridge(
         rec: RecordedRequest?, mimeHint: String?,
         suggestedName: String, safUri: Uri?, entryId: Long
     ) {
+        DownloadStore.stage(entryId, "data", "Downloads/$suggestedName")
         val client = OkHttpClient.Builder()
             .followRedirects(false)
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -3275,8 +3482,21 @@ class FileDownloadBridge(
                     return
                 }
                 DownloadManager.STATUS_PAUSED -> {
-                    DownloadStore.stage(entryId, "waiting")
-                    DownloadStore.progress(entryId, downloaded, total)
+                    // Reason from system (waiting network etc.);
+                    // WAITING watchdog bounds this too instead
+                    // of polling PAUSED forever.
+                    val reason = runCatching {
+                        cursor.getInt(
+                            cursor.getColumnIndexOrThrow(
+                                DownloadManager.COLUMN_REASON
+                            )
+                        )
+                    }.getOrDefault(0)
+                    DownloadStore.stage(
+                        entryId, "waiting",
+                        waitingFor = "system download to resume " +
+                            "(paused code $reason)"
+                    )
                 }
                 else -> DownloadStore.progress(entryId, downloaded, total)
             }

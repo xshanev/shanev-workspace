@@ -69,7 +69,14 @@ data class DownloadEntry(
     // relative-timestamp event trail proving it. Removed once the
     // winning strategy is proven on device.
     val strategyWinner: String? = null,
-    val diagLog: List<String> = emptyList()
+    val diagLog: List<String> = emptyList(),
+    // WAITING is bounded: what exactly we wait for, since when,
+    // elapsed shown in banner, and how many automatic watchdog
+    // retries already ran (max 1, never an infinite loop).
+    val waitingFor: String? = null,
+    val waitingSince: Long = 0,
+    val waitingElapsedSec: Long = 0,
+    val autoRetryCount: Int = 0
 ) {
     val percent: Int?
         get() = if (totalBytes > 0) {
@@ -83,6 +90,22 @@ data class DownloadEntry(
 /** Pure transitions, unit-testable without Android. */
 object DownloadStateLogic {
     const val STALL_MS = 15_000L
+    /** Hard bound for WAITING; no entry may sit there longer. */
+    const val WAITING_TIMEOUT_MS = 20_000L
+    const val MAX_AUTO_RETRIES = 1
+
+    fun waitingTimedOut(entry: DownloadEntry, now: Long): Boolean =
+        entry.status == DownloadStatus.WAITING &&
+            entry.stage != "detected" &&
+            entry.waitingSince > 0 &&
+            now - entry.waitingSince >= WAITING_TIMEOUT_MS
+
+    fun waitingLabel(entry: DownloadEntry): String {
+        val what = entry.waitingFor ?: "download to start"
+        val secs = entry.waitingElapsedSec
+        return if (secs > 0) "Waiting for $what · ${secs}s"
+        else "Waiting for $what"
+    }
 
     enum class StallKind {
         NONE, NO_CHUNKS, CHUNKS_STOPPED, SAVING_STALLED,
@@ -91,8 +114,9 @@ object DownloadStateLogic {
 
     fun isStalled(entry: DownloadEntry, now: Long): Boolean =
         // Only a transfer that started moving bytes can stall.
-        // WAITING (approval/dialog) must never become "Stalled at
-        // waiting": approval has its own watchdog/timeout path.
+        // WAITING must never become "Stalled at waiting": the
+        // 20 s waiting watchdog below owns it (error + one
+        // automatic retry), so it cannot sit there unbounded.
         // A recent chunk arrival also proves life even if the
         // progress figure has not moved: that is FLOWING_UI_STALE,
         // a store/UI problem, and must not label a live transfer
@@ -148,7 +172,7 @@ object DownloadStateLogic {
     }
 
     fun statusLabel(entry: DownloadEntry): String = when (entry.status) {
-        DownloadStatus.WAITING -> "Waiting"
+        DownloadStatus.WAITING -> waitingLabel(entry)
         DownloadStatus.DOWNLOADING -> "Downloading"
         DownloadStatus.SAVING -> "Saving"
         DownloadStatus.STALLED -> "Stalled — no progress for 15s"
@@ -165,6 +189,11 @@ object DownloadStore {
 
     private val cancelActions = ConcurrentHashMap<Long, () -> Unit>()
     private val retryActions = ConcurrentHashMap<Long, () -> Unit>()
+    // Custom waiting-watchdog actions (e.g. blob: retry another
+    // strategy; approval: surface error keeping cache). Return
+    // true when handled; false falls back to error + auto-retry.
+    private val waitingWatchdogs =
+        ConcurrentHashMap<Long, (DownloadEntry) -> Boolean>()
     private val lastNotifyAt = ConcurrentHashMap<Long, Long>()
     private val lastNotifySignature = ConcurrentHashMap<Long, String>()
     private val lastStaleDiagAt = ConcurrentHashMap<Long, Long>()
@@ -193,6 +222,11 @@ object DownloadStore {
                 now - it.lastProgressAt < 5_000 &&
                 (it.name == clean || it.name == "file" || clean == "file")
         }?.let { existing ->
+            AppLog.log(
+                "download",
+                "transition id=${existing.id} dedupe-reuse " +
+                    "stage=${existing.stage} name=$clean"
+            )
             update(existing.id) {
                 it.copy(
                     name = if (clean != "file") clean else it.name,
@@ -207,30 +241,66 @@ object DownloadStore {
         val entry = DownloadEntry(
             id = ids.incrementAndGet(), name = clean, source = source,
             totalBytes = totalBytes,
+            waitingFor = "site to start the download",
+            waitingSince = now,
             location = if (clean != "file") "Downloads/$clean"
                 else "Downloads"
         )
         _entries.value = (listOf(entry) + _entries.value).take(40)
+        AppLog.log(
+            "download",
+            "transition id=${entry.id} -> WAITING/detected " +
+                "waitingFor=${entry.waitingFor} name=$clean"
+        )
         notify(entry, force = true)
         return entry.id
     }
 
     fun begin(
         name: String, source: String, location: String = "Downloads",
-        totalBytes: Long = -1
+        totalBytes: Long = -1,
+        waitingFor: String = "download to start"
     ): Long {
         val id = detected(name, source, totalBytes)
-        update(id) {
-            it.copy(
+        val now = System.currentTimeMillis()
+        update(id) { prev ->
+            // Ack-retry re-enters begin() on the same WAITING
+            // entry: keep the original waitingSince so the 20 s
+            // watchdog still bounds the whole attempt instead of
+            // being reset by every retry (the 1-minute Waiting).
+            val alreadyWaiting =
+                prev.status == DownloadStatus.WAITING &&
+                    prev.stage == "waiting" && prev.waitingSince > 0
+            prev.copy(
                 status = DownloadStatus.WAITING, stage = "waiting",
+                waitingFor = waitingFor,
+                waitingSince = if (alreadyWaiting) {
+                    prev.waitingSince
+                } else now,
+                waitingElapsedSec = if (alreadyWaiting) {
+                    prev.waitingElapsedSec
+                } else 0,
                 location = if (location == "Downloads" && name != "file")
                     "Downloads/$name" else location,
                 totalBytes = if (totalBytes > 0) totalBytes
-                    else it.totalBytes,
-                lastProgressAt = System.currentTimeMillis()
+                    else prev.totalBytes,
+                lastProgressAt = if (alreadyWaiting) {
+                    prev.lastProgressAt
+                } else now
             )
         }
+        AppLog.log(
+            "download",
+            "transition id=$id -> WAITING/waiting " +
+                "waitingFor=$waitingFor"
+        )
         return id
+    }
+
+    fun registerWaitingWatchdog(
+        id: Long, action: (DownloadEntry) -> Boolean
+    ) {
+        waitingWatchdogs[id] = action
     }
 
     fun rename(id: Long, name: String, mimeType: String? = null) {
@@ -240,21 +310,60 @@ object DownloadStore {
         }
     }
 
-    fun stage(id: Long, stage: String, location: String? = null) {
-        update(id) {
-            it.copy(
+    fun stage(
+        id: Long, stage: String, location: String? = null,
+        waitingFor: String? = null
+    ) {
+        val now = System.currentTimeMillis()
+        var transition: String? = null
+        update(id) { prev ->
+            val newStatus = when (stage) {
+                "waiting" -> DownloadStatus.WAITING
+                "saving", "storage" -> DownloadStatus.SAVING
+                "capture" -> DownloadStatus.DOWNLOADING
+                else -> if (prev.status == DownloadStatus.WAITING ||
+                    prev.status == DownloadStatus.STALLED
+                ) DownloadStatus.DOWNLOADING else prev.status
+            }
+            if (newStatus != prev.status || stage != prev.stage) {
+                transition = "${prev.status}/${prev.stage} -> " +
+                    "$newStatus/$stage" +
+                    (waitingFor?.let { " waitingFor=$it" } ?: "")
+            }
+            prev.copy(
                 stage = stage,
-                status = when (stage) {
-                    "waiting" -> DownloadStatus.WAITING
-                    "saving", "storage" -> DownloadStatus.SAVING
-                    "capture" -> DownloadStatus.DOWNLOADING
-                    else -> if (it.status == DownloadStatus.WAITING ||
-                        it.status == DownloadStatus.STALLED
-                    ) DownloadStatus.DOWNLOADING else it.status
+                status = newStatus,
+                waitingFor = if (newStatus == DownloadStatus.WAITING) {
+                    waitingFor ?: prev.waitingFor
+                        ?: "download to start"
+                } else null,
+                // Entering WAITING (or changing what we wait for)
+                // starts the 20 s bound; repeating the same
+                // waiting stage (DownloadManager PAUSED poll every
+                // 500 ms) must NOT reset it or lastProgressAt --
+                // that reset hid stalls forever.
+                waitingSince = when {
+                    newStatus != DownloadStatus.WAITING -> 0
+                    prev.status != DownloadStatus.WAITING ||
+                        (waitingFor != null &&
+                            waitingFor != prev.waitingFor) -> now
+                    prev.waitingSince > 0 -> prev.waitingSince
+                    else -> now
                 },
-                location = location ?: it.location,
-                lastProgressAt = System.currentTimeMillis()
+                waitingElapsedSec = if (
+                    newStatus == DownloadStatus.WAITING &&
+                    prev.status == DownloadStatus.WAITING &&
+                    (waitingFor == null ||
+                        waitingFor == prev.waitingFor)
+                ) prev.waitingElapsedSec else 0,
+                location = location ?: prev.location,
+                lastProgressAt = if (stage != prev.stage) {
+                    now
+                } else prev.lastProgressAt
             )
+        }
+        transition?.let {
+            AppLog.log("download", "transition id=$id $it")
         }
     }
 
@@ -265,6 +374,8 @@ object DownloadStore {
         update(id) { prev ->
             if (!prev.status.active) prev else prev.copy(
                 status = DownloadStatus.DOWNLOADING,
+                waitingFor = null, waitingSince = 0,
+                waitingElapsedSec = 0,
                 stage = stage,
                 downloadedBytes = max(prev.downloadedBytes, downloaded),
                 totalBytes = if (total > 0) total else prev.totalBytes,
@@ -333,6 +444,7 @@ object DownloadStore {
         update(id) {
             it.copy(
                 status = DownloadStatus.DONE, stage = "saved",
+                waitingFor = null, waitingSince = 0,
                 location = location, uri = uri?.toString(),
                 mimeType = mimeType,
                 downloadedBytes = if (sizeBytes > 0) {
@@ -344,6 +456,8 @@ object DownloadStore {
             )
         }
         cancelActions.remove(id)
+        waitingWatchdogs.remove(id)
+        AppLog.log("download", "transition id=$id -> DONE/saved")
         persistHistory()
         entry(id)?.let { notify(it, force = true) }
     }
@@ -354,6 +468,7 @@ object DownloadStore {
                 it.status == DownloadStatus.CANCELLED
             ) it else it.copy(
                 status = DownloadStatus.ERROR, stage = stage,
+                waitingFor = null, waitingSince = 0,
                 error = message, speedBps = 0,
                 finishedAt = System.currentTimeMillis()
             )
@@ -367,6 +482,7 @@ object DownloadStore {
         update(id) {
             if (!it.status.active) it else it.copy(
                 status = DownloadStatus.CANCELLED, stage = "cancelled",
+                waitingFor = null, waitingSince = 0,
                 speedBps = 0, finishedAt = System.currentTimeMillis()
             )
         }
@@ -405,11 +521,22 @@ object DownloadStore {
         runCatching { action?.invoke() }
     }
 
-    fun retry(id: Long) {
+    fun retry(id: Long, automatic: Boolean = false) {
         val action = retryActions[id] ?: return
+        AppLog.log(
+            "download",
+            "transition id=$id -> WAITING/waiting retry " +
+                "automatic=$automatic"
+        )
         update(id) {
             it.copy(
                 status = DownloadStatus.WAITING, stage = "waiting",
+                waitingFor = "retry to start",
+                waitingSince = System.currentTimeMillis(),
+                waitingElapsedSec = 0,
+                autoRetryCount = if (automatic) {
+                    it.autoRetryCount + 1
+                } else 0,
                 downloadedBytes = 0, speedBps = 0, error = null,
                 chunkCount = 0, lastChunkAt = 0, savedBytes = 0,
                 finishedAt = null,
@@ -437,6 +564,15 @@ object DownloadStore {
                         now - it.startedAt > 6_000
                 }
                 if (expired.isNotEmpty()) {
+                    expired.forEach {
+                        AppLog.log(
+                            "download",
+                            "transition id=${it.id} WAITING/" +
+                                "detected expired after 6s " +
+                                "(site handled saving itself) " +
+                                "name=${it.name}"
+                        )
+                    }
                     _entries.value = _entries.value - expired.toSet()
                     appContext?.let { ctx ->
                         expired.forEach { cancelNotification(ctx, it.id) }
@@ -466,6 +602,66 @@ object DownloadStore {
                                 "msSinceProgress=" +
                                 "${now - flowing.lastProgressAt}"
                         )
+                    }
+                }
+                // WAITING elapsed tick (banner shows what we wait
+                // for and for how long) + hard 20 s watchdog:
+                // error clearly and auto-retry once (custom
+                // watchdog first, e.g. another blob strategy).
+                // WAITING can never sit unbounded again.
+                _entries.value.filter {
+                    it.status == DownloadStatus.WAITING &&
+                        it.waitingSince > 0
+                }.forEach { waiting ->
+                    val elapsed = (now - waiting.waitingSince) / 1000
+                    if (elapsed != waiting.waitingElapsedSec) {
+                        update(waiting.id) {
+                            it.copy(waitingElapsedSec = elapsed)
+                        }
+                    }
+                }
+                _entries.value.filter {
+                    DownloadStateLogic.waitingTimedOut(it, now)
+                }.forEach { timedOut ->
+                    val what = timedOut.waitingFor
+                        ?: "download to start"
+                    AppLog.log(
+                        "download",
+                        "waiting-timeout id=${timedOut.id} " +
+                            "waitingFor=$what stage=" +
+                            "${timedOut.stage} elapsedMs=" +
+                            "${now - timedOut.waitingSince} " +
+                            "autoRetries=${timedOut.autoRetryCount} " +
+                            "bytes=${timedOut.downloadedBytes}/" +
+                            "${timedOut.totalBytes} " +
+                            "chunks=${timedOut.chunkCount}"
+                    )
+                    diag(
+                        timedOut.id,
+                        "WAITING timeout 20s waitingFor=$what"
+                    )
+                    val handled = runCatching {
+                        waitingWatchdogs[timedOut.id]
+                            ?.invoke(timedOut)
+                    }.getOrNull() == true
+                    if (!handled) {
+                        if (timedOut.autoRetryCount <
+                            DownloadStateLogic.MAX_AUTO_RETRIES &&
+                            canRetry(timedOut.id)
+                        ) {
+                            AppLog.log(
+                                "download",
+                                "waiting-timeout id=${timedOut.id} " +
+                                    "automatic retry"
+                            )
+                            retry(timedOut.id, automatic = true)
+                        } else {
+                            error(
+                                timedOut.id, "waiting",
+                                "Timed out waiting for $what " +
+                                    "(20s). Tap Retry to try again."
+                            )
+                        }
                     }
                 }
                 _entries.value.filter {
@@ -536,7 +732,8 @@ object DownloadStore {
             entry.status.name, entry.stage,
             (entry.percent ?: -1).toString(),
             (entry.downloadedBytes / (1024 * 1024)).toString(),
-            entry.location, entry.error ?: ""
+            entry.location, entry.error ?: "",
+            entry.waitingFor ?: ""
         ).joinToString("|")
         if (!DownloadLogic.shouldPostDownloadNotification(
                 lastNotifySignature[entry.id], signature,

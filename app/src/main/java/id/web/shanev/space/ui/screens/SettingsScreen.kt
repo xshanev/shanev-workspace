@@ -1017,7 +1017,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                         title = "Latest log",
                         value = null,
                         onClick = {
-                            val log = AppLog.read(context)
+                            val log = AppLog.readForExport(context)
                             if (log.isBlank()) {
                                 android.widget.Toast.makeText(
                                     context, "Log is empty",
