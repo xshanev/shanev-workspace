@@ -258,10 +258,7 @@ object DownloadStore {
             it.id == id && !it.status.active
         }
         appContext?.let { ctx ->
-            runCatching {
-                ctx.getSystemService(NotificationManager::class.java)
-                    .cancel(notificationId(id))
-            }
+            cancelNotification(ctx, id)
         }
     }
 
@@ -344,8 +341,21 @@ object DownloadStore {
         changed?.let { notify(it) }
     }
 
-    private fun notificationId(id: Long): Int =
-        70_000 + (id % 10_000).toInt()
+    private fun notificationId(id: Long): Int = 15
+    private fun notificationTag(id: Long): String = "shanev:download:$id"
+
+    /** Remove a download notification from the shade. */
+    fun cancelNotification(context: Context, id: Long) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                .cancel(notificationTag(id), notificationId(id))
+        }
+        // Legacy untagged id from before tags were introduced.
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                .cancel(70_000 + (id % 10_000).toInt())
+        }
+    }
 
     private fun notify(entry: DownloadEntry, force: Boolean = false) {
         val context = appContext ?: return
@@ -416,7 +426,7 @@ object DownloadStore {
                 builder.addAction(
                     android.R.drawable.ic_menu_close_clear_cancel, "Cancel",
                     PendingIntent.getBroadcast(
-                        context, notificationId(entry.id) * 2, cancelIntent,
+                        context, (entry.id % 100_000).toInt() * 2, cancelIntent,
                         PendingIntent.FLAG_UPDATE_CURRENT or
                             PendingIntent.FLAG_IMMUTABLE
                     )
@@ -432,21 +442,37 @@ object DownloadStore {
                 }
                 builder.setContentIntent(
                     PendingIntent.getActivity(
-                        context, notificationId(entry.id), open,
+                        context, (entry.id % 100_000).toInt(), open,
                         PendingIntent.FLAG_UPDATE_CURRENT or
                             PendingIntent.FLAG_IMMUTABLE
                     )
                 )
+                val openViaReceiver = Intent(
+                    context, DownloadActionReceiver::class.java
+                ).apply {
+                    action = DownloadActionReceiver.ACTION_OPEN
+                    putExtra(DownloadActionReceiver.EXTRA_ID, entry.id)
+                    putExtra(
+                        DownloadActionReceiver.EXTRA_URI, entry.uri
+                    )
+                    putExtra(
+                        DownloadActionReceiver.EXTRA_MIME, entry.mimeType
+                    )
+                }
                 builder.addAction(
                     android.R.drawable.ic_menu_view, "Open",
-                    PendingIntent.getActivity(
-                        context, notificationId(entry.id) * 2 + 1, open,
+                    PendingIntent.getBroadcast(
+                        context, (entry.id % 100_000).toInt() * 2 + 1,
+                        openViaReceiver,
                         PendingIntent.FLAG_UPDATE_CURRENT or
                             PendingIntent.FLAG_IMMUTABLE
                     )
                 )
             }
-            manager.notify(notificationId(entry.id), builder.build())
+            manager.notify(
+                notificationTag(entry.id),
+                notificationId(entry.id), builder.build()
+            )
         }
     }
 

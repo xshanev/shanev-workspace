@@ -157,6 +157,40 @@ fun BrowserScreen(
     var geoRequest by remember {
         mutableStateOf<Pair<String, android.webkit.GeolocationPermissions.Callback>?>(null)
     }
+
+    // Permission-request notification: shown while the dialog is up,
+    // cancelled the moment it resolves (allow/deny/dismiss/cancel/
+    // teardown) so it never piles up in the shade. 60s timeout in
+    // NotificationPoster covers a dialog left open.
+    DisposableEffect(permissionRequest, geoRequest) {
+        val perm = permissionRequest
+        val geo = geoRequest
+        val key = when {
+            perm != null -> "browser:" +
+                System.identityHashCode(perm)
+            geo != null -> "browser-geo:" +
+                System.identityHashCode(geo)
+            else -> null
+        }
+        if (key != null) {
+            id.web.shanev.space.notification.NotificationPoster
+                .postPermissionRequest(
+                    context, key,
+                    when {
+                        perm != null ->
+                            (perm.origin.host ?: "A website") +
+                                " is asking for permission"
+                        else -> "A website is asking for your location"
+                    }
+                )
+        }
+        onDispose {
+            if (key != null) {
+                id.web.shanev.space.notification.NotificationPoster
+                    .cancelPermissionRequest(context, key)
+            }
+        }
+    }
     var recreateCounter by remember { mutableIntStateOf(0) }
     var compatPrompt by remember {
         mutableStateOf<Pair<String, (Boolean) -> Unit>?>(null)

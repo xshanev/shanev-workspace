@@ -572,8 +572,12 @@ private fun WhatsNewPrompt(
     var notes by remember { mutableStateOf<String?>(null) }
     var handled by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
     LaunchedEffect(settings.lastSeenVersionCode) {
         if (handled) return@LaunchedEffect
+        // App opened after installing an update: the update
+        // notification has done its job.
+        NotificationPoster.cancelUpdate(context)
         when (UpdateLogic.whatsNewAction(
             settings.lastSeenVersionCode,
             BuildConfig.VERSION_CODE,

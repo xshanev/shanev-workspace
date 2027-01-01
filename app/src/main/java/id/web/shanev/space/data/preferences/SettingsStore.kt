@@ -36,6 +36,8 @@ data class AppSettings(
     val notificationSound: Boolean = true,
     val notificationVibration: Boolean = true,
     val notificationGrouping: Boolean = true,
+    /** Remove a site notification from the status bar once opened. */
+    val clearNotificationAfterOpening: Boolean = true,
     /** Badge-polling interval in minutes (WorkManager minimum is 15). */
     val pollingIntervalMinutes: Int = 30,
     val appLockEnabled: Boolean = false,
@@ -106,6 +108,9 @@ class SettingsStore(private val context: Context) {
         val notifSound = booleanPreferencesKey("notification_sound")
         val notifVibration = booleanPreferencesKey("notification_vibration")
         val notifGrouping = booleanPreferencesKey("notification_grouping")
+        val clearNotifAfterOpen = booleanPreferencesKey(
+            "clear_notification_after_opening"
+        )
         val pollingInterval = intPreferencesKey("polling_interval_minutes")
         val appLock = booleanPreferencesKey("app_lock_enabled")
         val pinVerifier = stringPreferencesKey("pin_verifier_encrypted")
@@ -153,6 +158,8 @@ class SettingsStore(private val context: Context) {
             notificationSound = prefs[Keys.notifSound] ?: true,
             notificationVibration = prefs[Keys.notifVibration] ?: true,
             notificationGrouping = prefs[Keys.notifGrouping] ?: true,
+                clearNotificationAfterOpening =
+                    prefs[Keys.clearNotifAfterOpen] ?: true,
             pollingIntervalMinutes = prefs[Keys.pollingInterval] ?: 30,
             appLockEnabled = prefs[Keys.appLock] ?: false,
             encryptedPinVerifier = prefs[Keys.pinVerifier],
@@ -204,6 +211,8 @@ class SettingsStore(private val context: Context) {
                 notificationSound = prefs[Keys.notifSound] ?: true,
                 notificationVibration = prefs[Keys.notifVibration] ?: true,
                 notificationGrouping = prefs[Keys.notifGrouping] ?: true,
+                clearNotificationAfterOpening =
+                    prefs[Keys.clearNotifAfterOpen] ?: true,
                 pollingIntervalMinutes = prefs[Keys.pollingInterval] ?: 30,
                 appLockEnabled = prefs[Keys.appLock] ?: false,
                 encryptedPinVerifier = prefs[Keys.pinVerifier],
@@ -245,6 +254,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.notifSound] = next.notificationSound
             prefs[Keys.notifVibration] = next.notificationVibration
             prefs[Keys.notifGrouping] = next.notificationGrouping
+            prefs[Keys.clearNotifAfterOpen] =
+                next.clearNotificationAfterOpening
             prefs[Keys.pollingInterval] = next.pollingIntervalMinutes
             prefs[Keys.appLock] = next.appLockEnabled
             if (next.encryptedPinVerifier == null) {

@@ -102,3 +102,19 @@ indicators remain Android's. Never grant silently for sites user didn't pick.
 - Muse additional-tokens exact balance visible in DOM? Verify on device.
 - Grok free-tier remaining: verify extension claim on device or drop.
 - Free-plan Claude usage page: does it show % bars? Verify with ricy account.
+
+## Realtime usage panel (implemented, unverified on device)
+
+In-page fetch from the account profile, tokens never leave the page,
+bridge receives numbers only. Undocumented endpoints, fallback to the
+official usage page on any failure.
+
+| Site | Endpoint | Real data | Limit |
+|---|---|---|---|
+| Claude | GET /api/organizations → GET /api/organizations/{org}/usage | 5h/weekly/per-model % + reset, plan | Cloudflare; shape may change |
+| ChatGPT | GET /api/auth/session (in-page) → GET /backend-api/wham/usage | 5h/weekly % + reset, plan, banked resets | Codex/plan windows, not per-model chat caps |
+| Gemini | POST batchexecute rpcids=jSf9Qc with page SNlM0e | Current + weekly % + reset | Window length not stated by Google |
+| Grok | POST /rest/rate-limits per requestKind | Remaining/total queries, window | No reset timestamp reported |
+| Perplexity | GET /rest/rate-limit/all | Remaining Pro/Research/Labs/Agent counts | No totals, so no invented % |
+| DeepSeek | GET /api/v0/users/feature_quota with in-page userToken | Per-model quota if server reports it | Consumer quota may be absent (free chat) |
+| Muse | Next.js fetchSubscriptionAction discovery (bounded chunk scan) | Weekly % + reset, plan, tokens-left label | Action id changes per deploy; discovery may fail |

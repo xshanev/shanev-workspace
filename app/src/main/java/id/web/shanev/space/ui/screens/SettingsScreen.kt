@@ -488,6 +488,21 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                         }
                     )
                     CardDivider()
+                    SettingsSwitchRow(
+                        iconRes = R.drawable.ic_bell,
+                        title = "Clear notification after opening",
+                        subtitle = "Remove it from the status bar " +
+                            "once you open it",
+                        checked = settings.clearNotificationAfterOpening,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings {
+                                it.copy(
+                                    clearNotificationAfterOpening = enabled
+                                )
+                            }
+                        }
+                    )
+                    CardDivider()
                     SettingsNavRow(
                         iconRes = R.drawable.ic_timer,
                         title = "Badge polling interval",

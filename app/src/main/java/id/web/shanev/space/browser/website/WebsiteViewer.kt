@@ -106,6 +106,9 @@ import id.web.shanev.space.browser.session.WebViewPool
 import id.web.shanev.space.data.database.AccountEntity
 import id.web.shanev.space.data.database.WebsiteEntity
 import id.web.shanev.space.domain.AiSiteConfig
+import id.web.shanev.space.domain.AiUsage
+import id.web.shanev.space.domain.AiUsageBridge
+import id.web.shanev.space.domain.UsageSnapshot
 import id.web.shanev.space.domain.AutoApproveBridge
 import id.web.shanev.space.domain.SiteAutoAllow
 import id.web.shanev.space.domain.UrlResult
@@ -252,6 +255,39 @@ fun WebsiteViewerScreen(
     var showMore by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
     var showDownloads by remember { mutableStateOf(false) }
+    var showUsage by remember { mutableStateOf(false) }
+    var usageLoading by remember { mutableStateOf(false) }
+    var usageSnapshot by remember { mutableStateOf<UsageSnapshot?>(null) }
+    var usageError by remember { mutableStateOf<String?>(null) }
+    fun refreshUsage() {
+        val view = webView ?: run {
+            usageError = "Page not ready yet"; return
+        }
+        usageLoading = true
+        usageError = null
+        view.addJavascriptInterface(
+            AiUsageBridge { json ->
+                view.post {
+                    usageLoading = false
+                    AiUsage.parse(json, System.currentTimeMillis())
+                        .onSuccess { usageSnapshot = it }
+                        .onFailure {
+                            usageError = it.message ?: "Usage unavailable"
+                        }
+                }
+            },
+            AiUsageBridge.BRIDGE_NAME
+        )
+        view.evaluateJavascript(AiUsage.FETCH_SCRIPT, null)
+        view.postDelayed({
+            if (usageLoading) {
+                usageLoading = false
+                if (usageSnapshot == null) {
+                    usageError = "Timed out reading usage"
+                }
+            }
+        }, 20_000)
+    }
     var fullscreen by remember { mutableStateOf(false) }
     var showChrome by remember { mutableStateOf(false) }
     var assistiveOffset by remember {
@@ -311,6 +347,40 @@ fun WebsiteViewerScreen(
     var jsPromptValue by remember { mutableStateOf("") }
     var permissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
     var geoRequest by remember { mutableStateOf<GeoRequest?>(null) }
+
+    // Permission-request notification: shown while the dialog is up,
+    // cancelled the moment it resolves (allow/deny/dismiss/cancel/
+    // teardown) so it never piles up in the shade. 60s timeout in
+    // NotificationPoster covers a dialog left open.
+    DisposableEffect(permissionRequest, geoRequest) {
+        val perm = permissionRequest
+        val geo = geoRequest
+        val key = when {
+            perm != null -> "viewer:" +
+                System.identityHashCode(perm)
+            geo != null -> "viewer-geo:" +
+                System.identityHashCode(geo)
+            else -> null
+        }
+        if (key != null) {
+            id.web.shanev.space.notification.NotificationPoster
+                .postPermissionRequest(
+                    context, key,
+                    when {
+                        perm != null ->
+                            (perm.origin.host ?: "A website") +
+                                " is asking for permission"
+                        else -> "A website is asking for your location"
+                    }
+                )
+        }
+        onDispose {
+            if (key != null) {
+                id.web.shanev.space.notification.NotificationPoster
+                    .cancelPermissionRequest(context, key)
+            }
+        }
+    }
     var httpAuthRequest by remember { mutableStateOf<HttpAuthRequest?>(null) }
     // WebCompat prompts (motion sensors / clipboard read) and the
     // HTML5 video fullscreen custom view.
@@ -1475,6 +1545,126 @@ fun WebsiteViewerScreen(
         }
     }
 
+    if (showUsage) {
+        ModalBottomSheet(
+            onDismissRequest = { showUsage = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Usage / limits",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { refreshUsage() },
+                        enabled = !usageLoading
+                    ) { Text(if (usageLoading) "Reading…" else "Refresh") }
+                }
+                val snap = usageSnapshot
+                if (usageLoading && snap == null) {
+                    Spacer(Modifier.height(16.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = palette.accent
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Reading live usage from this account…",
+                        color = palette.textSecondary
+                    )
+                }
+                if (snap != null) {
+                    Text(
+                        listOfNotNull(snap.site, snap.plan)
+                            .joinToString(" · "),
+                        color = palette.textSecondary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    snap.meters.forEach { meter ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                meter.label,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            meter.usedPercent?.let { pct ->
+                                Text(
+                                    "${pct.toInt()}% used · " +
+                                        "${(100 - pct).toInt()}% left",
+                                    color = palette.textPrimary
+                                )
+                            }
+                        }
+                        meter.usedPercent?.let { pct ->
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { (pct / 100.0).toFloat() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = if (pct >= 90) Color(0xFFE5484D)
+                                    else if (pct >= 70) Color(0xFFF5A524)
+                                    else palette.accent,
+                                trackColor = palette.surfaceRaised
+                            )
+                        }
+                        val sub = listOfNotNull(
+                            meter.detail,
+                            meter.resetsAtMs?.let { ms ->
+                                "Resets " + java.text.SimpleDateFormat(
+                                    "EEE d MMM HH:mm",
+                                    java.util.Locale.getDefault()
+                                ).format(java.util.Date(ms))
+                            }
+                        ).joinToString(" · ")
+                        if (sub.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                sub,
+                                color = palette.textSecondary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
+                    Text(
+                        "Source: ${snap.source} · fetched " +
+                            java.text.SimpleDateFormat(
+                                "HH:mm:ss", java.util.Locale.getDefault()
+                            ).format(java.util.Date(snap.fetchedAtMs)),
+                        color = palette.textSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                usageError?.let { err ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Could not read live usage: $err",
+                        color = Color(0xFFE5484D)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = {
+                    showUsage = false
+                    AiSiteConfig.usageUrlFor(UrlValidator.hostOf(currentUrl))?.let { previewUrl = it }
+                }) { Text("Open official usage page") }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
     // -- More menu --------------------------------------------------------------
     if (showMore) {
         ModalBottomSheet(
@@ -1786,17 +1976,12 @@ fun WebsiteViewerScreen(
                         if (usageUrl != null) {
                             MenuRow(R.drawable.ic_gauge, "Usage / limits") {
                                 showMore = false
-                                AiSiteConfig.usageHintFor(host)?.let { hint ->
-                                    Toast.makeText(
-                                        context, hint, Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                                previewUrl = usageUrl
+                                showUsage = true
+                                refreshUsage()
                             }
                             Text(
-                                "Official usage page for this account. AI sites " +
-                                    "show % used and reset time, not exact " +
-                                    "remaining tokens.",
+                                "Live % used, remaining and reset for this " +
+                                    "account, read from the site itself.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary,
                                 modifier = Modifier.padding(horizontal = 10.dp)

@@ -19,6 +19,10 @@ class UpdateBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         AppLog.init(context)
         AppLog.log("update", "receiver ${intent?.action}")
+        if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            // The update is installed; its notification is obsolete.
+            NotificationPoster.cancelUpdate(context)
+        }
         UpdateCheckWorker.schedule(context)
         UpdateCheckWorker.checkNow(context)
     }

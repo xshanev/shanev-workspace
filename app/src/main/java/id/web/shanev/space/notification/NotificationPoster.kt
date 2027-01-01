@@ -31,7 +31,9 @@ object NotificationPoster {
     const val EXTRA_SOURCE_URL = "id.web.shanev.space.extra.SOURCE_URL"
     const val EXTRA_NOTIFICATION_ID = "id.web.shanev.space.extra.NOTIFICATION_ID"
 
-    private const val GROUP_PREFIX = "shanev_account_"
+    // Recent titles per account for the group summary inbox style.
+    private val recentByAccount =
+        java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<String>>()
 
     // v2: earlier channels were IMPORTANCE_DEFAULT and may have been
     // created (or user/OEM-adjusted) at low importance, so notifications
@@ -125,7 +127,7 @@ object NotificationPoster {
                     )
             )
             .setSubText(notification.title.takeIf { it.isNotBlank() })
-            .setAutoCancel(true)
+            .setAutoCancel(settings.clearNotificationAfterOpening)
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -142,29 +144,57 @@ object NotificationPoster {
             builder.setVibrate(longArrayOf(0, 120, 60, 120))
         }
         if (settings.notificationGrouping) {
-            builder.setGroup(GROUP_PREFIX + notification.accountId)
+            builder.setGroup(
+                NotificationIds.groupKey(
+                    notification.websiteId, notification.accountId
+                )
+            )
         }
 
         val manager = NotificationManagerCompat.from(context)
-        val notifyId = notification.id.toInt().takeIf { it != 0 } ?: 1
         val posted = runCatching {
-            manager.notify(notifyId, builder.build())
+            manager.notify(
+                NotificationIds.siteTag(notification.id),
+                NotificationIds.ID_SITE, builder.build()
+            )
         }.isSuccess
 
         if (settings.notificationGrouping) {
-            val summary = NotificationCompat.Builder(context, channelId(notification.websiteId))
+            val key = "${notification.websiteId}:${notification.accountId}"
+            val recent = recentByAccount.getOrPut(key) { ArrayDeque() }
+            synchronized(recent) {
+                recent.addFirst(
+                    notification.title.ifBlank { "New activity" }
+                )
+                while (recent.size > 5) recent.removeLast()
+            }
+            val lines = synchronized(recent) { recent.toList() }
+            val inbox = NotificationCompat.InboxStyle()
+                .setBigContentTitle("$websiteName · $accountName")
+                .setSummaryText("${lines.size} new")
+            lines.forEach { inbox.addLine(it) }
+            val summary = NotificationCompat.Builder(
+                context, channelId(notification.websiteId)
+            )
                 .setSmallIcon(R.drawable.ic_stat_shanev)
                 .setContentTitle("$websiteName · $accountName")
-                .setContentText("New activity")
-                .setGroup(GROUP_PREFIX + notification.accountId)
+                .setContentText("${lines.size} new notifications")
+                .setStyle(inbox)
+                .setGroup(
+                    NotificationIds.groupKey(
+                        notification.websiteId, notification.accountId
+                    )
+                )
                 .setGroupSummary(true)
-                .setAutoCancel(true)
+                .setAutoCancel(settings.clearNotificationAfterOpening)
                 .setContentIntent(pendingIntent)
                 .build()
             runCatching {
                 manager.notify(
-                    (GROUP_PREFIX + notification.accountId).hashCode(),
-                    summary
+                    NotificationIds.summaryTag(
+                        notification.websiteId, notification.accountId
+                    ),
+                    NotificationIds.ID_SITE_SUMMARY, summary
                 )
             }
         }
@@ -174,7 +204,6 @@ object NotificationPoster {
     // v2 at HIGH importance: the v1 DEFAULT channel never produced
     // a heads-up/status-bar alert on the user's device.
     private const val UPDATE_CHANNEL_ID = "app_updates_v2"
-    private const val UPDATE_NOTIFICATION_ID = 777_001
 
     /**
      * System notification for an available app update. Caller dedupes
@@ -206,7 +235,7 @@ object NotificationPoster {
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            UPDATE_NOTIFICATION_ID,
+            NotificationIds.ID_UPDATE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -221,9 +250,122 @@ object NotificationPoster {
             .setContentIntent(pendingIntent)
             .build()
         return runCatching {
-            NotificationManagerCompat.from(context)
-                .notify(UPDATE_NOTIFICATION_ID, notification)
+            NotificationManagerCompat.from(context).notify(
+                NotificationIds.UPDATE_TAG,
+                NotificationIds.ID_UPDATE, notification
+            )
             PostResult.POSTED
         }.getOrDefault(PostResult.FAILED)
+    }
+
+    /** Cancel exactly one site notification (+ legacy untagged twin). */
+    fun cancelSite(context: Context, notificationId: Long) {
+        val manager = NotificationManagerCompat.from(context)
+        runCatching {
+            manager.cancel(
+                NotificationIds.siteTag(notificationId),
+                NotificationIds.ID_SITE
+            )
+        }
+        runCatching {
+            manager.cancel(NotificationIds.legacySiteId(notificationId))
+        }
+    }
+
+    fun cancelSummary(context: Context, websiteId: Long, accountId: Long) {
+        val manager = NotificationManagerCompat.from(context)
+        runCatching {
+            manager.cancel(
+                NotificationIds.summaryTag(websiteId, accountId),
+                NotificationIds.ID_SITE_SUMMARY
+            )
+        }
+        runCatching {
+            manager.cancel(NotificationIds.legacySummaryId(accountId))
+        }
+        recentByAccount.remove("$websiteId:$accountId")
+    }
+
+    /**
+     * Clear every site notification in the status bar for the given
+     * rows, plus their group summaries. Downloads, permission and
+     * update notifications are untouched.
+     */
+    fun cancelAllSite(
+        context: Context,
+        notifications: List<NotificationEntity>
+    ) {
+        notifications.forEach { cancelSite(context, it.id) }
+        notifications.map { it.websiteId to it.accountId }.distinct()
+            .forEach { (w, a) -> cancelSummary(context, w, a) }
+    }
+
+    fun cancelUpdate(context: Context) {
+        val manager = NotificationManagerCompat.from(context)
+        runCatching {
+            manager.cancel(
+                NotificationIds.UPDATE_TAG, NotificationIds.ID_UPDATE
+            )
+        }
+        runCatching { manager.cancel(NotificationIds.LEGACY_UPDATE_ID) }
+    }
+
+    private const val PERMISSION_CHANNEL_ID = "permission_requests"
+
+    /**
+     * Heads-up that a site is asking for camera/mic/location/
+     * notifications. Auto-expires after 60s and must be cancelled by
+     * the caller as soon as the user allows, denies or dismisses, so
+     * it never piles up in the shade after being answered.
+     */
+    fun postPermissionRequest(context: Context, key: String, label: String) {
+        if (!canPost(context)) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(
+                PERMISSION_CHANNEL_ID, "Permission requests",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Websites asking for camera, microphone, " +
+                    "location or notifications"
+            }
+        )
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context, NotificationIds.ID_PERMISSION, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(
+            context, PERMISSION_CHANNEL_ID
+        )
+            .setSmallIcon(R.drawable.ic_stat_shanev)
+            .setContentTitle("Permission requested")
+            .setContentText(label)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setTimeoutAfter(60_000)
+            .setContentIntent(pending)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(
+                NotificationIds.permissionTag(key),
+                NotificationIds.ID_PERMISSION, notification
+            )
+        }
+    }
+
+    fun cancelPermissionRequest(context: Context, key: String) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(
+                NotificationIds.permissionTag(key),
+                NotificationIds.ID_PERMISSION
+            )
+        }
     }
 }

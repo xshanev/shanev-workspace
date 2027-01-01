@@ -219,6 +219,14 @@ class MainActivity : FragmentActivity() {
                 continue
             }
             permissionInFlight = next
+            NotificationPoster.postPermissionRequest(
+                this,
+                "runtime:" + missing.joinToString(","),
+                "A website is asking for " +
+                    missing.joinToString(", ") {
+                        it.substringAfterLast('.').lowercase()
+                    }
+            )
             requestPermissions(missing.toTypedArray(), REQUEST_RUNTIME_PERMISSIONS)
             return
         }
@@ -283,6 +291,9 @@ class MainActivity : FragmentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
             REQUEST_NOTIFICATIONS -> {
+                NotificationPoster.cancelPermissionRequest(
+                    this, "notifications"
+                )
                 val callbacks = pendingNotificationResults.toList()
                 pendingNotificationResults.clear()
                 val granted = grantResults.firstOrNull() ==
@@ -292,6 +303,21 @@ class MainActivity : FragmentActivity() {
             REQUEST_RUNTIME_PERMISSIONS -> {
                 val pending = permissionInFlight
                 permissionInFlight = null
+                if (pending != null) {
+                    NotificationPoster.cancelPermissionRequest(
+                        this,
+                        "runtime:" + pending.permissions
+                            .filter {
+                                it in permissions.toList()
+                            }.joinToString(",")
+                    )
+                    // Also clear by full requested set, in case the
+                    // missing subset differed from what was asked.
+                    NotificationPoster.cancelPermissionRequest(
+                        this,
+                        "runtime:" + permissions.joinToString(",")
+                    )
+                }
                 if (pending != null) {
                     // Re-check instead of trusting grantResults alone:
                     // "Allow once" shows as granted now and denied
@@ -435,6 +461,13 @@ class MainActivity : FragmentActivity() {
         // Notification taps keep priority and their exact behaviour.
         val accountId = getLongExtra(NotificationPoster.EXTRA_ACCOUNT_ID, -1L)
         if (accountId > 0) {
+            // Opened from the status bar: remove that notification
+            // (autoCancel covers the tap; this covers OEMs that
+            // keep grouped summaries behind).
+            val nid = getLongExtra(
+                NotificationPoster.EXTRA_NOTIFICATION_ID, -1L
+            )
+            if (nid > 0) NotificationPoster.cancelSite(this@MainActivity, nid)
             return DeepLink(
                 accountId = accountId,
                 sourceUrl = getStringExtra(

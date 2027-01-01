@@ -81,6 +81,10 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteWebsite(website: WebsiteEntity) {
         viewModelScope.launch {
+            notifications.value.filter { it.websiteId == website.id }
+                .let {
+                    NotificationPoster.cancelAllSite(getApplication(), it)
+                }
             repository.deleteWebsite(website)
             NotificationPoster.deleteChannel(getApplication(), website.id)
         }
@@ -135,18 +139,29 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun markNotificationRead(id: Long) {
+        if (settings.value.clearNotificationAfterOpening) {
+            NotificationPoster.cancelSite(getApplication(), id)
+        }
         viewModelScope.launch { repository.markNotificationRead(id) }
     }
 
     fun markAllNotificationsRead() {
+        NotificationPoster.cancelAllSite(
+            getApplication(), notifications.value
+        )
         viewModelScope.launch { repository.markAllNotificationsRead() }
     }
 
     fun deleteNotification(notification: NotificationEntity) {
+        NotificationPoster.cancelSite(getApplication(), notification.id)
         viewModelScope.launch { repository.deleteNotification(notification) }
     }
 
     fun clearNotifications() {
+        // Clear all also clears the status bar, not just history.
+        NotificationPoster.cancelAllSite(
+            getApplication(), notifications.value
+        )
         viewModelScope.launch { repository.clearNotifications() }
     }
 

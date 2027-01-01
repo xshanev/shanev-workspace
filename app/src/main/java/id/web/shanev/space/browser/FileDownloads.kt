@@ -186,7 +186,10 @@ object FileDownloads {
                     )
                 )
             }
-            manager.notify(fileName.hashCode(), builder.build())
+            manager.notify(
+                "shanev:download-file:" + (uri?.toString() ?: fileName),
+                16, builder.build()
+            )
         }
     }
 

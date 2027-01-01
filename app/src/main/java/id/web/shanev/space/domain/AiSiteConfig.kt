@@ -33,7 +33,8 @@ object AiSiteConfig {
         "grok.com",
         "muse.ai",
         "gemini.google.com",
-        "perplexity.ai"
+        "perplexity.ai",
+        "deepseek.com"
     )
 
     fun isKnownAiHost(host: String?): Boolean {
@@ -59,6 +60,7 @@ object AiSiteConfig {
             matches("muse.ai") -> "https://muse.ai"
             matches("gemini.google.com") -> "https://gemini.google.com/usage"
             matches("perplexity.ai") -> "https://www.perplexity.ai/settings/account"
+            matches("deepseek.com") -> "https://chat.deepseek.com"
             else -> null
         }
     }
@@ -144,7 +146,7 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
         val START_SCRIPT: String = """
             (function() {
               var HOSTS = ['claude.ai','chatgpt.com','grok.com','muse.ai',
-                           'gemini.google.com','perplexity.ai'];
+                           'gemini.google.com','perplexity.ai','deepseek.com'];
               var host = location.hostname.toLowerCase().replace(/^www\./, '');
               var known = HOSTS.some(function(d) {
                 return host === d || host.endsWith('.' + d);
