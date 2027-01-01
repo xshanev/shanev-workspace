@@ -722,7 +722,28 @@ fun LinkPreviewSheet(
                                     ): Boolean {
                                         currentUrl =
                                             request.url.toString()
-                                        previewView?.loadUrl(currentUrl)
+                                        // Blob/data popup is preview
+                                        // by default: route through
+                                        // the shared intent gate
+                                        // (logs decision, records
+                                        // preview so the listener
+                                        // cannot auto-download)
+                                        // instead of loadUrl bypass.
+                                        val target = previewView
+                                        val handled = if (target != null) {
+                                            WebNavigation.handleScheme(
+                                                context, target,
+                                                request.url,
+                                                request.isForMainFrame,
+                                                request.hasGesture(),
+                                                request.isRedirect
+                                            )
+                                        } else false
+                                        if (!handled) {
+                                            previewView?.loadUrl(
+                                                currentUrl
+                                            )
+                                        }
                                         temp.destroy()
                                         return true
                                     }
@@ -736,7 +757,22 @@ fun LinkPreviewSheet(
                                             url != "about:blank"
                                         ) {
                                             currentUrl = url
-                                            previewView?.loadUrl(url)
+                                            val target = previewView
+                                            val handled =
+                                                if (target != null) {
+                                                    WebNavigation
+                                                        .handleScheme(
+                                                            context,
+                                                            target,
+                                                            android.net.Uri
+                                                                .parse(url),
+                                                            true, false,
+                                                            false
+                                                        )
+                                                } else false
+                                            if (!handled) {
+                                                previewView?.loadUrl(url)
+                                            }
                                             temp.destroy()
                                         }
                                     }

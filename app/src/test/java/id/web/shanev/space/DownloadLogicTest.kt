@@ -44,6 +44,24 @@ class DownloadLogicTest {
     }
 
     @Test
+    fun requestBlobGateRejectsPlainNavigation() {
+        // Device 20:50: blob navigation name=file reached
+        // requestBlob with no intent line and auto-downloaded.
+        assertFalse(DownloadLogic.isExplicitDownloadReason(
+            "navigation"))
+        assertFalse(DownloadLogic.isExplicitDownloadReason(
+            "plain-navigation"))
+        assertFalse(DownloadLogic.isExplicitDownloadReason(
+            "download-listener"))
+        assertFalse(DownloadLogic.isExplicitDownloadReason(null))
+        assertTrue(DownloadLogic.isExplicitDownloadReason(
+            "recent-explicit-download"))
+        assertTrue(DownloadLogic.isExplicitDownloadReason("retry"))
+        assertTrue(DownloadLogic.isExplicitDownloadReason(
+            "content-disposition-attachment"))
+    }
+
+    @Test
     fun blobIntentDownloadOnlyOnExplicitSignal() {
         val download = DownloadLogic.BlobIntent.DOWNLOAD
         assertEquals(download, DownloadLogic.classifyBlobIntent(

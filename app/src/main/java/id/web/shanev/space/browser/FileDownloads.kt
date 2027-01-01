@@ -228,10 +228,15 @@ object FileDownloads {
         if (decision.intent ==
             DownloadLogic.BlobIntent.DOWNLOAD
         ) {
-            // Consumed: one explicit tap, one download. Preview
-            // intent stays so a following DownloadListener for the
-            // same preview is suppressed, not auto-downloaded.
+            // Consumed: one explicit tap, one download.
             clearRecentIntent(view)
+        } else {
+            // Record plain main-frame blob navigation as preview
+            // intent: WebView may still fire DownloadListener when
+            // it cannot render the type inline, and that listener
+            // must not turn this preview into an auto-download
+            // (device 20:50 name=file attempts, no intent line).
+            recordIntent(view, decision.intent, decision.reason)
         }
         return decision
     }
@@ -328,6 +333,27 @@ object FileDownloads {
         view: WebView, url: String, name: String?,
         reason: String = "explicit-download"
     ) {
+        // Hard gate: only explicit reasons may start a blob
+        // download. Plain navigation/location/window-open and any
+        // unknown caller are preview by default and stop here,
+        // logged, instead of bypassing the classifier.
+        if (!DownloadLogic.isExplicitDownloadReason(reason)) {
+            logIntent(
+                DownloadLogic.IntentDecision(
+                    DownloadLogic.BlobIntent.PREVIEW,
+                    "plain-navigation"
+                ),
+                "request-blob-gate",
+                DownloadLogic.originOf(
+                    url.removePrefix("blob:")
+                )?.host ?: "page"
+            )
+            recordIntent(
+                view, DownloadLogic.BlobIntent.PREVIEW,
+                "plain-navigation"
+            )
+            return
+        }
         logIntent(
             DownloadLogic.IntentDecision(
                 DownloadLogic.BlobIntent.DOWNLOAD, reason
@@ -360,7 +386,7 @@ object FileDownloads {
                 "var n=${JSONObject.quote(name ?: "")};" +
                 "if(window.__shanevHasBlob&&" +
                 "window.__shanevHasBlob(u)){" +
-                "__shanevStartBlobDownload(u,n,'navigation');" +
+                "__shanevStartBlobDownload(u,n,'explicit-navigation');" +
                 "return 'started-registry';}" +
                 // Blob owned by a (cross-origin) iframe: main
                 // frame registry misses and fetch fails (device
@@ -373,7 +399,7 @@ object FileDownloads {
                 "if(window.__shanevQueryFramesForBlob)" +
                 "window.__shanevQueryFramesForBlob(u,n);" +
                 "setTimeout(function(){" +
-                "__shanevStartBlobDownload(u,n,'navigation');" +
+                "__shanevStartBlobDownload(u,n,'explicit-navigation');" +
                 "},1500);" +
                 "return 'started-query-frames';}" +
                 "return 'missing-capture';})()"
@@ -905,11 +931,23 @@ try{
   });
 }catch(e){}
 window.__shanevStartBlobDownload=function(url,name,via){
-  // Executor for an already-decided download. Hooks classify
-  // intent and log before calling this; save-picker/retry are
-  // explicit by construction and log here. A final download
-  // supersedes any remembered preview intent.
-  if(via==='save-picker'||via==='retry')
+  // Executor gate: plain navigation/location/window-open/iframe
+  // actions are preview unless a recent explicit download tap
+  // says otherwise. Hooks classify before calling, but no caller
+  // may bypass intent by invoking this executor directly.
+  if(via==='navigation'||via==='location'||
+      via==='window-open'||via==='iframe-src'){
+    var gate=classifyIntent({via:via});
+    recordDecision(gate,via,gate.intent==='preview'?1:-1);
+    if(gate.intent!=='download') return;
+    consumeRecentIfUsed(gate);
+  }
+  // save-picker/retry/explicit-navigation/iframe-query are
+  // explicit by construction (native already classified and
+  // logged) and log here. A final download supersedes any
+  // remembered preview intent.
+  if(via==='save-picker'||via==='retry'||
+      via==='explicit-navigation'||via==='iframe-query')
     recordDecision({intent:'download',reason:via},via,-1);
   else { lastIntent=null; try{ bridge.consumeIntent(); }catch(e){} }
   var registryBlob=blobs[url]||null;
@@ -1262,7 +1300,7 @@ try{
             href.indexOf('blob:')===0?'blob':'data',href,'',
             (blobs[href]&&blobs[href].size)||-1); }catch(e){}
           window.__shanevStartBlobDownload(
-            href,'','window-open');
+            href,'','explicit-navigation');
           return null;
         }
       }
@@ -1287,7 +1325,7 @@ try{
           if(decision.intent==='download'){
             consumeRecentIfUsed(decision);
             window.__shanevStartBlobDownload(
-              href,'','location');
+              href,'','explicit-navigation');
             return;
           }
         }
@@ -3217,7 +3255,30 @@ class FileDownloadBridge(
                 contentDisposition
             )
         FileDownloads.logIntent(
-            if (suppressForPreview) {
+            // Blob/data reaching the listener with no attachment and
+        // no recent explicit download tap is a preview WebView
+        // could not render inline, not a save request. Suppress
+        // it (logged) instead of auto-downloading; the site's
+        // explicit Save/Download control still downloads.
+        val suppressBlobNoExplicit =
+            (url.startsWith("blob:") || url.startsWith("data:")) &&
+            decision.reason == "download-listener"
+        if (suppressBlobNoExplicit) {
+            FileDownloads.logIntent(
+                DownloadLogic.IntentDecision(
+                    DownloadLogic.BlobIntent.PREVIEW,
+                    "listener-no-explicit-intent"
+                ),
+                "download-listener", hostOf(url), sourceLabel
+            )
+            log(
+                "diag",
+                "listener suppressed blob/data preview " +
+                    "mime=${mimeType ?: "?"}"
+            )
+            return
+        }
+        if (suppressForPreview) {
                 DownloadLogic.IntentDecision(
                     DownloadLogic.BlobIntent.PREVIEW,
                     "recent-preview"
@@ -3225,6 +3286,29 @@ class FileDownloadBridge(
             } else decision,
             "download-listener", hostOf(url), sourceLabel
         )
+        // Blob/data reaching the listener with no attachment and
+        // no recent explicit download tap is a preview WebView
+        // could not render inline, not a save request. Suppress
+        // it (logged) instead of auto-downloading; the site's
+        // explicit Save/Download control still downloads.
+        val suppressBlobNoExplicit =
+            (url.startsWith("blob:") || url.startsWith("data:")) &&
+            decision.reason == "download-listener"
+        if (suppressBlobNoExplicit) {
+            FileDownloads.logIntent(
+                DownloadLogic.IntentDecision(
+                    DownloadLogic.BlobIntent.PREVIEW,
+                    "listener-no-explicit-intent"
+                ),
+                "download-listener", hostOf(url), sourceLabel
+            )
+            log(
+                "diag",
+                "listener suppressed blob/data preview " +
+                    "mime=${mimeType ?: "?"}"
+            )
+            return
+        }
         if (suppressForPreview) {
             FileDownloads.clearRecentIntent(view)
             log(

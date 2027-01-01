@@ -147,6 +147,15 @@ object DownloadLogic {
         )
     }
 
+    /** Reasons allowed to start a blob download via requestBlob. */
+    fun isExplicitDownloadReason(reason: String?): Boolean =
+        reason in setOf(
+            "explicit-download", "recent-explicit-download",
+            "download-attribute", "explicit-label",
+            "content-disposition-attachment", "save-picker",
+            "retry", "user-choice"
+        )
+
     /** Final failure only when every expected strategy failed. */
     fun allStrategiesFailed(
         expected: Set<String>, failed: Set<String>,

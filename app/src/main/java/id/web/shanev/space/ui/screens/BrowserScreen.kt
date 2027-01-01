@@ -456,9 +456,15 @@ fun BrowserScreen(
                 webView?.loadUrl(action.url)
             is id.web.shanev.space.domain.AddressAction.External ->
                 webView?.let { view ->
-                    id.web.shanev.space.browser.WebNavigation.handleScheme(
-                        context, view, android.net.Uri.parse(action.uri)
-                    )
+                    val handled = id.web.shanev.space.browser
+                        .WebNavigation.handleScheme(
+                            context, view,
+                            android.net.Uri.parse(action.uri)
+                        )
+                    // Blob/data typed in the address bar is
+                    // preview: handleScheme logged it and
+                    // returned false, so display it.
+                    if (!handled) view.loadUrl(action.uri)
                 }
             is id.web.shanev.space.domain.AddressAction.Search ->
                 webView?.loadUrl(engine.searchUrl(action.query))
