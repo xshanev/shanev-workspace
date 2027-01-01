@@ -166,9 +166,6 @@ object PageErrors {
                 "This link type is not supported in the page view."
             code == -9 || "ERR_REDIRECT_LOOP" in desc ->
                 "The site redirected in a loop and never settled on a page."
-            code == -1 || "ERR_UNKNOWN" in desc ->
-                "Chromium reported a generic load failure without a specific " +
-                    "reason. Retry; if it repeats, copy the details."
             "ERR_NAME_NOT_RESOLVED" in desc || "ERR_DNS" in desc ->
                 "DNS could not resolve this hostname. The domain may not " +
                     "exist, or DNS/the network is failing."
@@ -186,6 +183,9 @@ object PageErrors {
                 "The network changed during loading (Wi-Fi/mobile switch)."
             "ERR_BLOCKED_BY_CLIENT" in desc ->
                 "The request was blocked on this device before it loaded."
+            code == -1 || "ERR_UNKNOWN" in desc ->
+                "Chromium reported a generic load failure without a specific " +
+                    "reason. Retry; if it repeats, copy the details."
             else ->
                 "The page failed to load for the reason Chromium reported above."
         }

@@ -124,11 +124,18 @@ fun parseChangelog(notes: String): Changelog {
         ).find(item) ?: Regex(
             "(?i)^($prefixWords)\\s*[:\\-]\\s*(.+)$"
         ).find(item)
+        val isBullet = line.startsWith("-") || line.startsWith("*") ||
+            line.startsWith("•")
         if (prefix != null) {
             add(kindFor(prefix.groupValues[1]) ?: current,
                 prefix.groupValues[2])
-        } else {
+        } else if (isBullet) {
             add(current, item)
+        } else {
+            // Plain prose outside a bullet is unclassified; it must not
+            // inherit the last heading (e.g. a stray line after a
+            // "[Removed] ..." prefix is not a Fixed item).
+            add(ChangelogKind.OTHER, item)
         }
     }
     val order = listOf(
