@@ -650,11 +650,15 @@ window.__shanevStartBlobDownload=function(url,name,via){
     knownSize,expected.join(',')); }
   catch(e){
     try{ bridge.diag('request-blob-threw',
-      String(e&&e.name||'error')); }catch(_){}
+      String((e&&e.name)||'error')+': '+
+      String((e&&e.message)||'')+' | '+
+      String((e&&e.stack)||'').split('\n').slice(0,3).join(' / '));
+    }catch(_){}
     return;
   }
   if(!id||id<=0){
-    bridge.diag('request-blob-deduped',location.host);
+    bridge.diag(id===-2?'request-blob-failed-native'
+      :'request-blob-deduped',location.host);
     return;
   }
   bridge.strategyDiag(id,'E','detected','via='+(via||'click'));
@@ -1290,8 +1294,16 @@ class FileDownloadBridge(
     private fun log(stage: String, detail: String) =
         AppLog.log("download", "$stage $detail")
 
+    // Bridge methods run on the JavaBridge thread: touching
+    // view.url there throws CalledFromWrongThreadException,
+    // which JS saw as a bare "Error" from requestBlobDownload
+    // AFTER the entry/diag were created but BEFORE the id
+    // returned, so no strategy ever started (device 20:00,
+    // 0 bytes, waiting timeout, every attempt). Derive the
+    // host from the blob URL itself: blob:https://host/id.
     private fun hostOf(url: String): String =
-        DownloadLogic.originOf(url)?.host ?: "page"
+        DownloadLogic.originOf(url.removePrefix("blob:"))
+            ?.host ?: "page"
 
     /**
      * Every download-ish anchor click, logged at detection time so
@@ -1305,7 +1317,7 @@ class FileDownloadBridge(
         log(
             "detected",
             "click kind=${kind ?: "anchor"} " +
-                "host=${hostOf(view.url ?: "")} name=$safeName"
+                "host=${hostOf(url ?: "")} name=$safeName"
         )
         // Immediate visible feedback (<300 ms): WAITING banner entry
         // before approval/streaming. Adopted by requestBlobDownload /
@@ -1318,8 +1330,9 @@ class FileDownloadBridge(
     /** Sanitised diagnostics from capture script (frame/worker/etc). */
     @JavascriptInterface
     fun diag(kind: String?, detail: String?) {
-        val safe = (detail ?: "").take(80)
-            .replace(Regex("[^A-Za-z0-9._: /-]"), "_")
+        val safe = (detail ?: "")
+            .take(if (kind == "request-blob-threw") 400 else 80)
+            .replace(Regex("[^A-Za-z0-9._: /|()=-]"), "_")
         val k = kind ?: "?"
         // Spam kinds (every shadow root / iframe / worker on
         // heavy pages) flooded the ring buffer and evicted the
@@ -1509,6 +1522,41 @@ class FileDownloadBridge(
     fun requestBlobDownload(
         url: String, suggestedName: String?, via: String?, size: Long,
         strategies: String?
+    ): Long = try {
+        requestBlobDownloadInner(url, suggestedName, via, size, strategies)
+    } catch (e: Throwable) {
+        // A native throw here reaches JS as a bare "Error" and
+        // kills every strategy before any byte moves (device
+        // 20:00). Log class+message+top frames, fail the entry
+        // clearly, return -2 so JS does not call it deduped.
+        val frames = e.stackTrace.take(4)
+            .joinToString(" / ") {
+                "${it.className.substringAfterLast('.')}." +
+                    "${it.methodName}:${it.lineNumber}"
+            }
+        log(
+            "failed",
+            "request-blob native-threw " +
+                "${e.javaClass.simpleName}: ${e.message} | $frames"
+        )
+        runCatching {
+            val entryId = DownloadStore.begin(
+                suggestedName?.takeIf { it.isNotBlank() } ?: "file",
+                sourceLabel, totalBytes = size,
+                waitingFor = "page to send the file"
+            )
+            DownloadStore.error(
+                entryId, "captured",
+                "Download could not start " +
+                    "(${e.javaClass.simpleName}). Tap Retry."
+            )
+        }
+        -2
+    }
+
+    private fun requestBlobDownloadInner(
+        url: String, suggestedName: String?, via: String?, size: Long,
+        strategies: String?
     ): Long {
         val now = System.currentTimeMillis()
         val previous = recentBlobUrls.put(url, now)
@@ -1600,7 +1648,7 @@ class FileDownloadBridge(
         log(
             "waiting",
             "blob id=$id via=${via ?: "click"} " +
-                "host=${hostOf(view.url ?: "")} size=$size " +
+                "host=${hostOf(url)} size=$size " +
                 "ask=${askBeforeDownload()}"
         )
         // Capture starts as soon as this call returns to JS,
