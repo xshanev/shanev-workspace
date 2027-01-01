@@ -235,10 +235,7 @@ fun LinkPreviewSheet(
                             }
                         }
                         WebViewSetup.configure(view, settings, desktopMode, profileId, websiteId)
-                        view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
-                        view.addJavascriptInterface(
-                            DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
-                        )
+                        DevToolsBridge.install(view, devToolsKey)
                         id.web.shanev.space.browser.WebCompat.install(
                             view, context,
                             id.web.shanev.space.browser
@@ -394,6 +391,7 @@ fun LinkPreviewSheet(
                                     currentUrl = url
                                 }
                                 WebViewSetup.flushCookies(profileId)
+                                DevToolsBridge.inject(view)
                                 id.web.shanev.space.browser.WebCompat
                                     .inject(view)
                                 id.web.shanev.space.browser.FileDownloads
@@ -1187,6 +1185,7 @@ fun DevToolsSheet(
                 }
                 1 -> {
                     var filter by remember { mutableStateOf("") }
+                    var typeFilter by remember { mutableStateOf("all") }
                     OutlinedTextField(
                         value = filter,
                         onValueChange = { filter = it },
@@ -1200,7 +1199,44 @@ fun DevToolsSheet(
                             unfocusedTextColor = palette.textPrimary
                         )
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(
+                            rememberScrollState()
+                        )
+                    ) {
+                        listOf(
+                            "all", "fetch", "xhr", "websocket", "document",
+                            "script", "style", "img", "font", "other"
+                        ).forEach { type ->
+                            val selected = typeFilter == type
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (selected) palette.accent
+                                        else palette.surfaceRaised
+                                    )
+                                    .clickable { typeFilter = type }
+                                    .padding(
+                                        horizontal = 12.dp, vertical = 6.dp
+                                    )
+                            ) {
+                                Text(
+                                    type,
+                                    style = MaterialTheme.typography
+                                        .labelMedium,
+                                    color = if (selected) {
+                                        androidx.compose.ui.graphics
+                                            .Color.White
+                                    } else {
+                                        palette.textSecondary
+                                    }
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
                             enabled = networkEntries.isNotEmpty(),
@@ -1248,10 +1284,17 @@ fun DevToolsSheet(
                             Text("Export HAR", color = palette.accent)
                         }
                     }
-                    val shown = networkEntries.filter {
-                        filter.isBlank() ||
-                            it.url.contains(filter, ignoreCase = true) ||
-                            it.method.contains(filter, ignoreCase = true)
+                    val shown = networkEntries.filter { entry ->
+                        (typeFilter == "all" ||
+                            entry.displayType == typeFilter) &&
+                            (filter.isBlank() ||
+                                entry.url.contains(filter, true) ||
+                                entry.method.contains(filter, true) ||
+                                entry.displayType.contains(filter, true) ||
+                                (entry.mimeType ?: "")
+                                    .contains(filter, true) ||
+                                (entry.statusCode?.toString() ?: "")
+                                    .contains(filter))
                     }.asReversed()
                     if (shown.isEmpty()) {
                         Text(
@@ -1295,7 +1338,14 @@ fun DevToolsSheet(
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         listOfNotNull(
-                                            entry.initiatorType,
+                                            entry.displayType,
+                                            if (entry.fromCache) "cache"
+                                            else null,
+                                            entry.protocol,
+                                            entry.error,
+                                            if (entry.frameCount > 0)
+                                                "${entry.frameCount} frames"
+                                            else null,
                                             entry.durationMs?.let { "${it}ms" },
                                             entry.transferSize?.let {
                                                 if (it >= 1024) {
@@ -1495,59 +1545,202 @@ fun DevToolsSheet(
         }
     }
     selectedEntry?.let { entry ->
+        var detailTab by remember(entry.id) { mutableIntStateOf(0) }
+        fun masked(name: String, value: String): String =
+            if (name.equals("Authorization", true) ||
+                name.equals("Cookie", true) ||
+                name.equals("Set-Cookie", true) ||
+                name.contains("token", true) ||
+                name.contains("api-key", true)
+            ) {
+                // Masked on screen; Copy as cURL/fetch/HAR include the
+                // real values like desktop DevTools -- treat as secrets.
+                value.take(12) + "… (" + value.length + " chars)"
+            } else value
+        @Composable
+        fun mono(text: String) {
+            Text(
+                text, style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = palette.textPrimary,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+        }
+        @Composable
+        fun section(title: String) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                title, style = MaterialTheme.typography.labelLarge,
+                color = palette.textSecondary
+            )
+            Spacer(Modifier.height(4.dp))
+        }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { selectedEntry = null },
             containerColor = palette.surfaceRaised,
             shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
-                    "${entry.method} ${entry.statusCode ?: ""}".trim(),
+                    "${entry.method} ${entry.statusCode ?: ""} " +
+                        entry.displayType,
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.textPrimary
                 )
             },
             text = {
-                Column(
-                    modifier = Modifier
-                        .height(420.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        entry.url,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = palette.textPrimary
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "Request headers",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.textSecondary
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    if (entry.requestHeaders.isEmpty()) {
-                        Text(
-                            "(none captured)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary
+                Column(modifier = Modifier.height(480.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(
+                            rememberScrollState()
                         )
+                    ) {
+                        listOf(
+                            "Headers", "Payload", "Preview", "Response",
+                            "Timing"
+                        ).forEachIndexed { index, label ->
+                            val selected = detailTab == index
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (selected) palette.accent
+                                        else palette.surface
+                                    )
+                                    .clickable { detailTab = index }
+                                    .padding(
+                                        horizontal = 12.dp, vertical = 6.dp
+                                    )
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography
+                                        .labelMedium,
+                                    color = if (selected) {
+                                        androidx.compose.ui.graphics
+                                            .Color.White
+                                    } else palette.textSecondary
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
                     }
-                    entry.requestHeaders.forEach { (name, value) ->
-                        Text(
-                            "$name: $value",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = palette.textPrimary,
-                            modifier = Modifier.padding(vertical = 2.dp)
-                        )
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        when (detailTab) {
+                            0 -> {
+                                mono(entry.url)
+                                section("General")
+                                mono("Status: ${entry.statusCode ?: "…"} " +
+                                    (entry.statusText ?: ""))
+                                mono("Type: ${entry.displayType}" +
+                                    (entry.mimeType?.let { " · $it" } ?: ""))
+                                mono("Protocol: ${entry.protocol ?: "-"}")
+                                mono("Cache: " +
+                                    if (entry.fromCache) "from cache"
+                                    else "network")
+                                entry.error?.let { mono("Error: $it") }
+                                section("Request headers")
+                                if (entry.requestHeaders.isEmpty()) {
+                                    mono("(none captured)")
+                                }
+                                entry.requestHeaders.forEach { (n, v) ->
+                                    mono("$n: ${masked(n, v)}")
+                                }
+                                section("Response headers")
+                                if (entry.responseHeaders.isEmpty()) {
+                                    mono("(not captured for this type)")
+                                }
+                                entry.responseHeaders.forEach { (n, v) ->
+                                    mono("$n: ${masked(n, v)}")
+                                }
+                                section("Initiator")
+                                mono(entry.initiatorStack
+                                    ?: entry.initiatorType ?: "-")
+                            }
+                            1 -> {
+                                val query = entry.url
+                                    .substringAfter('?', "")
+                                    .substringBefore('#')
+                                if (query.isNotBlank()) {
+                                    section("Query string")
+                                    query.split('&').forEach {
+                                        mono(it.replace('=', ' '))
+                                    }
+                                }
+                                section("Request payload")
+                                mono(entry.requestBody
+                                    ?: "(no payload captured)")
+                                if (entry.requestTruncated) {
+                                    mono("… truncated at 32K chars")
+                                }
+                            }
+                            2 -> {
+                                section("Preview")
+                                val body = entry.responseBody
+                                mono(when {
+                                    body == null ->
+                                        "(no response body captured)"
+                                    body.trimStart().startsWith("{") ||
+                                        body.trimStart().startsWith("[") ->
+                                        runCatching {
+                                            org.json.JSONObject(body)
+                                                .toString(2)
+                                        }.getOrElse {
+                                            runCatching {
+                                                org.json.JSONArray(body)
+                                                    .toString(2)
+                                            }.getOrElse { body }
+                                        }
+                                    else -> body
+                                })
+                                if (entry.frames.isNotEmpty()) {
+                                    section("WebSocket frames")
+                                    synchronized(entry.frames) {
+                                        entry.frames.toList()
+                                    }.forEach { mono(it) }
+                                }
+                            }
+                            3 -> {
+                                section("Response")
+                                mono(entry.responseBody
+                                    ?: "(no response body captured)")
+                                if (entry.responseTruncated) {
+                                    mono("… truncated at 32K chars")
+                                }
+                            }
+                            else -> {
+                                section("Timing")
+                                mono("Duration: " +
+                                    (entry.durationMs?.let { "${it}ms" }
+                                        ?: "-"))
+                                mono("Transfer: " +
+                                    (entry.transferSize?.let { "${it} B" }
+                                        ?: "-"))
+                                mono("Encoded: " +
+                                    (entry.encodedSize?.let { "${it} B" }
+                                        ?: "-"))
+                                mono("Decoded: " +
+                                    (entry.decodedSize?.let { "${it} B" }
+                                        ?: "-"))
+                                entry.timingDetail?.let {
+                                    section("Phases (ms)")
+                                    mono(it)
+                                }
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(14.dp))
                     listOf(
                         "Copy as cURL" to NetworkExport.asCurl(entry),
                         "Copy as fetch" to NetworkExport.asFetch(entry),
-                        "Copy URL" to entry.url
+                        "Copy URL" to entry.url,
+                        "Copy response" to (entry.responseBody ?: "")
                     ).forEach { (label, text) ->
                         TextButton(
+                            enabled = text.isNotEmpty(),
                             onClick = {
                                 val clipboard = context.getSystemService(
                                     ClipboardManager::class.java
@@ -1556,14 +1749,14 @@ fun DevToolsSheet(
                                     ClipData.newPlainText(label, text)
                                 )
                                 Toast.makeText(
-                                    context, "$label copied", Toast.LENGTH_SHORT
+                                    context, "$label copied",
+                                    Toast.LENGTH_SHORT
                                 ).show()
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                label,
-                                color = palette.accent,
+                                label, color = palette.accent,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

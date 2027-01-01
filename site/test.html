@@ -42,6 +42,12 @@ baris <b>[download] detected</b>.</p>
 <button id="mic">9. Mikrofon (getUserMedia audio)</button>
 <button id="cam">10. Kamera + mikrofon</button>
 
+<button id="winopen">11. window.open(blob:)</button>
+<button id="dispatch">12. dispatchEvent klik anchor detached</button>
+<button id="shadow">13. Anchor blob di shadow DOM tertutup</button>
+<button id="iframe">14. Blob dari iframe (srcdoc)</button>
+<div id="shadowhost"></div>
+<iframe id="frame" style="display:none"></iframe>
 <div id="log">hasil tampil di sini…</div>
 
 <script>
@@ -119,6 +125,39 @@ document.getElementById('cam').onclick=async function(){
     log('kamera+mikrofon OK');
     s.getTracks().forEach(function(t){t.stop();});
   }catch(e){log('kamera+mikrofon error: '+e.name+' '+e.message);}
+};
+document.getElementById('winopen').onclick=function(){
+  var url=URL.createObjectURL(new Blob(['window open blob'],
+    {type:'text/plain'}));
+  window.open(url); log('window.open blob diklik');
+};
+document.getElementById('dispatch').onclick=function(){
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['dispatch blob'],
+    {type:'text/plain'}));
+  a.download='dispatch.txt';
+  a.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+  URL.revokeObjectURL(a.href); log('dispatch diklik');
+};
+(function(){
+  var root=document.getElementById('shadowhost')
+    .attachShadow({mode:'closed'});
+  root.innerHTML='<button style="width:100%;padding:14px">anchor shadow</button>';
+  root.querySelector('button').onclick=function(){
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob(['shadow blob'],
+      {type:'text/plain'}));
+    a.download='shadow.txt'; root.appendChild(a); a.click();
+    URL.revokeObjectURL(a.href); log('shadow diklik');
+  };
+})();
+document.getElementById('iframe').onclick=function(){
+  var f=document.getElementById('frame');
+  f.srcdoc='<script>var a=document.createElement("a");'+
+    'a.href=URL.createObjectURL(new Blob(["iframe blob"],'+
+    '{type:"text/plain"}));a.download="iframe.txt";a.click();'+
+    'URL.revokeObjectURL(a.href);<\/script>';
+  log('iframe blob diklik');
 };
 </script>
 </body>

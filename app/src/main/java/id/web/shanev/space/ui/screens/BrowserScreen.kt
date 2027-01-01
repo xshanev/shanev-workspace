@@ -141,6 +141,7 @@ fun BrowserScreen(
     var canGoForward by remember { mutableStateOf(false) }
     var desktopMode by remember { mutableStateOf(settings.desktopSiteByDefault) }
     var showMore by remember { mutableStateOf(false) }
+    var showFind by remember { mutableStateOf(false) }
     var showDevTools by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var previewUrl by remember { mutableStateOf<String?>(null) }
@@ -296,6 +297,12 @@ fun BrowserScreen(
             )
         }
 
+        if (showFind) {
+            id.web.shanev.space.ui.components.FindInPageBar(
+                webView = webView,
+                onClose = { showFind = false }
+            )
+        }
         Box(modifier = Modifier.weight(1f)) {
           androidx.compose.runtime.key(recreateCounter) {
             AndroidView(
@@ -640,6 +647,7 @@ fun BrowserScreen(
                             )
                             // Bridges before transport load; see
                             // WebsiteViewer popup.
+                            DevToolsBridge.install(temp, devToolsKey)
                             id.web.shanev.space.browser.WebCompat
                                 .install(temp, context)
                             id.web.shanev.space.browser.FileDownloads
@@ -712,10 +720,7 @@ fun BrowserScreen(
                             return true
                         }
                     }
-                    view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
-                    view.addJavascriptInterface(
-                        DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
-                    )
+                    DevToolsBridge.install(view, devToolsKey)
                     id.web.shanev.space.browser.WebCompat.install(
                         view, context,
                         id.web.shanev.space.browser.WebCompatCallbacks(
@@ -1451,6 +1456,10 @@ fun BrowserScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(12.dp))
+                BrowserMenuRow(R.drawable.ic_search, "Find in page") {
+                    showMore = false
+                    showFind = true
+                }
                 BrowserMenuRow(R.drawable.ic_house, "Home") {
                     showMore = false
                     goHome()

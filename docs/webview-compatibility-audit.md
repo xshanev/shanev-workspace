@@ -294,3 +294,87 @@ recorded (FormData with files, streams) fall back to blob capture or
 plain GET. Not yet verified on a physical device; JS capture verified
 by Node harness, metadata logic by unit tests. Test page:
 `docs/test-pages/file-handling.html`.
+
+## DevTools Network capture
+
+Document-start page-side wrap captures fetch/XHR/WebSocket/sendBeacon
+(method, URL, request/response headers, capped payload and textual
+response preview from clones, timing, initiator stack, WebSocket
+frames) and Resource Timing covers subresources/bundles (transfer,
+encoded/decoded size, protocol, cache, phase timings). Native
+`shouldInterceptRequest` only observes and returns null, merging into
+the JS-captured row, so module/worker/WASM/service-worker loading and
+HTTP caching run through the real Chromium pipeline untouched.
+Payloads live only in DevTools memory (500 entries, 32K chars/body,
+50 frames/entry), are masked for Authorization/Cookie/token headers
+on screen, and are included in Copy-as-cURL/fetch/HAR like desktop
+DevTools -- treat exports as credentials. Limits: response bodies of
+navigation and non-fetch subresource requests cannot be read by
+WebView without a proxy; binary and `text/event-stream` bodies are
+labelled, not buffered; requests made inside Workers/Service Workers
+are visible only via Resource Timing/native intercept, without
+payload.
+
+## Deep compatibility research (2027-01-01, second round)
+
+Sources: Android/Chromium/MDN documentation and GitHub/Chromium
+issues. WebView is Blink without a browser shell: rendering, JS and
+networking are native; browser UI (tabs, install, push, permission
+prompts, error pages, find bar) must be built by the app.
+
+### Newly implemented from this round
+
+- **Find in page**: native `findAllAsync`/`findNext`/`clearMatches`
+  with a shared find bar (match count, prev/next) in the account
+  viewer and Browser tab More menus.
+- **Autofill / password managers**: WebViews are now marked
+  `IMPORTANT_FOR_AUTOFILL_YES` (all surfaces construct with an
+  Activity context), so the system autofill service can offer
+  credentials for HTML forms with autocomplete attributes.
+- **Client Hints consistency**: `setUserAgentMetadata` now matches
+  the custom UA (brand/major version, mobile, platform, Pixel 8
+  model). Changing only the UA string left `Sec-CH-UA` and
+  `navigator.userAgentData` exposing the real device, an
+  inconsistency bot checks flag.
+- **prefers-color-scheme**: app theme declares `isLightTheme=false`
+  explicitly; WebView derives the media query from that attribute,
+  so pages see dark matching the dark-first app.
+
+### Verified native (no app code needed)
+
+Navigation/redirects/SPA history, cookies (third-party per-WebView
+flag already set), localStorage/IndexedDB/Cache Storage
+(domStorage on), HTTP cache, service worker fetch/offline shell,
+WebSocket/SSE/streaming fetch, CSP/CORS/iframe sandbox enforcement,
+view transitions (WebView 111+/126+), WebGL/WebGPU/WASM/workers,
+media codecs/autoplay (gesture requirement off), Widevine DRM via
+protected-media permission, zoom/viewport/text autosizing,
+keyboard resize (adjustResize + imePadding).
+
+### Hard platform limits (documented, not faked)
+
+- ProxyController is process-global: one proxy for all WebViews,
+  never per-account simultaneously.
+- `shouldInterceptRequest` never exposes request bodies; POST
+  downloads use the recorded-request replay instead.
+- Storage Access API (`document.requestStorageAccess`) is not
+  implemented in Android WebView; third-party cookies on is the
+  broader workaround already in place.
+- No Web Push, Notification API shell, PWA install/WebAPK,
+  beforeinstallprompt, Payment Request handler, FedCM, Web
+  Bluetooth/USB/HID/Serial/XR/NFC, getDisplayMedia stream, Chrome
+  extensions, or cookie/storage sharing with Chrome.
+- Speculation-rules prerender and back-forward cache are
+  experimental opt-ins in AndroidX WebKit; not enabled, sites must
+  not depend on them here.
+- A site's Permissions-Policy/CSP headers cannot be rewritten;
+  unrecognized-feature warnings are the site's own header noise.
+- Background WebSocket/SSE dies with the process; no push channel
+  exists to wake it.
+- Payment Request is opt-in enabled where WebView 137+ supports it
+  (`setPaymentRequestEnabled` + PAY queries intents); Google Pay
+  additionally needs Play Services and production approval, and
+  Secure Payment Confirmation is unavailable in WebView.
+- Widevine in WebView is L3 only: HD DRM content may be reduced or
+  refused even on L1 devices.
+- SharedWorker is disabled in WebView; sites must fall back.

@@ -5,5 +5,8 @@
         <item name="android:statusBarColor">#050507</item>
         <item name="android:navigationBarColor">#050507</item>
         <item name="android:windowLightStatusBar">false</item>
+        <!-- WebView derives prefers-color-scheme from isLightTheme;
+             Shanev Space is dark-first, so pages must see dark. -->
+        <item name="android:isLightTheme">false</item>
     </style>
 </resources>

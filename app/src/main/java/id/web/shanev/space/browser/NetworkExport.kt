@@ -35,6 +35,9 @@ object NetworkExport {
             builder.append(" \\\n  -H ")
                 .append(shellQuote("$name: $value"))
         }
+        entry.requestBody?.takeIf { it.isNotEmpty() }?.let { body ->
+            builder.append(" \\\n  --data-raw ").append(shellQuote(body))
+        }
         builder.append(" \\\n  --compressed")
         return builder.toString()
     }
@@ -52,6 +55,8 @@ object NetworkExport {
             $headers
               },
               "method": ${JSONObject.quote(entry.method.uppercase())},
+              ${entry.requestBody?.takeIf { it.isNotEmpty() }
+                  ?.let { "\"body\": " + JSONObject.quote(it) + "," } ?: ""}
               "credentials": "include"
             });
         """.trimIndent()
@@ -104,25 +109,60 @@ object NetworkExport {
                             .put("headers", requestHeaders)
                             .put("queryString", query)
                             .put("headersSize", -1)
-                            .put("bodySize", -1)
+                            .put("bodySize",
+                                entry.requestBody?.length ?: -1)
+                            .apply {
+                                entry.requestBody?.let { body ->
+                                    put("postData", JSONObject()
+                                        .put("mimeType",
+                                            entry.requestHeaders.entries
+                                                .firstOrNull {
+                                                    it.key.equals(
+                                                        "Content-Type", true)
+                                                }?.value ?: "")
+                                        .put("text", body))
+                                }
+                            }
                     )
                     .put(
                         "response", JSONObject()
                             .put("status", entry.statusCode ?: 0)
-                            .put("statusText", "")
-                            .put("httpVersion", "HTTP/1.1")
+                            .put("statusText", entry.statusText ?: "")
+                            .put("httpVersion",
+                                entry.protocol ?: "HTTP/1.1")
                             .put("cookies", JSONArray())
-                            .put("headers", JSONArray())
+                            .put("headers", JSONArray().apply {
+                                entry.responseHeaders.forEach { (n, v) ->
+                                    put(JSONObject().put("name", n)
+                                        .put("value", v))
+                                }
+                            })
                             .put(
                                 "content", JSONObject()
-                                    .put("size", entry.transferSize ?: 0)
-                                    .put("mimeType", "")
+                                    .put("size",
+                                        entry.decodedSize
+                                            ?: entry.transferSize ?: 0)
+                                    .put("compression",
+                                        if (entry.decodedSize != null &&
+                                            entry.encodedSize != null)
+                                            entry.decodedSize!! -
+                                                entry.encodedSize!!
+                                        else 0)
+                                    .put("mimeType", entry.mimeType ?: "")
+                                    .apply {
+                                        entry.responseBody?.let {
+                                            put("text", it)
+                                        }
+                                    }
                             )
                             .put("redirectURL", "")
                             .put("headersSize", -1)
                             .put("bodySize", entry.transferSize ?: -1)
                     )
-                    .put("cache", JSONObject())
+                    .put("cache", if (entry.fromCache) JSONObject()
+                        .put("afterRequest", JSONObject()
+                            .put("comment", "served from cache"))
+                        else JSONObject())
                     .put(
                         "timings", JSONObject()
                             .put("send", 0)
@@ -130,6 +170,11 @@ object NetworkExport {
                             .put("receive", 0)
                     )
                     .put("_initiatorType", entry.initiatorType ?: "")
+                    .put("_resourceType", entry.displayType)
+                    .put("_fromCache", entry.fromCache)
+                    .put("_timingDetail", entry.timingDetail ?: "")
+                    .put("_initiatorStack", entry.initiatorStack ?: "")
+                    .put("_error", entry.error ?: "")
                     .put("_isMainFrame", entry.isMainFrame)
             )
         }

@@ -23,6 +23,10 @@ class ShanevApp : Application() {
         super.onCreate()
 
         AppLog.init(this)
+        // Arm the periodic background update check immediately, not
+        // after the settings read below; KEEP policy makes repeat
+        // calls on every start harmless (no clock reset).
+        runCatching { UpdateCheckWorker.schedule(this) }
         AppLog.log("app", "start ${BuildConfig.VERSION_NAME}")
 
         // Record the last crash so it can be shown in Settings instead of
@@ -84,9 +88,6 @@ class ShanevApp : Application() {
                 this@ShanevApp,
                 settings.pollingIntervalMinutes
             )
-            // Background update check every 15 min: one system
-            // notification per version, app open or not.
-            UpdateCheckWorker.schedule(this@ShanevApp)
             // Start the proxy as early as possible when the user left
             // it on. Pages opened in the first seconds, before Mihomo is
             // ready and the proxy override is installed, can still load

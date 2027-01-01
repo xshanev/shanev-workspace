@@ -27,6 +27,9 @@ import id.web.shanev.space.domain.UserAgents
  */
 object WebViewSetup {
 
+    @Volatile
+    private var serviceWorkerClientSet = false
+
     val DESKTOP_UA: String =
         UserAgentPreset.CHROME_DESKTOP.userAgent!!
 
@@ -98,12 +101,28 @@ object WebViewSetup {
         view.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
         view.isFocusable = true
         view.isFocusableInTouchMode = true
+        // Android Autofill / password managers only offer to fill
+        // WebView forms when the view is marked important for
+        // autofill (and constructed with an Activity context, which
+        // all surfaces do). Without this, login fields never trigger
+        // the system autofill prompt.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            view.importantForAutofill =
+                android.view.View.IMPORTANT_FOR_AUTOFILL_YES
+        }
         view.scrollBarStyle = android.view.View.SCROLLBARS_INSIDE_OVERLAY
         view.overScrollMode = android.view.View.OVER_SCROLL_IF_CONTENT_SCROLLS
         view.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
             domStorageEnabled = true
             databaseEnabled = true
+            // HTTP cache exactly like a browser: LOAD_DEFAULT honours
+            // Cache-Control/ETag, so hashed JS/CSS bundles, module
+            // graphs, WASM and fonts are reused instead of refetched.
+            // Nothing intercepts or rewrites subresource responses
+            // (shouldInterceptRequest only observes and returns null),
+            // so module CORS, workers and service workers see the
+            // real network pipeline.
             cacheMode = WebSettings.LOAD_DEFAULT
             loadsImagesAutomatically = true
             blockNetworkImage = false
@@ -164,6 +183,68 @@ object WebViewSetup {
                 )
             }
         }
+        // Client Hints must match the custom UA: setUserAgentString
+        // alone leaves Sec-CH-UA / navigator.userAgentData exposing
+        // the real device model and WebView brand, which sites use
+        // for bot checks and fingerprinting.
+        if (WebViewFeature.isFeatureSupported(
+                WebViewFeature.USER_AGENT_METADATA
+            )
+        ) {
+            runCatching {
+                val ua = view.settings.userAgentString ?: ""
+                val chromeMajor = Regex("Chrome/(\\d+)")
+                    .find(ua)?.groupValues?.get(1)
+                val builder = androidx.webkit.UserAgentMetadata.Builder()
+                    .setMobile(ua.contains("Mobile"))
+                    .setPlatform(
+                        when {
+                            ua.contains("Android") -> "Android"
+                            ua.contains("iPhone") -> "iOS"
+                            else -> "Linux"
+                        }
+                    )
+                if (ua.contains("Pixel 8")) {
+                    builder.setModel("Pixel 8")
+                        .setPlatformVersion("14.0.0")
+                }
+                if (chromeMajor != null) {
+                    builder.setBrandVersionList(
+                        listOf(
+                            androidx.webkit.UserAgentMetadata
+                                .BrandVersion.Builder()
+                                .setBrand("Google Chrome")
+                                .setMajorVersion(chromeMajor)
+                                .setFullVersion("$chromeMajor.0.0.0")
+                                .build(),
+                            androidx.webkit.UserAgentMetadata
+                                .BrandVersion.Builder()
+                                .setBrand("Chromium")
+                                .setMajorVersion(chromeMajor)
+                                .setFullVersion("$chromeMajor.0.0.0")
+                                .build()
+                        )
+                    )
+                }
+                WebSettingsCompat.setUserAgentMetadata(
+                    view.settings, builder.build()
+                )
+            }
+        }
+        // Payment Request API (WebView 137+): opt-in via AndroidX
+        // WebKit; manifest declares the PAY queries intents payment
+        // handlers answer. Secure Payment Confirmation stays
+        // unavailable in WebView.
+        if (WebViewFeature.isFeatureSupported(
+                WebViewFeature.PAYMENT_REQUEST
+            )
+        ) {
+            runCatching {
+                WebSettingsCompat.setPaymentRequestEnabled(
+                    view.settings, true
+                )
+            }
+        }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)
         }
@@ -184,9 +265,16 @@ object WebViewSetup {
         }
         // Allow service workers (many AI app shells register one for the
         // session/token refresh); default client = network passthrough.
-        runCatching {
-            android.webkit.ServiceWorkerController.getInstance()
-                .setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() {})
+        // Set once: re-setting the client on every configure could
+        // disturb a controlling service worker mid-session.
+        if (!serviceWorkerClientSet) {
+            serviceWorkerClientSet = true
+            runCatching {
+                android.webkit.ServiceWorkerController.getInstance()
+                    .setServiceWorkerClient(
+                        object : android.webkit.ServiceWorkerClient() {}
+                    )
+            }
         }
     }
 }

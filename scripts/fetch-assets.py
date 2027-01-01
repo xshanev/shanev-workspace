@@ -115,7 +115,7 @@ def build_icons() -> None:
     # In-app logo (About sheet).
     assets = ROOT / "app" / "src" / "main" / "assets"
     assets.mkdir(parents=True, exist_ok=True)
-    logo.resize((512, 512), Image.LANCZOS).save(
+    logo.resize((256, 256), Image.LANCZOS).save(
         assets / "logo.png", optimize=True
     )
     print("Launcher icons generated from logo artwork.")
@@ -159,6 +159,24 @@ def main() -> int:
             axes = dict(extra_axes)
             axes["wght"] = weight
             instantiateVariableFont(font, axes, inplace=True)
+            # Subset to Latin + symbols the UI uses (web content uses
+            # system fonts, not these) and pin timestamps so font
+            # entries are byte-identical between CI builds. That
+            # halves font size and keeps delta updates small.
+            from fontTools import subset as ft_subset
+            ranges = [(0, 0x24F), (0x2000, 0x214F), (0x2190, 0x22FF),
+                      (0x25A0, 0x27BF), (0xFE00, 0xFEFF)]
+            unicodes = [c for a, b in ranges for c in range(a, b + 1)]
+            options = ft_subset.Options(
+                layout_features="*", name_IDs="*",
+                notdef_outline=True, recalc_bounds=True)
+            subsetter = ft_subset.Subsetter(options)
+            subsetter.populate(unicodes=unicodes)
+            subsetter.subset(font)
+            font.recalcTimestamp = False
+            if "head" in font:
+                font["head"].created = 2082844800
+                font["head"].modified = 2082844800
             font.save(target)
             print(f"  wrote {target.relative_to(ROOT)}")
     return 0

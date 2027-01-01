@@ -30,8 +30,18 @@ data class AppUpdate(
     val versionName: String,
     val releaseNotes: String,
     val apkUrl: String,
-    val apkSizeBytes: Long
-)
+    val apkSizeBytes: Long,
+    val deltaUrl: String? = null,
+    val deltaSizeBytes: Long = 0
+) {
+    /** Bytes the user actually downloads (delta when available). */
+    val downloadSizeBytes: Long
+        get() = if (deltaUrl != null && deltaSizeBytes > 0) {
+            deltaSizeBytes
+        } else {
+            apkSizeBytes
+        }
+}
 
 /**
  * In-app updates from GitHub Releases. The repository must be public for
@@ -43,13 +53,27 @@ object UpdateChecker {
         "https://api.github.com/repos/xshanev/shanev-workspace/releases/latest"
 
     suspend fun check(currentVersion: String): AppUpdate? =
+        checkDetailed(currentVersion).getOrNull()
+
+    /**
+     * Like [check] but distinguishes "no update" (success, null)
+     * from "check failed" (failure), so the background worker can
+     * retry instead of silently giving up until the next period.
+     * GitHub's unauthenticated API is rate-limited per IP, so a
+     * 403/429 here is a real, retryable outcome.
+     */
+    suspend fun checkDetailed(
+        currentVersion: String
+    ): Result<AppUpdate?> = runCatching {
         withContext(Dispatchers.IO) {
             val connection = URL(RELEASES_API).openConnection() as HttpURLConnection
             connection.setRequestProperty("Accept", "application/vnd.github+json")
             connection.setRequestProperty("User-Agent", "ShanevSpace")
             connection.connectTimeout = 10_000
             connection.readTimeout = 10_000
-            if (connection.responseCode != 200) return@withContext null
+            if (connection.responseCode != 200) {
+                error("GitHub releases HTTP ${connection.responseCode}")
+            }
             val json = JSONObject(
                 connection.inputStream.bufferedReader().readText()
             )
@@ -58,19 +82,54 @@ object UpdateChecker {
                 return@withContext null
             }
             val assets = json.optJSONArray("assets") ?: return@withContext null
+            var apk: AppUpdate? = null
+            var deltaUrl: String? = null
+            var deltaSize = 0L
+            // Delta asset naming: shanev-space-v<new>-from-<current>.delta
+            val deltaSuffix = "-from-$currentVersion.delta"
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
                 val name = asset.optString("name")
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    return@withContext AppUpdate(
+                when {
+                    name.endsWith(".apk", ignoreCase = true) -> apk = AppUpdate(
                         versionName = tag,
                         releaseNotes = json.optString("body"),
                         apkUrl = asset.optString("browser_download_url"),
                         apkSizeBytes = asset.optLong("size")
                     )
+                    name.endsWith(deltaSuffix, ignoreCase = true) -> {
+                        deltaUrl = asset.optString("browser_download_url")
+                        deltaSize = asset.optLong("size")
+                    }
                 }
             }
-            null
+            apk?.copy(deltaUrl = deltaUrl, deltaSizeBytes = deltaSize)
+        }
+    }
+
+    /**
+     * Release notes for an already-installed version (What's New),
+     * from its GitHub tag. Null when offline or the tag is unknown;
+     * the caller falls back to cached or local text.
+     */
+    suspend fun fetchReleaseNotes(versionName: String): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = "https://api.github.com/repos/xshanev/" +
+                    "shanev-workspace/releases/tags/v$versionName"
+                val connection =
+                    URL(url).openConnection() as HttpURLConnection
+                connection.setRequestProperty(
+                    "Accept", "application/vnd.github+json"
+                )
+                connection.setRequestProperty("User-Agent", "ShanevSpace")
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 10_000
+                if (connection.responseCode != 200) return@runCatching null
+                JSONObject(
+                    connection.inputStream.bufferedReader().readText()
+                ).optString("body").takeIf { it.isNotBlank() }
+            }.getOrNull()
         }
 
     internal fun isNewer(candidate: String, current: String): Boolean {
@@ -156,7 +215,7 @@ object UpdateChecker {
                     .build()
                 val call = client.newCall(
                     Request.Builder()
-                        .url(update.apkUrl)
+                        .url(update.deltaUrl ?: update.apkUrl)
                         .header("User-Agent", "ShanevSpace")
                         .build()
                 )
@@ -168,7 +227,7 @@ object UpdateChecker {
                     val body = response.body
                         ?: error("Download failed (empty response)")
                     val total = body.contentLength()
-                        .takeIf { it > 0 } ?: update.apkSizeBytes
+                        .takeIf { it > 0 } ?: update.downloadSizeBytes
                     var downloaded = 0L
                     var lastReportAt = System.currentTimeMillis()
                     var lastReportBytes = 0L
@@ -214,8 +273,18 @@ object UpdateChecker {
                     )
                 }
                 if (apkFile.exists()) apkFile.delete()
-                check(partFile.renameTo(apkFile)) {
-                    "Could not prepare the downloaded APK"
+                if (update.deltaUrl != null) {
+                    // Reconstruct the byte-identical APK from the
+                    // installed one; hash-verified inside assemble().
+                    val installed = File(
+                        appContext.applicationInfo.sourceDir
+                    )
+                    DeltaUpdate.assemble(installed, partFile, apkFile)
+                    partFile.delete()
+                } else {
+                    check(partFile.renameTo(apkFile)) {
+                        "Could not prepare the downloaded APK"
+                    }
                 }
                 val uri = FileProvider.getUriForFile(
                     appContext,
@@ -234,6 +303,17 @@ object UpdateChecker {
             activeCall = null
             if (result.isFailure) {
                 val failure = result.exceptionOrNull()
+                if (update.deltaUrl != null &&
+                    failure !is kotlinx.coroutines.CancellationException
+                ) {
+                    // Delta base mismatch/corrupt patch: fall back to
+                    // the full APK instead of failing the update.
+                    _downloadState.value = null
+                    downloadAndInstall(
+                        appContext, update.copy(deltaUrl = null)
+                    )
+                    return@launch
+                }
                 if (failure is kotlinx.coroutines.CancellationException ||
                     failure?.message?.contains("Canceled") == true
                 ) {

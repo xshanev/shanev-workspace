@@ -26,7 +26,10 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import java.util.Locale
+import android.view.DragEvent
 import android.view.WindowManager
+import androidx.core.content.FileProvider
+import java.io.File
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
@@ -120,6 +123,7 @@ object WebCompat {
         view.addJavascriptInterface(
             WebCompatBridge(view, context, callbacks), BRIDGE_NAME
         )
+        installDragDrop(view, context)
         if (WebViewFeature.isFeatureSupported(
                 WebViewFeature.DOCUMENT_START_SCRIPT
             ) && docStartInstalled.add(view)
@@ -128,6 +132,86 @@ object WebCompat {
                 WebViewCompat.addDocumentStartJavaScript(
                     view, SHIM_SCRIPT, setOf("*")
                 )
+            }
+        }
+    }
+
+    /**
+     * Files/text dragged from another app (split screen, floating
+     * window) into the page: native drag events become HTML5
+     * dragover/drop with real File objects, which WebView alone
+     * never delivers from external drags.
+     */
+    private fun installDragDrop(view: WebView, context: Context) {
+        view.setOnDragListener { v, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED ->
+                    event.clipDescription?.let {
+                        it.hasMimeType("*/*") ||
+                            it.hasMimeType("text/plain")
+                    } ?: false
+                DragEvent.ACTION_DRAG_ENTERED,
+                DragEvent.ACTION_DRAG_LOCATION -> true
+                DragEvent.ACTION_DROP -> {
+                    val activity = generateSequence(context) {
+                        (it as? ContextWrapper)?.baseContext
+                    }.filterIsInstance<Activity>().firstOrNull()
+                    val permission = activity
+                        ?.requestDragAndDropPermissions(event)
+                    val clip = event.clipData
+                    val x = event.x / v.resources.displayMetrics.density
+                    val y = event.y / v.resources.displayMetrics.density
+                    Thread {
+                        val files = JSONArray()
+                        var text = ""
+                        runCatching {
+                            if (clip != null) {
+                                for (i in 0 until clip.itemCount) {
+                                    val item = clip.getItemAt(i)
+                                    val uri = item.uri
+                                    if (uri != null) {
+                                        val type = context.contentResolver
+                                            .getType(uri)
+                                            ?: "application/octet-stream"
+                                        val name = uri.lastPathSegment
+                                            ?.substringAfterLast('/')
+                                            ?: "file"
+                                        val bytes = context.contentResolver
+                                            .openInputStream(uri)?.use {
+                                                it.readBytes()
+                                            }
+                                        if (bytes != null &&
+                                            bytes.size <= 16 * 1024 * 1024
+                                        ) {
+                                            files.put(JSONObject()
+                                                .put("name", name)
+                                                .put("type", type)
+                                                .put(
+                                                    "base64",
+                                                    Base64.encodeToString(
+                                                        bytes,
+                                                        Base64.NO_WRAP
+                                                    )
+                                                ))
+                                        }
+                                    } else {
+                                        text = item.coerceToText(context)
+                                            ?.toString() ?: text
+                                    }
+                                }
+                            }
+                        }
+                        permission?.release()
+                        val js = "window.__shanevDrop&&" +
+                            "__shanevDrop(${files}," +
+                            "${JSONObject.quote(text)},$x,$y)"
+                        Handler(Looper.getMainLooper()).post {
+                            (v as? WebView)?.evaluateJavascript(js, null)
+                        }
+                    }.start()
+                    true
+                }
+                else -> true
             }
         }
     }
@@ -148,7 +232,8 @@ window.__shanevCompatInstalled=true;
 // callbacks/surface) while this document-start script runs once;
 // always forward to the CURRENT bridge, never a captured stale one.
 var bridge={};
-['share','clipboardWrite','clipboardRead','vibrate','wakeLock',
+['share','shareFiles','clipboardWrite','clipboardRead',
+ 'clipboardWriteRich','clipboardReadRich','vibrate','wakeLock',
  'sensorStart','sensorStop','fullscreen','pip','printPage',
  'speak','speakCancel','recognize','mediaSession',
  'mediaSessionState','notificationState','notificationRequest',
@@ -183,11 +268,42 @@ function define(obj,name,value){
   }
 }
 // Web Share
+function blobToBase64(blob){
+  return blob.arrayBuffer().then(function(buf){
+    var bytes=new Uint8Array(buf); var bin='';
+    for(var i=0;i<bytes.length;i+=8192){
+      bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+    }
+    return btoa(bin);
+  });
+}
+function base64ToBlob(b64,type){
+  var bin=atob(b64); var bytes=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+  return new Blob([bytes],{type:type});
+}
 define(navigator,'canShare',function(data){
-  return !!(data&&(data.url||data.text||data.title));
+  return !!(data&&(data.url||data.text||data.title||
+    (data.files&&data.files.length)));
 });
 define(navigator,'share',function(data){
   data=data||{};
+  if(data.files&&data.files.length){
+    var total=0;
+    return Promise.all(Array.prototype.map.call(data.files,
+      function(f){
+        total+=f.size||0;
+        return blobToBase64(f).then(function(b64){
+          return {name:f.name||'file',
+            type:f.type||'application/octet-stream',base64:b64};
+        });
+      })).then(function(files){
+        if(total>32*1024*1024) throw new DOMException(
+          'files too large to share','NotSupportedError');
+        bridge.shareFiles(JSON.stringify(files),
+          String(data.title||''),String(data.text||''));
+      });
+  }
   bridge.share(String(data.title||''),String(data.text||''),
     String(data.url||''));
   return Promise.resolve();
@@ -203,22 +319,44 @@ var clipboard={
   },
   write:function(items){
     var first=items&&items[0];
-    if(first&&first.getType){
-      return first.getType('text/plain').then(function(blob){
-        return blob.text();
-      }).then(function(text){ bridge.clipboardWrite(text); });
-    }
-    return Promise.reject(new DOMException(
-      'only text clipboard items are supported','NotSupportedError'));
+    if(!first||!first.getType) return Promise.reject(
+      new DOMException('no clipboard item','NotSupportedError'));
+    var types=first.types||['text/plain'];
+    return Promise.all(types.map(function(type){
+      return first.getType(type).then(function(blob){
+        if(type.indexOf('image/')===0){
+          return blobToBase64(blob).then(function(b64){
+            return {type:type,base64:b64};
+          });
+        }
+        return blob.text().then(function(text){
+          return {type:type,text:text};
+        });
+      }).catch(function(){ return null; });
+    })).then(function(parts){
+      parts=parts.filter(Boolean);
+      if(!parts.length) throw new DOMException(
+        'unsupported clipboard types','NotSupportedError');
+      bridge.clipboardWriteRich(JSON.stringify(parts));
+    });
   },
   read:function(){
-    return clipboard.readText().then(function(text){
+    return callNative(function(id){
+      bridge.clipboardReadRich(id);
+    }).then(function(json){
       if(typeof ClipboardItem==='undefined'){
         throw new DOMException('ClipboardItem unavailable',
           'NotSupportedError');
       }
-      return [new ClipboardItem({'text/plain':
-        new Blob([text],{type:'text/plain'})})];
+      var parts=JSON.parse(json||'[]');
+      if(!parts.length) return [];
+      var item={};
+      parts.forEach(function(part){
+        item[part.type]=part.base64?
+          base64ToBlob(part.base64,part.type):
+          new Blob([part.text||''],{type:part.type});
+      });
+      return [new ClipboardItem(item)];
     });
   }
 };
@@ -576,24 +714,71 @@ if(!window.showSaveFilePicker){
   window.showSaveFilePicker=function(opts){
     opts=opts||{};
     var name=opts.suggestedName||'download';
+    var type='';
+    try{
+      var t=opts.types&&opts.types[0]&&opts.types[0].accept;
+      if(t) type=Object.keys(t)[0]||'';
+    }catch(e){}
     return Promise.resolve({kind:'file',name:name,
       createWritable:function(){
-        var chunks=[];
+        // Byte-accurate writable: write/seek/truncate with a real
+        // cursor, so random-access writers (zip/pdf generators)
+        // produce a valid file instead of appended garbage.
+        var parts=[]; var pos=0; var size=0;
+        function toBytes(data){
+          if(data==null) return Promise.resolve(new Uint8Array(0));
+          if(data.type==='write') data=data.data;
+          if(typeof data==='string')
+            return Promise.resolve(new TextEncoder().encode(data));
+          if(data instanceof Blob)
+            return data.arrayBuffer().then(function(b){
+              return new Uint8Array(b); });
+          if(data instanceof ArrayBuffer)
+            return Promise.resolve(new Uint8Array(data));
+          if(ArrayBuffer.isView(data))
+            return Promise.resolve(new Uint8Array(
+              data.buffer,data.byteOffset,data.byteLength));
+          return Promise.resolve(new Uint8Array(0));
+        }
+        function materialise(){
+          var out=new Uint8Array(size);
+          parts.forEach(function(part){
+            out.set(part.bytes.subarray(
+              0,Math.min(part.bytes.length,size-part.at)),part.at);
+          });
+          return out;
+        }
         return Promise.resolve({
           write:function(data){
-            chunks.push(data&&data.data!==undefined?data.data:data);
+            var at=(data&&data.type==='write'&&
+              typeof data.position==='number')?data.position:pos;
+            return toBytes(data).then(function(bytes){
+              parts.push({at:at,bytes:bytes});
+              pos=at+bytes.length;
+              if(pos>size) size=pos;
+            }); },
+          seek:function(position){
+            pos=Math.max(0,Number(position)||0);
             return Promise.resolve(); },
-          seek:function(){ return Promise.resolve(); },
-          truncate:function(){ chunks=[]; return Promise.resolve(); },
+          truncate:function(newSize){
+            size=Math.max(0,Number(newSize)||0);
+            if(pos>size) pos=size;
+            return Promise.resolve(); },
           close:function(){
-            var blob=new Blob(chunks);
-            var a=document.createElement('a');
-            a.href=URL.createObjectURL(blob); a.download=name;
-            document.body.appendChild(a); a.click(); a.remove();
-            setTimeout(function(){ URL.revokeObjectURL(a.href); },4000);
+            var blob=new Blob([materialise()],
+              {type:type||'application/octet-stream'});
+            var url=URL.createObjectURL(blob);
+            if(window.__shanevStartBlobDownload){
+              window.__shanevStartBlobDownload(url,name,'save-picker');
+            }else{
+              var a=document.createElement('a');
+              a.href=url; a.download=name;
+              document.body.appendChild(a); a.click(); a.remove();
+            }
+            setTimeout(function(){ URL.revokeObjectURL(url); },4000);
             return Promise.resolve(); },
-          abort:function(){ chunks=[]; return Promise.resolve(); }});
-      },
+          abort:function(){ parts=[]; size=0; pos=0;
+            return Promise.resolve(); }}); },
       queryPermission:function(){ return Promise.resolve('granted'); },
       requestPermission:function(){ return Promise.resolve('granted'); }});
   };
@@ -650,6 +835,23 @@ if(!window.SpeechRecognition&&!window.webkitSpeechRecognition){
   window.SpeechRecognition=Recognition;
   window.webkitSpeechRecognition=Recognition;
 }
+// External drag-drop delivered by native (files from other apps).
+window.__shanevDrop=function(files,text,x,y){
+  try{
+    var dt=new DataTransfer();
+    (files||[]).forEach(function(f){
+      dt.items.add(new File([base64ToBlob(f.base64,f.type)],
+        f.name,{type:f.type}));
+    });
+    if(text) dt.setData('text/plain',text);
+    var el=document.elementFromPoint(x,y)||document.body;
+    ['dragenter','dragover','drop'].forEach(function(type){
+      el.dispatchEvent(new DragEvent(type,{
+        bubbles:true,cancelable:true,dataTransfer:dt,
+        clientX:x,clientY:y}));
+    });
+  }catch(e){}
+};
 // Media Session -> Android MediaSession (lock screen / notification)
 if(!navigator.mediaSession){
   var handlers={};
@@ -754,6 +956,177 @@ class WebCompatBridge(
                         ?: ""
                 }.getOrDefault("")
                 resolve(id, true, text.take(100_000))
+            }
+        }
+    }
+
+    private fun cacheSharedFile(
+        name: String, bytes: ByteArray
+    ): android.net.Uri? = runCatching {
+        val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .take(120).ifBlank { "file" }
+        val file = File(dir, safe)
+        file.writeBytes(bytes)
+        FileProvider.getUriForFile(
+            context, context.packageName + ".fileprovider", file
+        )
+    }.getOrNull()
+
+    /** navigator.share({files}) -> ACTION_SEND(_MULTIPLE). */
+    @JavascriptInterface
+    fun shareFiles(filesJson: String, title: String, text: String) {
+        Thread {
+            runCatching {
+                val array = JSONArray(filesJson)
+                val uris = ArrayList<android.net.Uri>()
+                var mime = "*/*"
+                for (i in 0 until array.length()) {
+                    val item = array.getJSONObject(i)
+                    val bytes = Base64.decode(
+                        item.optString("base64"), Base64.DEFAULT
+                    )
+                    cacheSharedFile(
+                        item.optString("name", "file"), bytes
+                    )?.let { uris.add(it) }
+                    if (i == 0) mime =
+                        item.optString("type", "*/*").ifBlank { "*/*" }
+                }
+                if (uris.isEmpty()) return@runCatching
+                val intent = if (uris.size == 1) {
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = mime
+                        putExtra(Intent.EXTRA_STREAM, uris[0])
+                    }
+                } else {
+                    Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = mime
+                        putParcelableArrayListExtra(
+                            Intent.EXTRA_STREAM, uris
+                        )
+                    }
+                }
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (title.isNotBlank()) {
+                    intent.putExtra(Intent.EXTRA_SUBJECT, title)
+                }
+                if (text.isNotBlank()) {
+                    intent.putExtra(Intent.EXTRA_TEXT, text)
+                }
+                main.post {
+                    runCatching {
+                        context.startActivity(
+                            Intent.createChooser(intent, "Share")
+                        )
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** clipboard.write with image/html/text parts. */
+    @JavascriptInterface
+    fun clipboardWriteRich(partsJson: String) {
+        Thread {
+            runCatching {
+                val array = JSONArray(partsJson)
+                var text = ""
+                var html: String? = null
+                var imageUri: android.net.Uri? = null
+                for (i in 0 until array.length()) {
+                    val part = array.getJSONObject(i)
+                    when {
+                        part.optString("type").startsWith("image/") -> {
+                            val ext = part.optString("type")
+                                .substringAfter('/').take(8)
+                            imageUri = cacheSharedFile(
+                                "clipboard.$ext",
+                                Base64.decode(
+                                    part.optString("base64"),
+                                    Base64.DEFAULT
+                                )
+                            )
+                        }
+                        part.optString("type") == "text/html" ->
+                            html = part.optString("text")
+                        part.optString("type") == "text/plain" ->
+                            text = part.optString("text")
+                    }
+                }
+                val clip = when {
+                    imageUri != null -> ClipData.newUri(
+                        context.contentResolver, "Shanev Space", imageUri
+                    )
+                    html != null -> ClipData.newHtmlText(
+                        "Shanev Space", text, html
+                    )
+                    else -> ClipData.newPlainText("Shanev Space", text)
+                }
+                main.post {
+                    runCatching {
+                        context.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(clip)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** clipboard.read: text/html/image parts as JSON for JS. */
+    @JavascriptInterface
+    fun clipboardReadRich(id: String) {
+        main.post {
+            callbacks.onClipboardReadRequest { approved ->
+                if (!approved) {
+                    resolve(id, false, "clipboard read denied")
+                    return@onClipboardReadRequest
+                }
+                Thread {
+                    val parts = JSONArray()
+                    runCatching {
+                        val clip = context.getSystemService(
+                            ClipboardManager::class.java
+                        ).primaryClip
+                        if (clip != null && clip.itemCount > 0) {
+                            val item = clip.getItemAt(0)
+                            item.uri?.let { uri ->
+                                val type = context.contentResolver
+                                    .getType(uri) ?: ""
+                                if (type.startsWith("image/")) {
+                                    val bytes = context.contentResolver
+                                        .openInputStream(uri)?.use {
+                                            it.readBytes()
+                                        }
+                                    if (bytes != null &&
+                                        bytes.size <= 16 * 1024 * 1024
+                                    ) {
+                                        parts.put(JSONObject()
+                                            .put("type", type)
+                                            .put(
+                                                "base64",
+                                                Base64.encodeToString(
+                                                    bytes, Base64.NO_WRAP
+                                                )
+                                            ))
+                                    }
+                                }
+                            }
+                            item.htmlText?.let {
+                                parts.put(JSONObject()
+                                    .put("type", "text/html")
+                                    .put("text", it.take(100_000)))
+                            }
+                            val text = item.coerceToText(context)
+                                ?.toString() ?: ""
+                            if (text.isNotEmpty()) {
+                                parts.put(JSONObject()
+                                    .put("type", "text/plain")
+                                    .put("text", text.take(100_000)))
+                            }
+                        }
+                    }
+                    resolve(id, true, parts.toString())
+                }.start()
             }
         }
     }

@@ -250,6 +250,7 @@ fun WebsiteViewerScreen(
     var crashed by remember { mutableStateOf(false) }
 
     var showMore by remember { mutableStateOf(false) }
+    var showFind by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     var showChrome by remember { mutableStateOf(false) }
     var assistiveOffset by remember {
@@ -873,6 +874,7 @@ fun WebsiteViewerScreen(
                 // preview sheet replaces callbacks afterwards, but
                 // a download/permission in the first document must
                 // not race ahead of registration.
+                DevToolsBridge.install(temp, devToolsKey)
                 id.web.shanev.space.browser.WebCompat.install(
                     temp, context
                 )
@@ -929,10 +931,7 @@ fun WebsiteViewerScreen(
         // and prompts for POST_NOTIFICATIONS; the old viewer shim
         // hard-coded permission "granted" and must not override it.
 
-        view.removeJavascriptInterface(DevToolsBridge.BRIDGE_NAME)
-        view.addJavascriptInterface(
-            DevToolsBridge(devToolsKey), DevToolsBridge.BRIDGE_NAME
-        )
+        DevToolsBridge.install(view, devToolsKey)
         id.web.shanev.space.browser.FileDownloads.install(
             view, context,
             profileIdProvider = { account.profileId },
@@ -1091,6 +1090,12 @@ fun WebsiteViewerScreen(
             // scrolls into view above the keyboard.
             .then(if (inPip) Modifier else Modifier.imePadding())
     ) {
+        if (showFind && !inPip) {
+            id.web.shanev.space.ui.components.FindInPageBar(
+                webView = webView,
+                onClose = { showFind = false }
+            )
+        }
         // -- Header ---------------------------------------------------------
         if ((!fullscreen || showChrome) && !inPip) Row(
             modifier = Modifier
@@ -1497,6 +1502,10 @@ fun WebsiteViewerScreen(
                 )
                 Spacer(Modifier.height(14.dp))
 
+                MenuRow(R.drawable.ic_search, "Find in page") {
+                    showMore = false
+                    showFind = true
+                }
                 MenuRow(R.drawable.ic_copy, "Copy URL") {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                     clipboard.setPrimaryClip(ClipData.newPlainText("URL", currentUrl))

@@ -321,6 +321,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        saveSharedFiles(intent)
         deepLink = intent.toDeepLink()
         setContent {
             val viewModel: SpaceViewModel = viewModel()
@@ -355,7 +356,78 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        saveSharedFiles(intent)
         deepLink = intent.toDeepLink()
+    }
+
+    /**
+     * Files shared into Shanev Space from other apps are saved to
+     * Downloads (MediaStore, scoped-storage safe) with a toast.
+     */
+    private fun saveSharedFiles(intent: Intent?) {
+        if (intent == null) return
+        val uris = mutableListOf<android.net.Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                (intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    as? android.net.Uri)?.let { uris.add(it) }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<android.net.Uri>(
+                    Intent.EXTRA_STREAM
+                )?.let { uris.addAll(it) }
+            }
+            else -> return
+        }
+        if (uris.isEmpty()) return
+        Thread {
+            var saved = 0
+            uris.forEach { uri ->
+                runCatching {
+                    var name = "shared-file"
+                    contentResolver.query(
+                        uri,
+                        arrayOf(
+                            android.provider.OpenableColumns.DISPLAY_NAME
+                        ),
+                        null, null, null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            name = cursor.getString(0) ?: name
+                        }
+                    }
+                    val mime = contentResolver.getType(uri)
+                        ?: "application/octet-stream"
+                    val safe = id.web.shanev.space.browser
+                        .DownloadLogic.sanitiseFileName(name, mime)
+                    val pending = id.web.shanev.space.browser
+                        .FileDownloads.openDownloadsTarget(
+                            this, safe, mime
+                        )
+                    val input = contentResolver.openInputStream(uri)
+                        ?: error("no stream")
+                    input.use { stream ->
+                        stream.copyTo(pending.out)
+                    }
+                    id.web.shanev.space.browser.FileDownloads
+                        .finishTarget(this, pending)
+                    saved++
+                }
+            }
+            runOnUiThread {
+                android.widget.Toast.makeText(
+                    this,
+                    if (saved > 0) {
+                        "Saved $saved file(s) to Downloads"
+                    } else {
+                        "Could not save the shared file"
+                    },
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }.start()
     }
 
     private fun Intent?.toDeepLink(): DeepLink? {
@@ -384,6 +456,7 @@ class MainActivity : FragmentActivity() {
                 } else null
             }
             Intent.ACTION_SEND -> {
+                if (hasExtra(Intent.EXTRA_STREAM)) return null
                 val text = getStringExtra(Intent.EXTRA_TEXT)
                 val url = id.web.shanev.space.domain.AddressInput
                     .extractUrl(text)

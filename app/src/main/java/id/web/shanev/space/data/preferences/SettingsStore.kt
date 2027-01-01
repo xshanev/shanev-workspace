@@ -49,6 +49,12 @@ data class AppSettings(
     val dismissedUpdateVersion: String = "",
     /** Last update version already announced via system notification. */
     val lastNotifiedUpdateVersion: String = "",
+    /** versionCode last seen by the What's New dialog; 0 = never. */
+    val lastSeenVersionCode: Int = 0,
+    /** Release notes cached when an update was found, shown after
+        installing it as What's New even when offline. */
+    val pendingWhatsNewVersion: String = "",
+    val pendingWhatsNewNotes: String = "",
     /** In-app proxy (bundled Mihomo) enabled. */
     val proxyEnabled: Boolean = false,
     /** Proxy location: SINGAPORE, JAPAN or CUSTOM (ProxyLocation). */
@@ -107,6 +113,9 @@ class SettingsStore(private val context: Context) {
         val spotlightTour = booleanPreferencesKey("spotlight_tour_done")
         val dismissedUpdate = stringPreferencesKey("dismissed_update_version")
         val lastNotifiedUpdate = stringPreferencesKey("last_notified_update_version")
+        val lastSeenVersionCode = intPreferencesKey("last_seen_version_code")
+        val pendingWhatsNewVersion = stringPreferencesKey("pending_whats_new_version")
+        val pendingWhatsNewNotes = stringPreferencesKey("pending_whats_new_notes")
         val proxyEnabled = booleanPreferencesKey("proxy_enabled")
         val proxyLocation = stringPreferencesKey("proxy_location")
         val proxyCustom = stringPreferencesKey("proxy_custom_config")
@@ -151,6 +160,9 @@ class SettingsStore(private val context: Context) {
             spotlightTourDone = prefs[Keys.spotlightTour] ?: false,
             dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: "",
             lastNotifiedUpdateVersion = prefs[Keys.lastNotifiedUpdate] ?: "",
+            lastSeenVersionCode = prefs[Keys.lastSeenVersionCode] ?: 0,
+            pendingWhatsNewVersion = prefs[Keys.pendingWhatsNewVersion] ?: "",
+            pendingWhatsNewNotes = prefs[Keys.pendingWhatsNewNotes] ?: "",
             proxyEnabled = prefs[Keys.proxyEnabled] ?: false,
             proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
             proxyCustomConfig = prefs[Keys.proxyCustom] ?: "",
@@ -199,6 +211,12 @@ class SettingsStore(private val context: Context) {
                 spotlightTourDone = prefs[Keys.spotlightTour] ?: false,
                 dismissedUpdateVersion = prefs[Keys.dismissedUpdate] ?: "",
                 lastNotifiedUpdateVersion = prefs[Keys.lastNotifiedUpdate] ?: "",
+                lastSeenVersionCode = prefs[Keys.lastSeenVersionCode] ?: 0,
+                pendingWhatsNewVersion = prefs[Keys.pendingWhatsNewVersion] ?: "",
+                pendingWhatsNewNotes = prefs[Keys.pendingWhatsNewNotes] ?: "",
+            lastSeenVersionCode = prefs[Keys.lastSeenVersionCode] ?: 0,
+            pendingWhatsNewVersion = prefs[Keys.pendingWhatsNewVersion] ?: "",
+            pendingWhatsNewNotes = prefs[Keys.pendingWhatsNewNotes] ?: "",
                 proxyEnabled = prefs[Keys.proxyEnabled] ?: false,
                 proxyLocation = prefs[Keys.proxyLocation] ?: "SINGAPORE",
                 proxyCustomConfig = prefs[Keys.proxyCustom] ?: "",
@@ -241,6 +259,9 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.spotlightTour] = next.spotlightTourDone
             prefs[Keys.dismissedUpdate] = next.dismissedUpdateVersion
             prefs[Keys.lastNotifiedUpdate] = next.lastNotifiedUpdateVersion
+            prefs[Keys.lastSeenVersionCode] = next.lastSeenVersionCode
+            prefs[Keys.pendingWhatsNewVersion] = next.pendingWhatsNewVersion
+            prefs[Keys.pendingWhatsNewNotes] = next.pendingWhatsNewNotes
             prefs[Keys.proxyEnabled] = next.proxyEnabled
             prefs[Keys.proxyLocation] = next.proxyLocation
             prefs[Keys.proxyCustom] = next.proxyCustomConfig

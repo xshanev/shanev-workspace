@@ -125,10 +125,17 @@ object FileDownloads {
 
     /** Route a top-level blob:/data: navigation into the shared flow. */
     fun requestBlob(view: WebView, url: String, name: String?) {
+        // Start through the page-side capture so streaming happens in
+        // the frame that owns the Blob registry. Evaluating a bare
+        // bridge call here used to stream from the main frame even
+        // when the blob was created in a (cross-origin) iframe --
+        // registry miss + cross-origin fetch failure, the muse.ai
+        // artifact-download symptom.
+        inject(view)
         view.evaluateJavascript(
-            "window.ShanevDownload&&ShanevDownload.requestBlobDownload(" +
-                "${JSONObject.quote(url)}," +
-                "${JSONObject.quote(name ?: "")})",
+            "window.__shanevStartBlobDownload&&" +
+                "__shanevStartBlobDownload(${JSONObject.quote(url)}," +
+                "${JSONObject.quote(name ?: "")},'navigation')",
             null
         )
     }
@@ -273,8 +280,12 @@ window.__shanevFileCapture=true;
 // or recorded requests land in a stale bridge the DownloadListener
 // no longer consults.
 var bridge={
-  requestBlobDownload:function(u,n){
-    window.ShanevDownload.requestBlobDownload(u,n); },
+  requestBlobDownload:function(u,n,v){
+    return window.ShanevDownload.requestBlobDownload(u,n,v||'click'); },
+  pollBlobApproval:function(i){
+    return window.ShanevDownload.pollBlobApproval(i); },
+  diag:function(k,d){
+    try{ window.ShanevDownload.diag(k,d); }catch(e){} },
   recordRequest:function(u,m,h,b,c,s){
     window.ShanevDownload.recordRequest(u,m,h,b,c,s); },
   beginBlob:function(i,n,m,z){
@@ -286,6 +297,8 @@ var bridge={
   clickDetected:function(k,u,n){
     window.ShanevDownload.clickDetected(k,u,n); }
 };
+try{ bridge.diag('frame',
+  (window.top===window?'top':'iframe')+' '+location.host); }catch(e){}
 var blobs={}; var blobOrder=[]; var blobBytes=0;
 var BLOB_RETAIN_CAP=512*1024*1024;
 function forget(url){
@@ -316,7 +329,56 @@ try{
     // no longer destroys the data before native reads it.
     try{ origRevoke(url); }catch(e){}
   };
+  // Legacy alias used by older libraries (FileSaver.js et al.):
+  // window.webkitURL may be a distinct object from URL.
+  try{
+    if(window.webkitURL&&window.webkitURL!==URL){
+      window.webkitURL.createObjectURL=URL.createObjectURL;
+      window.webkitURL.revokeObjectURL=URL.revokeObjectURL;
+    }
+  }catch(e){}
 }catch(e){}
+// Start a blob download FROM THIS FRAME. Native approval (dialog /
+// SAF picker) is asynchronous, but only this frame holds the Blob
+// registry, so JS polls the bridge for the decision and then streams
+// from here. The old flow had native evaluateJavascript the stream
+// call in the MAIN frame: blobs created in iframes (artifact/file
+// previews are cross-origin iframes on AI sites) were never found.
+var pendingResolved={};
+window.__shanevStartBlobDownload=function(url,name,via){
+  // Community-proven pattern (fetch started before revoke still gets
+  // the file): resolve the Blob NOW, at click time. Registry hits
+  // are already safe, but a registry miss (worker/iframe-minted or
+  // pre-capture blob) would otherwise fetch only after the native
+  // approval dialog, by which time the site has revoked the URL.
+  var resolved=null;
+  try{
+    if(blobs[url]) resolved=Promise.resolve(blobs[url]);
+    else resolved=fetch(url).then(function(r){
+      if(!r.ok) throw new Error('blob fetch '+r.status);
+      return r.blob();
+    });
+    resolved.catch(function(){});
+  }catch(e){}
+  var id;
+  try{ id=bridge.requestBlobDownload(url,name||'',via||'click'); }
+  catch(e){ return; }
+  if(!id||id<=0) return; // deduped natively
+  if(resolved) pendingResolved[id]=resolved;
+  var waited=0;
+  var timer=setInterval(function(){
+    waited+=150;
+    var state=0;
+    try{ state=bridge.pollBlobApproval(id); }catch(e){}
+    if(state===1){
+      clearInterval(timer);
+      window.__shanevStreamBlob(id,url,name||'');
+    }else if(state<0||waited>180000){
+      clearInterval(timer);
+      if(waited>180000) bridge.diag('approval-timeout',String(id));
+    }
+  },150);
+};
 // Anchor downloads (blob:/data:): two-phase. Capture phase only
 // records the candidate (href+name as clicked); the bubble phase at
 // document decides AFTER the site's own handlers and delegation have
@@ -332,7 +394,7 @@ function anchorOf(ev){
   }catch(e){}
   return ev.target&&ev.target.closest?ev.target.closest('a'):null;
 }
-document.addEventListener('click',function(ev){
+function clickCapture(ev){
   try{
     var a=anchorOf(ev);
     if(!a||!a.href||!pendingClicks) return;
@@ -349,8 +411,8 @@ document.addEventListener('click',function(ev){
         name:a.getAttribute('download')||''});
     }
   }catch(e){}
-},true);
-document.addEventListener('click',function(ev){
+}
+function clickBubble(ev){
   try{
     var cand=pendingClicks?pendingClicks.get(ev):null;
     if(!cand) return;
@@ -359,9 +421,27 @@ document.addEventListener('click',function(ev){
     if(ev.button!==0||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey)
       return; // new-tab/window intent: browser/popup path
     ev.preventDefault();
-    bridge.requestBlobDownload(cand.href,cand.name);
+    window.__shanevStartBlobDownload(cand.href,cand.name,'click');
   }catch(e){}
-},false);
+}
+document.addEventListener('click',clickCapture,true);
+document.addEventListener('click',clickBubble,false);
+// Closed shadow DOM: document listeners see a retargeted event whose
+// composedPath stops at the host. Hook attachShadow so every root
+// (open or closed) gets the same two-phase listeners inside, where
+// the anchor is visible.
+try{
+  var origAttach=Element.prototype.attachShadow;
+  Element.prototype.attachShadow=function(init){
+    var root=origAttach.apply(this,arguments);
+    try{
+      root.addEventListener('click',clickCapture,true);
+      root.addEventListener('click',clickBubble,false);
+      bridge.diag('shadow-root',location.host);
+    }catch(e){}
+    return root;
+  };
+}catch(e){}
 // Programmatic anchor clicks: the common AI-site pattern is
 //   var a=document.createElement('a'); a.href=blobUrl;
 //   a.download=name; a.click(); URL.revokeObjectURL(blobUrl);
@@ -383,7 +463,7 @@ try{
       if((isBlob||isData)&&(this.hasAttribute('download')||isBlob)){
         try{ bridge.clickDetected(
           isBlob?'blob':'data',href,name); }catch(e){}
-        bridge.requestBlobDownload(href,name);
+        window.__shanevStartBlobDownload(href,name,'anchor-click');
         return;
       }
       if(this.hasAttribute('download')){
@@ -392,6 +472,82 @@ try{
     }catch(e){}
     return origAnchorClick.apply(this,arguments);
   };
+}catch(e){}
+// dispatchEvent(new MouseEvent('click')) on a DETACHED anchor never
+// reaches document listeners and does not call prototype.click().
+// Run the site's own handlers first, then take over if unhandled.
+try{
+  var origDispatch=HTMLAnchorElement.prototype.dispatchEvent;
+  HTMLAnchorElement.prototype.dispatchEvent=function(ev){
+    var result=origDispatch.apply(this,arguments);
+    try{
+      var href=this.href||'';
+      var isBlob=href.indexOf('blob:')===0;
+      var isData=href.indexOf('data:')===0;
+      if(ev&&ev.type==='click'&&!ev.defaultPrevented&&
+          !this.isConnected&&(isBlob||isData)&&
+          (this.hasAttribute('download')||isBlob)){
+        var name=this.getAttribute('download')||'';
+        try{ bridge.clickDetected(
+          isBlob?'blob':'data',href,name); }catch(e){}
+        window.__shanevStartBlobDownload(href,name,'dispatch');
+      }
+    }catch(e){}
+    return result;
+  };
+}catch(e){}
+// window.open(blob:/data:) -- a popup WebView cannot resolve a blob
+// URL owned by this frame's registry, and DownloadListener may not
+// fire for it. Download it here instead; returning null is what a
+// popup blocker does, sites already handle that.
+try{
+  var origOpen=window.open;
+  window.open=function(url){
+    try{
+      var href=String(url||'');
+      if(href.indexOf('blob:')===0||href.indexOf('data:')===0){
+        bridge.diag('window-open-blob',location.host);
+        try{ bridge.clickDetected(
+          href.indexOf('blob:')===0?'blob':'data',href,''); }catch(e){}
+        window.__shanevStartBlobDownload(href,'','window-open');
+        return null;
+      }
+    }catch(e){}
+    return origOpen.apply(this,arguments);
+  };
+}catch(e){}
+// location.assign/replace(blob:) -- top-level navigation to a blob
+// the popup/DownloadListener paths may miss. Wrap when writable;
+// native shouldOverrideUrlLoading remains the backstop.
+try{
+  ['assign','replace'].forEach(function(method){
+    var orig=location[method].bind(location);
+    location[method]=function(url){
+      try{
+        var href=String(url||'');
+        if(href.indexOf('blob:')===0||href.indexOf('data:')===0){
+          bridge.diag('location-'+method,location.host);
+          window.__shanevStartBlobDownload(href,'','location');
+          return;
+        }
+      }catch(e){}
+      return orig(url);
+    };
+  });
+}catch(e){}
+// Worker-created blob URLs: capture cannot run inside workers, so a
+// blob URL minted there is not in this registry. Page fetch of it
+// still works while unrevoked (stream fallback); log worker creation
+// so a later captured-stage failure is explainable from latest.log.
+try{
+  var OrigWorker=window.Worker;
+  if(OrigWorker){
+    window.Worker=function(scriptURL,opts){
+      try{ bridge.diag('worker',location.host); }catch(e){}
+      return new OrigWorker(scriptURL,opts);
+    };
+    window.Worker.prototype=OrigWorker.prototype;
+  }
 }catch(e){}
 // Record page-made requests that may produce a download.
 function recordRequest(url,method,headers,body,contentType,source){
@@ -487,7 +643,9 @@ window.__shanevStreamBlob=function(id,url,name){
   function fail(stage){ try{bridge.onBlobError(id,stage);}catch(e){} }
   function stream(blob){
     var mime=blob.type||'application/octet-stream';
-    try{ bridge.beginBlob(id,name||'',mime,blob.size); }
+    // File objects carry their own name when the anchor has none.
+    var fileName=name||blob.name||'';
+    try{ bridge.beginBlob(id,fileName,mime,blob.size); }
     catch(e){ fail('captured'); return; }
     var CHUNK=256*1024; var offset=0;
     function next(){
@@ -498,7 +656,16 @@ window.__shanevStreamBlob=function(id,url,name){
       }
       var slice=blob.slice(offset,offset+CHUNK);
       offset+=CHUNK;
-      slice.arrayBuffer().then(function(buf){
+      // arrayBuffer() is missing on older WebViews; FileReader is
+      // the community fallback for reading blob bytes in-page.
+      var readSlice=slice.arrayBuffer?slice.arrayBuffer():
+        new Promise(function(resolve,reject){
+          var reader=new FileReader();
+          reader.onload=function(){ resolve(reader.result); };
+          reader.onerror=function(){ reject(reader.error); };
+          reader.readAsArrayBuffer(slice);
+        });
+      readSlice.then(function(buf){
         var bytes=new Uint8Array(buf); var bin='';
         for(var i=0;i<bytes.length;i+=8192){
           bin+=String.fromCharCode.apply(null,
@@ -516,6 +683,12 @@ window.__shanevStreamBlob=function(id,url,name){
     } else next();
   }
   try{
+    var pre=pendingResolved[id];
+    if(pre){
+      delete pendingResolved[id];
+      pre.then(stream).catch(function(){ fail('captured'); });
+      return;
+    }
     if(blobs[url]){ stream(blobs[url]); return; }
     fetch(url).then(function(r){return r.blob();})
       .then(stream).catch(function(){ fail('captured'); });
@@ -571,52 +744,92 @@ class FileDownloadBridge(
         )
     }
 
-    // ---- JS -> native: captured blob/data anchor download ----
+    /** Sanitised diagnostics from capture script (frame/worker/etc). */
     @JavascriptInterface
-    fun requestBlobDownload(url: String, suggestedName: String?) {
+    fun diag(kind: String?, detail: String?) {
+        val safe = (detail ?: "").take(80)
+            .replace(Regex("[^A-Za-z0-9._: /-]"), "_")
+        log("diag", "${kind ?: "?"} $safe surface=$sourceLabel")
+    }
+
+    // Approval state per blob download id: 0 pending, 1 approved
+    // (stream now, from the requesting frame), -1 cancelled. JS in
+    // the originating frame polls this; native cannot evaluate JS
+    // into an iframe, which is why the old main-frame stream call
+    // missed iframe-created blobs.
+    private val approvals = ConcurrentHashMap<Long, Int>()
+    private val recentBlobUrls = ConcurrentHashMap<String, Long>()
+
+    @JavascriptInterface
+    fun pollBlobApproval(id: Long): Int {
+        val state = approvals[id] ?: return -1
+        if (state != 0) approvals.remove(id)
+        return state
+    }
+
+    // ---- JS -> native: captured blob/data anchor download ----
+    /**
+     * Called from the frame that owns the blob. Returns the download
+     * id (>0) for JS approval polling, or -1 when deduped: anchor
+     * click capture AND DownloadListener both fire for the same blob
+     * (device log showed download.png saved twice), so the same URL
+     * within 3 s is one download.
+     */
+    @JavascriptInterface
+    fun requestBlobDownload(
+        url: String, suggestedName: String?, via: String?
+    ): Long {
+        val now = System.currentTimeMillis()
+        val previous = recentBlobUrls.put(url, now)
+        if (previous != null && now - previous < 3_000) {
+            log("deduped", "blob via=${via ?: "click"}")
+            return -1
+        }
+        if (recentBlobUrls.size > 64) {
+            recentBlobUrls.entries
+                .removeIf { now - it.value > 10_000 }
+        }
         val id = ids.incrementAndGet()
-        log("detected", "blob from ${hostOf(view.url ?: "")}")
+        approvals[id] = 0
+        log(
+            "detected",
+            "blob via=${via ?: "click"} host=${hostOf(view.url ?: "")}"
+        )
         main.post {
             confirmIfNeeded(
                 suggestedName?.takeIf { it.isNotBlank() } ?: "file",
                 onApproved = { chooseLocation ->
                     log("captured", "blob id=$id")
                     if (chooseLocation) {
-                        streamBlobToSaf(id, url, suggestedName)
+                        approveBlobToSaf(id, suggestedName)
                     } else {
-                        view.evaluateJavascript(
-                            "window.__shanevStreamBlob($id," +
-                                "${JSONObject.quote(url)}," +
-                                "${JSONObject.quote(suggestedName ?: "")})",
-                            null
-                        )
+                        approvals[id] = 1
                     }
                 },
-                onCancelled = { log("cancelled", "blob id=$id") }
+                onCancelled = {
+                    approvals[id] = -1
+                    log("cancelled", "blob id=$id")
+                }
             )
         }
+        return id
     }
 
-    private fun streamBlobToSaf(id: Long, url: String, name: String?) {
+    private fun approveBlobToSaf(id: Long, name: String?) {
         val activity = context as? MainActivity
         if (activity == null) {
-            view.evaluateJavascript(
-                "window.__shanevStreamBlob($id,${JSONObject.quote(url)}," +
-                    "${JSONObject.quote(name ?: "")})", null
-            )
+            approvals[id] = 1
             return
         }
         val fileName = DownloadLogic.sanitiseFileName(name, null)
         activity.launchCreateDocument(fileName, "*/*") { uri ->
             if (uri == null) {
+                approvals[id] = -1
                 log("cancelled", "saf blob id=$id")
-                return@launchCreateDocument
+            } else {
+                safTargets[id] = uri
+                approvals[id] = 1
             }
-            safTargets[id] = uri
-            view.evaluateJavascript(
-                "window.__shanevStreamBlob($id,${JSONObject.quote(url)}," +
-                    "${JSONObject.quote(name ?: "")})", null
-            )
         }
     }
 
@@ -748,11 +961,21 @@ class FileDownloadBridge(
     ) {
         log("detected", "listener host=${hostOf(url)}")
         when {
-            url.startsWith("blob:") || url.startsWith("data:") ->
-                requestBlobDownload(
-                    url,
-                    DownloadLogic.parseContentDisposition(contentDisposition)
-                )
+            url.startsWith("blob:") || url.startsWith("data:") -> {
+                val name = DownloadLogic
+                    .parseContentDisposition(contentDisposition)
+                main.postDelayed({
+                    val last = recentBlobUrls[url]
+                    if (last != null &&
+                        System.currentTimeMillis() - last < 3_000
+                    ) {
+                        log("deduped", "listener blob")
+                    } else {
+                        log("diag", "listener-only blob, main-frame stream")
+                        FileDownloads.requestBlob(view, url, name)
+                    }
+                }, 450)
+            }
             url.startsWith("http://") || url.startsWith("https://") -> {
                 val fileName = DownloadLogic.resolveFileName(
                     null, url, contentDisposition, mimeType

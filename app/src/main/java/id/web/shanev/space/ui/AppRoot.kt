@@ -40,6 +40,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -89,6 +92,7 @@ import id.web.shanev.space.ui.theme.ShanevTheme
 import id.web.shanev.space.notification.NotificationPoster
 import id.web.shanev.space.util.AppUpdate
 import id.web.shanev.space.util.UpdateChecker
+import id.web.shanev.space.util.UpdateLogic
 
 /** A notification tap that should open a specific account session. */
 data class DeepLink(
@@ -180,7 +184,13 @@ fun AppRoot(
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
                     CrashReportPrompt()
-                    UpdatePrompt(viewModel = viewModel)
+                    var whatsNewDone by remember { mutableStateOf(false) }
+                    WhatsNewPrompt(viewModel = viewModel) {
+                        whatsNewDone = true
+                    }
+                    if (whatsNewDone) {
+                        UpdatePrompt(viewModel = viewModel)
+                    }
                     UpdateDownloadDialog()
                 }
             }
@@ -534,6 +544,105 @@ private fun MainContent(
 }
 
 /**
+ * One-time "What's New" changelog after updating: shown once when
+ * the installed versionCode is newer than the last one seen, never
+ * on first install. Notes come from the cache saved when the
+ * update was found, else the GitHub release tag, else local text.
+ * The update-available prompt waits until this is dismissed so
+ * two dialogs never stack.
+ */
+@Composable
+private fun WhatsNewPrompt(
+    viewModel: SpaceViewModel,
+    onFinished: () -> Unit
+) {
+    val palette = LocalShanevPalette.current
+    val settings by viewModel.settings.collectAsState()
+    var notes by remember { mutableStateOf<String?>(null) }
+    var handled by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings.lastSeenVersionCode) {
+        if (handled) return@LaunchedEffect
+        when (UpdateLogic.whatsNewAction(
+            settings.lastSeenVersionCode,
+            BuildConfig.VERSION_CODE,
+            settings.onboardingDone
+        )) {
+            UpdateLogic.WhatsNewAction.NONE -> {
+                handled = true
+                onFinished()
+            }
+            UpdateLogic.WhatsNewAction.RECORD_ONLY -> {
+                handled = true
+                viewModel.updateSettings {
+                    it.copy(
+                        lastSeenVersionCode = BuildConfig.VERSION_CODE
+                    )
+                }
+                onFinished()
+            }
+            UpdateLogic.WhatsNewAction.SHOW -> {
+                handled = true
+                notes = settings.pendingWhatsNewNotes
+                    .takeIf {
+                        it.isNotBlank() &&
+                            settings.pendingWhatsNewVersion ==
+                            BuildConfig.VERSION_NAME
+                    }
+                    ?: UpdateChecker.fetchReleaseNotes(
+                        BuildConfig.VERSION_NAME
+                    )
+                    ?: UpdateLogic.fallbackWhatsNew(
+                        BuildConfig.VERSION_NAME
+                    )
+            }
+        }
+    }
+
+    val text = notes ?: return
+    fun dismiss() {
+        notes = null
+        viewModel.updateSettings {
+            it.copy(
+                lastSeenVersionCode = BuildConfig.VERSION_CODE,
+                pendingWhatsNewVersion = "",
+                pendingWhatsNewNotes = ""
+            )
+        }
+        onFinished()
+    }
+    AlertDialog(
+        onDismissRequest = { dismiss() },
+        containerColor = palette.surfaceRaised,
+        title = {
+            Text(
+                "What's New in ${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.textPrimary
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text.take(4000),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { dismiss() }) {
+                Text("Got it", color = palette.accent)
+            }
+        }
+    )
+}
+
+/**
  * Checks GitHub Releases on app start and on every resume
  * (throttled to 15 minutes), offering the update in a dialog:
  * Update now, Later, or "Don't show this version again"
@@ -575,6 +684,13 @@ private fun UpdatePrompt(viewModel: SpaceViewModel) {
         if (update?.versionName != found.versionName) {
             update = found
             dontShowAgain = false
+            // Cache notes for the post-install What's New dialog.
+            viewModel.updateSettings {
+                it.copy(
+                    pendingWhatsNewVersion = found.versionName,
+                    pendingWhatsNewNotes = found.releaseNotes
+                )
+            }
         }
         // One real system notification per version, in addition to
         // the in-app dialog. No permission -> silently skip; the
