@@ -202,19 +202,39 @@ for version tags.
 
 ## Known limitations
 
-- No Web Push while the app is closed (WebView limitation).
+These are Android WebView platform limits, stated plainly so nothing
+surprises you after installing:
+
+- **"Login with Google" does not work inside Space accounts**, because
+  Google blocks sign-in from embedded WebViews. Use email/password
+  sign-in in Space, or open Google-only websites in your browser (the
+  external browser has its own session; it does not carry into Space).
+- No Web Push while the app is closed; optional badge polling is
+  periodic (15 minutes minimum), not real-time.
+- Chrome extensions cannot run in Android WebView.
+- No Web Bluetooth, USB, HID, Serial, XR or NFC.
+- No FedCM sign-in prompts.
+- No screen sharing (`getDisplayMedia`).
+- Passkeys only work on websites that accept this app; arbitrary
+  websites may reject them.
+- DRM video is Widevine L3 only, so HD streams may play at lower
+  resolution.
+- The proxy/VPN applies to all spaces at once; different accounts
+  cannot use different proxies simultaneously.
+- Free public VPN nodes are not safe or private: their operators can
+  see which sites you visit and your real IP (HTTPS content stays
+  encrypted). Use your own trusted config for sensitive logins.
+- 32-bit devices are not supported (arm64 only).
+- Backup files contain session cookies — treat them like credentials.
+  They do not include localStorage/IndexedDB, so some websites may ask
+  you to sign in once after restoring.
+- Session isolation needs WebView 113+ (see above); on older WebViews
+  the app warns instead of pretending.
 - Username auto-detection is best-effort; some sites expose no public
   identity marker, so you name the account manually.
-- Some sites block WebView sign-in; use "Open in external browser" for
-  those (the external browser has its own session).
-- Session isolation needs WebView 113+ (see above).
 - Background workspaces keep their session, but page JavaScript/timers
   may be paused by Android while not visible; returning to the workspace
   wakes the page so live content can reconnect.
-- Backup files contain session cookies — treat them like credentials;
-  local storage/IndexedDB cannot be exported, so some sites may ask you
-  to sign in once after import.
-- Chrome extensions cannot run in Android WebView.
 
 ## License
 

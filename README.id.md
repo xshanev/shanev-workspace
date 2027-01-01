@@ -205,19 +205,40 @@ APK rilis signed, dan menerbitkan APK ke GitHub Releases untuk tag versi.
 
 ## Batasan yang diketahui
 
-- Tidak ada Web Push saat aplikasi tertutup (batasan WebView).
+Ini batas platform WebView Android, disampaikan apa adanya supaya tidak
+ada kejutan setelah memasang:
+
+- **"Login with Google" tidak bisa di dalam akun Space**, karena Google
+  memblokir login dari WebView tertanam. Pakai login email/password di
+  Space, atau buka website yang hanya menyediakan Google di browser kamu
+  (browser eksternal punya sesinya sendiri; sesi itu tidak masuk ke
+  Space).
+- Tidak ada Web Push saat aplikasi tertutup; polling badge opsional
+  bersifat berkala (minimum 15 menit), bukan real-time.
+- Ekstensi Chrome tidak bisa jalan di WebView Android.
+- Tidak ada Web Bluetooth, USB, HID, Serial, XR, atau NFC.
+- Tidak ada prompt login FedCM.
+- Tidak ada berbagi layar (`getDisplayMedia`).
+- Passkey hanya bekerja di website yang menerima aplikasi ini; website
+  sembarangan bisa menolaknya.
+- Video DRM hanya Widevine L3, jadi streaming HD bisa turun resolusi.
+- Proxy/VPN berlaku untuk semua space sekaligus; akun yang berbeda tidak
+  bisa memakai proxy berbeda secara bersamaan.
+- Node VPN publik gratis tidak aman dan tidak privat: operatornya bisa
+  melihat situs yang kamu kunjungi dan IP aslimu (isi HTTPS tetap
+  terenkripsi). Pakai config tepercaya milikmu sendiri untuk login
+  sensitif.
+- Perangkat 32-bit tidak didukung (arm64 saja).
+- File backup berisi cookie sesi — anggap seperti kredensial. Backup
+  tidak menyertakan localStorage/IndexedDB, jadi sebagian website
+  mungkin minta login sekali setelah restore.
+- Isolasi sesi butuh WebView 113+ (lihat di atas); di WebView lama
+  aplikasi memberi peringatan, bukan berpura-pura.
 - Deteksi username otomatis bersifat best-effort; sebagian situs tidak
   menampilkan penanda identitas publik, jadi akun kamu beri nama manual.
-- Sebagian situs memblokir login WebView; pakai "Open in external browser"
-  untuk situs itu (browser eksternal punya sesinya sendiri).
-- Isolasi sesi butuh WebView 113+ (lihat di atas).
 - Workspace di background mempertahankan sesinya, tapi JavaScript/timer
   halaman mungkin dijeda Android saat tidak terlihat; kembali ke
   workspace membangunkan halaman supaya konten live bisa reconnect.
-- File backup berisi cookie sesi — anggap seperti kredensial; local
-  storage/IndexedDB tidak bisa diekspor, jadi sebagian situs mungkin
-  minta login sekali setelah impor.
-- Ekstensi Chrome tidak bisa jalan di WebView Android.
 
 ## Lisensi
 

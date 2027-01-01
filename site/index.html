@@ -388,18 +388,28 @@ data-id-html="<b>Dokumen sinkron</b> — README Inggris dan Indonesia sekarang s
 <div>
 <h4 data-en="Known limitations" data-id="Keterbatasan yang diketahui">Known limitations</h4>
 <ul>
-<li data-en="No service-worker push while the app is closed — Android WebView does not support it. Notifications work while a page is open, plus optional badge polling."
-data-id="Tidak ada push service-worker saat aplikasi tertutup — WebView Android tidak mendukungnya. Notifikasi bekerja saat halaman terbuka, plus polling badge opsional.">No service-worker push while the app is closed.</li>
-<li data-en="Badge polling runs at most every 15 minutes (WorkManager minimum); it is not real-time."
-data-id="Polling badge berjalan paling cepat setiap 15 menit (minimum WorkManager); ini bukan real-time.">Badge polling: minimum 15 minutes, not real-time.</li>
-<li data-en="Backup export carries cookies, not LocalStorage/IndexedDB — some sites may ask you to sign in once after import."
-data-id="Ekspor backup membawa cookie, bukan LocalStorage/IndexedDB — sebagian situs mungkin meminta login sekali setelah impor.">Backup carries cookies, not LocalStorage/IndexedDB.</li>
-<li data-en="Chrome extensions cannot run inside Android WebView. DevTools are provided via Eruda instead."
-data-id="Ekstensi Chrome tidak bisa berjalan di WebView Android. Sebagai gantinya ada DevTools lewat Eruda.">Chrome extensions cannot run in WebView.</li>
+<li data-en="&quot;Login with Google&quot; does not work inside Space accounts — Google blocks sign-in from embedded WebViews. Use email/password in Space, or open Google-only websites in your browser; that session stays in the browser."
+data-id="&quot;Login with Google&quot; tidak bisa di dalam akun Space — Google memblokir login dari WebView tertanam. Pakai email/password di Space, atau buka website yang hanya menyediakan Google di browser kamu; sesi itu tetap di browser.">"Login with Google" does not work inside Space accounts — Google blocks sign-in from embedded WebViews. Use email/password in Space, or open Google-only websites in your browser; that session stays in the browser.</li>
+<li data-en="No Web Push while the app is closed; optional badge polling is periodic (15 minutes minimum), not real-time."
+data-id="Tidak ada Web Push saat aplikasi tertutup; polling badge opsional bersifat berkala (minimum 15 menit), bukan real-time.">No Web Push while the app is closed; optional badge polling is periodic (15 minutes minimum), not real-time.</li>
+<li data-en="No Chrome extensions, and no Web Bluetooth, USB, HID, Serial, XR or NFC."
+data-id="Tidak ada ekstensi Chrome, dan tidak ada Web Bluetooth, USB, HID, Serial, XR, atau NFC.">No Chrome extensions, and no Web Bluetooth, USB, HID, Serial, XR or NFC.</li>
+<li data-en="No FedCM sign-in prompts and no screen sharing (getDisplayMedia)."
+data-id="Tidak ada prompt login FedCM dan tidak ada berbagi layar (getDisplayMedia).">No FedCM sign-in prompts and no screen sharing (getDisplayMedia).</li>
+<li data-en="Passkeys only work on websites that accept this app; arbitrary websites may reject them."
+data-id="Passkey hanya bekerja di website yang menerima aplikasi ini; website sembarangan bisa menolaknya.">Passkeys only work on websites that accept this app; arbitrary websites may reject them.</li>
+<li data-en="DRM video is Widevine L3 only, so HD streams may play at lower resolution."
+data-id="Video DRM hanya Widevine L3, jadi streaming HD bisa turun resolusi.">DRM video is Widevine L3 only, so HD streams may play at lower resolution.</li>
+<li data-en="The proxy/VPN applies to all spaces at once — different accounts cannot use different proxies simultaneously."
+data-id="Proxy/VPN berlaku untuk semua space sekaligus — akun yang berbeda tidak bisa memakai proxy berbeda secara bersamaan.">The proxy/VPN applies to all spaces at once — different accounts cannot use different proxies simultaneously.</li>
+<li data-en="Free public VPN nodes are not safe or private: operators can see which sites you visit and your real IP. Use your own trusted config for sensitive logins."
+data-id="Node VPN publik gratis tidak aman dan tidak privat: operatornya bisa melihat situs yang kamu kunjungi dan IP aslimu. Pakai config tepercaya milikmu sendiri untuk login sensitif.">Free public VPN nodes are not safe or private: operators can see which sites you visit and your real IP. Use your own trusted config for sensitive logins.</li>
+<li data-en="32-bit devices are not supported (arm64 only)."
+data-id="Perangkat 32-bit tidak didukung (arm64 saja).">32-bit devices are not supported (arm64 only).</li>
+<li data-en="Backup files carry session cookies, not localStorage/IndexedDB — some websites may ask you to sign in once after restoring. Treat backups like credentials."
+data-id="File backup membawa cookie sesi, bukan localStorage/IndexedDB — sebagian website mungkin minta login sekali setelah restore. Anggap backup seperti kredensial.">Backup files carry session cookies, not localStorage/IndexedDB — some websites may ask you to sign in once after restoring. Treat backups like credentials.</li>
 <li data-en="True session isolation needs WebView 113+; on older WebViews the app warns instead of pretending."
-data-id="Isolasi sesi sejati butuh WebView 113+; di WebView lama aplikasi memberi peringatan, bukan berpura-pura.">True isolation needs WebView 113+.</li>
-<li data-en="Free public proxy nodes are untrusted third-party servers: HTTPS stays encrypted, but the node operator can see which sites you connect to. Import your own config if that matters, The bundled core needs a 64-bit (arm64) device."
-data-id="Node proxy publik gratis adalah server pihak ketiga tak tepercaya: HTTPS tetap terenkripsi, tapi operator node bisa melihat situs yang kamu hubungi. Impor config sendiri kalau itu penting, Core terbundel membutuhkan perangkat 64-bit (arm64).">Free public proxy nodes are untrusted third parties.</li>
+data-id="Isolasi sesi sejati butuh WebView 113+; di WebView lama aplikasi memberi peringatan, bukan berpura-pura.">True session isolation needs WebView 113+; on older WebViews the app warns instead of pretending.</li>
 </ul>
 </div>
 </div>
