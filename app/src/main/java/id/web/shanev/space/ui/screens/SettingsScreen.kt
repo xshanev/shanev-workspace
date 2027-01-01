@@ -320,7 +320,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                     SettingsSwitchRow(
                         iconRes = R.drawable.ic_link,
                         title = "Third-party cookies",
-                        subtitle = "Needed by some sign-in providers",
+                        subtitle = "Captcha and sign-in flows turn this on automatically",
                         checked = settings.thirdPartyCookies,
                         onCheckedChange = { enabled ->
                             viewModel.updateSettings { it.copy(thirdPartyCookies = enabled) }

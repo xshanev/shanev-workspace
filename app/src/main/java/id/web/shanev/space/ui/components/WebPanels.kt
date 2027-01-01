@@ -385,6 +385,10 @@ fun LinkPreviewSheet(
                                 view: WebView,
                                 request: WebResourceRequest
                             ): android.webkit.WebResourceResponse? {
+                                WebViewSetup.onCaptchaSeen(
+                                    view, request.url.toString(),
+                                    profileId
+                                )
                                 DevToolsStore.addRequest(
                                     devToolsKey,
                                     request.method ?: "GET",
@@ -417,26 +421,10 @@ fun LinkPreviewSheet(
                                 view: WebView,
                                 request: WebResourceRequest
                             ): Boolean {
-                                val scheme =
-                                    request.url.scheme?.lowercase()
-                                if (request.isForMainFrame &&
-                                    (scheme == "http" ||
-                                        scheme == "https") &&
-                                    WebViewSetup.authNavigationUa(
-                                        view,
-                                        request.url.toString(),
-                                        WebViewSetup.resolveUserAgent(
-                                            settings, desktopMode,
-                                            websiteId
-                                        ),
-                                        settings.thirdPartyCookies
-                                    )
-                                ) {
-                                    view.loadUrl(
-                                        request.url.toString()
-                                    )
-                                    return true
-                                }
+                                WebViewSetup.onCaptchaSeen(
+                                    view, request.url.toString(),
+                                    profileId
+                                )
                                 return WebNavigation.handleScheme(
                                     context, view, request.url,
                                     request.isForMainFrame,
@@ -450,6 +438,9 @@ fun LinkPreviewSheet(
                                 url: String?,
                                 favicon: android.graphics.Bitmap?
                             ) {
+                                WebViewSetup.onCaptchaSeen(
+                                    view, url, profileId
+                                )
                                 if (url != null) currentUrl = url
                                 pageError = null
                             }
@@ -735,6 +726,11 @@ fun LinkPreviewSheet(
                                 if (profileId != null) {
                                     ProfileManager.attach(temp, profileId)
                                 }
+                                WebViewSetup.configure(
+                                    temp, settings, desktopMode,
+                                    profileId, websiteId
+                                )
+                                WebViewSetup.inheritUserAgent(view, temp)
                                 temp.webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView,

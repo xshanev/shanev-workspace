@@ -2,6 +2,7 @@ package id.web.shanev.space
 
 import id.web.shanev.space.domain.AccountAutoAllowOverride
 import id.web.shanev.space.domain.AiSiteConfig
+import id.web.shanev.space.domain.AutoApproveBridge
 import id.web.shanev.space.domain.SiteAutoAllow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -71,5 +72,29 @@ class AiSiteConfigTest {
         assertTrue(
             AiSiteConfig.decodeAccount(encoded, 1, 2).isEmpty()
         )
+    }
+
+    @Test
+    fun autoApproveScriptCoversLabelsShadowIframeAndSkipLog() {
+        val script = AutoApproveBridge.START_SCRIPT
+        // EN + ID exact labels that used to miss.
+        listOf(
+            "'approve once'", "'allow always'", "'setujui'",
+            "'izinkan sekali'", "'ya, izinkan'", "'konfirmasi'"
+        ).forEach { assertTrue(it, script.contains(it)) }
+        // Shadow DOM + same-origin iframe scanning.
+        assertTrue(script.contains("shadowRoot"))
+        assertTrue(script.contains("contentDocument"))
+        // Observer sees enabling/visibility/text changes, debounced.
+        assertTrue(script.contains("characterData: true"))
+        assertTrue(script.contains("attributes: true"))
+        // Every skip path reports a reason for the [auto-approve] log.
+        listOf(
+            "text-not-exact", "not-visible",
+            "no-dialog-or-reject-sibling", "danger-word",
+            "cooldown", "already-clicked", "iframe-cross-origin"
+        ).forEach { assertTrue(it, script.contains(it)) }
+        // No permanent dataset marker visible to the page.
+        assertFalse(script.contains("dataset.shanevClicked"))
     }
 }

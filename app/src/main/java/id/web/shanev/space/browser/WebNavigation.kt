@@ -49,11 +49,11 @@ object WebNavigation {
         "auth.openai.com"
     )
 
-    /** Google sign-in hosts that get the desktop UA treatment. */
-    fun isGoogleAuthHost(host: String?): Boolean =
-        host?.lowercase() in setOf(
-            "accounts.google.com", "accounts.youtube.com"
-        )
+    // NOTE: there is deliberately no per-host UA treatment any
+    // more. Swapping the UA for Google auth hosts (and restoring it
+    // afterwards) changed the identity mid-session, which captcha
+    // widgets read as bot behaviour; the UA is pinned per WebView
+    // in WebViewSetup instead.
 
     fun isAuthHost(host: String?): Boolean {
         val normalized = host?.lowercase() ?: return false
@@ -77,7 +77,17 @@ object WebNavigation {
         isRedirect: Boolean = false
     ): Boolean {
         val scheme = uri.scheme?.lowercase()
+        // Captcha/challenge endpoints never leave the WebView:
+        // no preview sheet, no external app. Their iframe/script/
+        // postMessage flow only works in place (see CaptchaHosts).
+        if ((scheme == "http" || scheme == "https") &&
+            CaptchaHosts.isCaptcha(uri.host, uri.path)
+        ) {
+            return false
+        }
         return when (scheme) {
+            // about:blank / about:srcdoc are how captcha widgets
+            // and many embeds bootstrap their frame; always allow.
             "http", "https", "about" -> false
             "blob", "data" -> {
                 // Blob/data navigation is preview by default:

@@ -9,13 +9,15 @@ import id.web.shanev.space.browser.profile.ProfileManager
 import id.web.shanev.space.data.preferences.AppSettings
 import id.web.shanev.space.domain.UserAgentPreset
 import id.web.shanev.space.domain.UserAgents
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * Shared WebView configuration for account sessions, link previews, and
  * browser mode, tuned for maximum site compatibility:
  *
  * - Chrome-like user agent. The default WebView UA contains "; wv", which
- *   many sites (including Google sign-in and several app shells) use to
+ *   many sites (several app shells and bot checks) use to
  *   block or blank the page. We strip that marker and the legacy
  *   "Version/4.0" token so sites treat us like Chrome on Android.
  * - Algorithmic darkening OFF. Sites with their own dark theme were being
@@ -30,8 +32,28 @@ object WebViewSetup {
     @Volatile
     private var serviceWorkerClientSet = false
 
-    val DESKTOP_UA: String =
-        UserAgentPreset.CHROME_DESKTOP.userAgent!!
+    /**
+     * UA pinned per WebView for the whole session. A captcha widget
+     * (Turnstile 600010 on dash.cloudflare.com in the device log)
+     * treats a UA that changes between page load and challenge as
+     * bot behaviour, so navigation must never swap the UA: the old
+     * per-host Google-auth desktop-UA swap is gone, and configure()
+     * re-runs (pooled view re-entry, preview sheet adopting a popup)
+     * keep the pinned value. Only an explicit user action -- desktop
+     * toggle or the UA picker -- calls [applyUserAgent].
+     */
+    private val pinnedUserAgents: MutableMap<WebView, String> =
+        Collections.synchronizedMap(WeakHashMap())
+
+    /** Views where a captcha was seen; third-party cookies stay on. */
+    private val captchaCookieViews: MutableSet<WebView> =
+        Collections.newSetFromMap(
+            Collections.synchronizedMap(WeakHashMap<WebView, Boolean>())
+        )
+
+    /** [view]+provider+host already logged, so [captcha] stays short. */
+    private val captchaLogged: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf())
 
     /**
      * Generic Chrome-like UA. Previously derived from the stock
@@ -84,44 +106,75 @@ object WebViewSetup {
 
 
     /**
-     * Google sign-in in an embedded WebView is rejected with
-     * disallowed_useragent when the UA looks like a mobile WebView.
-     * For Google auth hosts only, present the plain desktop Chrome
-     * identity (same UA as Desktop site mode, client hints synced)
-     * and allow third-party cookies so the OAuth round-trip can set
-     * its cookies; leaving the auth host restores the normal UA and
-     * the user's third-party-cookie setting. Returns true when the
-     * UA changed and the caller must load [url] itself, so the very
-     * first auth request already carries the desktop identity.
-     * Honest limit: Google may still reject some flows server-side;
-     * this removes the user-agent signal, it is not a guarantee.
+     * Explicit user UA change (desktop toggle, UA picker): re-pin,
+     * apply, and keep client hints in sync. Callers reload after
+     * this so the whole session restarts under one identity --
+     * never call it from navigation callbacks.
      */
-    fun authNavigationUa(
-        view: WebView,
-        url: String,
-        normalUa: String,
-        thirdPartyCookies: Boolean
-    ): Boolean {
-        val host = runCatching {
-            android.net.Uri.parse(url).host?.lowercase()
-        }.getOrNull()
-        val auth = WebNavigation.isGoogleAuthHost(host)
-        val desired = if (auth) DESKTOP_UA else normalUa
-        runCatching {
-            android.webkit.CookieManager.getInstance()
-                .setAcceptThirdPartyCookies(
-                    view, if (auth) true else thirdPartyCookies
-                )
+    fun applyUserAgent(view: WebView, ua: String) {
+        pinnedUserAgents[view] = ua
+        if (view.settings.userAgentString != ua) {
+            view.settings.userAgentString = ua
         }
-        if (view.settings.userAgentString == desired) return false
-        view.settings.userAgentString = desired
-        applyClientHints(view, desired)
-        id.web.shanev.space.util.AppLog.log(
-            "auth",
-            if (auth) "desktop UA for $host"
-            else "normal UA restored at $host"
-        )
-        return true
+        applyClientHints(view, ua)
+    }
+
+    /**
+     * A popup (window.open / target=_blank) must present the exact
+     * identity of its opener; a fresh WebView would otherwise fall
+     * back to the stock WebView UA (with "; wv" and the device
+     * model) or to the global preset, both mid-session changes.
+     */
+    fun inheritUserAgent(from: WebView, to: WebView) {
+        val ua = pinnedUserAgents[from]
+            ?: from.settings.userAgentString
+            ?: return
+        applyUserAgent(to, ua)
+    }
+
+    /**
+     * A captcha/challenge endpoint was sighted in this view (main
+     * frame, iframe or script -- see [CaptchaHosts]). Turn
+     * third-party cookies on for the view so the cross-site
+     * challenge frame can set/read its cookies, and keep them on
+     * for the rest of the session even if the setting is off:
+     * CookieManager only has a per-WebView flag, there is no
+     * per-host switch. Logs "[captcha] provider host" only --
+     * never the URL, query, sitekey or token.
+     */
+    fun onCaptchaSeen(
+        view: WebView, url: String?, profileId: String?
+    ) {
+        val provider = CaptchaHosts.providerForUrl(url) ?: return
+        val host = CaptchaHosts.hostOf(url) ?: return
+        captchaCookieViews.add(view)
+        // shouldInterceptRequest runs on a network thread; the
+        // per-view cookie flag belongs on the UI thread. A script
+        // sighting (api.js) still lands before the challenge
+        // iframe is created.
+        view.post {
+            runCatching {
+                val managers = buildList {
+                    if (profileId != null) {
+                        add(ProfileManager.cookieManagerFor(profileId))
+                    }
+                    add(android.webkit.CookieManager.getInstance())
+                }.distinct()
+                managers.forEach { manager ->
+                    manager.setAcceptCookie(true)
+                    manager.setAcceptThirdPartyCookies(view, true)
+                }
+            }
+        }
+        val key = System.identityHashCode(view).toString() +
+            "|" + provider + "|" + host
+        if (captchaLogged.add(key)) {
+            id.web.shanev.space.util.AppLog.log(
+                "captcha",
+                "provider=$provider host=$host " +
+                    "third-party-cookies=on shim=skipped-in-frame"
+            )
+        }
     }
 
     fun applyClientHints(view: WebView, ua: String) {
@@ -249,8 +302,16 @@ object WebViewSetup {
             textZoom = 100
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             safeBrowsingEnabled = true
-            userAgentString =
-                resolveUserAgent(settings, desktopMode, websiteId)
+        }
+        // Pin the UA for the session (see pinnedUserAgents): the
+        // first configure wins, later ones keep the pinned value so
+        // re-entering a pooled view or adopting a popup into the
+        // preview sheet never changes identity mid-session.
+        val pinnedUa = pinnedUserAgents[view] ?: resolveUserAgent(
+            settings, desktopMode, websiteId
+        ).also { pinnedUserAgents[view] = it }
+        if (view.settings.userAgentString != pinnedUa) {
+            view.settings.userAgentString = pinnedUa
         }
         // Passkeys / WebAuthn: default is NONE (API hidden). Use
         // FOR_APP, never FOR_BROWSER: the browser mode makes Chromium
@@ -270,54 +331,11 @@ object WebViewSetup {
                 )
             }
         }
-        // Client Hints must match the custom UA: setUserAgentString
+        // Client Hints must match the pinned UA: setUserAgentString
         // alone leaves Sec-CH-UA / navigator.userAgentData exposing
         // the real device model and WebView brand, which sites use
         // for bot checks and fingerprinting.
-        if (WebViewFeature.isFeatureSupported(
-                WebViewFeature.USER_AGENT_METADATA
-            )
-        ) {
-            runCatching {
-                val ua = view.settings.userAgentString ?: ""
-                val chromeMajor = Regex("Chrome/(\\d+)")
-                    .find(ua)?.groupValues?.get(1)
-                val builder = androidx.webkit.UserAgentMetadata.Builder()
-                    .setMobile(ua.contains("Mobile"))
-                    .setPlatform(
-                        when {
-                            ua.contains("Android") -> "Android"
-                            ua.contains("iPhone") -> "iOS"
-                            else -> "Linux"
-                        }
-                    )
-                if (ua.contains("Pixel 8")) {
-                    builder.setModel("Pixel 8")
-                        .setPlatformVersion("14.0.0")
-                }
-                if (chromeMajor != null) {
-                    builder.setBrandVersionList(
-                        listOf(
-                            androidx.webkit.UserAgentMetadata
-                                .BrandVersion.Builder()
-                                .setBrand("Google Chrome")
-                                .setMajorVersion(chromeMajor)
-                                .setFullVersion("$chromeMajor.0.0.0")
-                                .build(),
-                            androidx.webkit.UserAgentMetadata
-                                .BrandVersion.Builder()
-                                .setBrand("Chromium")
-                                .setMajorVersion(chromeMajor)
-                                .setFullVersion("$chromeMajor.0.0.0")
-                                .build()
-                        )
-                    )
-                }
-                WebSettingsCompat.setUserAgentMetadata(
-                    view.settings, builder.build()
-                )
-            }
-        }
+        applyClientHints(view, pinnedUa)
         // Payment Request API (WebView 137+): opt-in via AndroidX
         // WebKit; manifest declares the PAY queries intents payment
         // handlers answer. Secure Payment Confirmation stays
@@ -346,9 +364,14 @@ object WebViewSetup {
             if (profileId != null) add(ProfileManager.cookieManagerFor(profileId))
             add(android.webkit.CookieManager.getInstance())
         }.distinct()
+        // Once a captcha has been seen in this view its cookies
+        // stay on (see onCaptchaSeen); configure must not turn
+        // them back off mid-challenge.
+        val thirdParty = settings.thirdPartyCookies ||
+            view in captchaCookieViews
         managers.forEach { manager ->
             manager.setAcceptCookie(true)
-            manager.setAcceptThirdPartyCookies(view, settings.thirdPartyCookies)
+            manager.setAcceptThirdPartyCookies(view, thirdParty)
         }
         // Allow service workers (many AI app shells register one for the
         // session/token refresh); default client = network passthrough.

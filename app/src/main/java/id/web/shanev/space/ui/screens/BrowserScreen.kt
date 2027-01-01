@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import id.web.shanev.space.R
+import id.web.shanev.space.browser.CaptchaHosts
 import id.web.shanev.space.browser.ConsoleEntry
 import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
@@ -611,16 +612,11 @@ fun BrowserScreen(
         desktopMode = desktop,
         siteOverride = browserUaOverride
     )
-    val effectiveUa = resolveBrowserUa(desktopMode)
-    var appliedUa by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(effectiveUa, webView) {
-        val view = webView ?: return@LaunchedEffect
-        if (appliedUa != null && appliedUa != effectiveUa) {
-            view.settings.userAgentString = effectiveUa
-            if (currentUrl != null) view.reload()
-        }
-        appliedUa = effectiveUa
-    }
+    // The UA is pinned per WebView session (WebViewSetup) and is
+    // NOT re-resolved when the host changes: swapping identity
+    // mid-session (per-host override, Google-auth desktop UA) is
+    // what made Turnstile fail with 600010. Only the desktop
+    // toggle and the UA picker re-pin it, with a reload.
 
     LaunchedEffect(initialUrl) {
         if (initialUrl != null) {
@@ -710,16 +706,10 @@ fun BrowserScreen(
                                     request.isRedirect
                                 )
                             }
-                            if (request.isForMainFrame &&
-                                WebViewSetup.authNavigationUa(
-                                    view, request.url.toString(),
-                                    resolveBrowserUa(desktopMode),
-                                    latestSettings.thirdPartyCookies
-                                )
-                            ) {
-                                view.loadUrl(request.url.toString())
-                                return true
-                            }
+                            WebViewSetup.onCaptchaSeen(
+                                view, request.url.toString(),
+                                BROWSER_PROFILE_ID
+                            )
                             // Link preview panel, same rule as the
                             // viewer: a tapped main-frame link that
                             // leaves the current site opens in the
@@ -740,6 +730,9 @@ fun BrowserScreen(
                                 request.hasGesture() &&
                                 leavesSite &&
                                 !WebNavigation.isAuthHost(targetHost) &&
+                                !CaptchaHosts.isCaptchaUrl(
+                                    request.url.toString()
+                                ) &&
                                 latestSettings.linkPreviewEnabled
                             ) {
                                 previewUrl = request.url.toString()
@@ -753,6 +746,10 @@ fun BrowserScreen(
                             view: WebView,
                             request: WebResourceRequest
                         ): android.webkit.WebResourceResponse? {
+                            WebViewSetup.onCaptchaSeen(
+                                view, request.url.toString(),
+                                BROWSER_PROFILE_ID
+                            )
                             DevToolsStore.addRequest(
                                 devToolsKey,
                                 request.method ?: "GET",
@@ -813,15 +810,9 @@ fun BrowserScreen(
                                 DevToolsStore.clearConsole(devToolsKey)
                                 DevToolsStore.clearNetwork(devToolsKey)
                             }
-                            if (url != null &&
-                                WebViewSetup.authNavigationUa(
-                                    view, url,
-                                    resolveBrowserUa(desktopMode),
-                                    latestSettings.thirdPartyCookies
-                                ) && WebNavigation.isGoogleAuthHost(
-                                    UrlValidator.hostOf(url)
-                                )
-                            ) view.reload()
+                            WebViewSetup.onCaptchaSeen(
+                                view, url, BROWSER_PROFILE_ID
+                            )
                             currentUrl = url
                             pageError = null
                             DevToolsStore.updateDiagnostic(devToolsKey) {
@@ -1169,6 +1160,7 @@ fun BrowserScreen(
                                 temp, latestSettings, desktopMode,
                                 BROWSER_PROFILE_ID
                             )
+                            WebViewSetup.inheritUserAgent(view, temp)
                             // Bridges before transport load; see
                             // WebsiteViewer popup.
                             DevToolsBridge.install(temp, devToolsKey)
@@ -2314,10 +2306,10 @@ fun BrowserScreen(
                         val nextDesktop = !desktopMode
                         desktopMode = nextDesktop
                         webView?.let { view ->
-                            val nextUa = resolveBrowserUa(nextDesktop)
-                            view.settings.userAgentString = nextUa
-                            // Keep the UA effect from reloading twice.
-                            appliedUa = nextUa
+                            // Explicit user change: re-pin + reload.
+                            WebViewSetup.applyUserAgent(
+                                view, resolveBrowserUa(nextDesktop)
+                            )
                             view.reload()
                         }
                         showMore = false
@@ -2902,6 +2894,25 @@ fun BrowserScreen(
 
     if (showUserAgentPicker) {
         val host = currentHost
+        // Explicit picker choice re-pins the session UA and
+        // reloads. Navigating to another host never does this,
+        // even if that host has a saved override: the override
+        // applies when the user picks it here (or in a fresh
+        // session), not mid-session.
+        fun applyPickedUa(ua: String) {
+            webView?.let { view ->
+                WebViewSetup.applyUserAgent(view, ua)
+                view.reload()
+            }
+            showUserAgentPicker = false
+        }
+        fun uaFor(override: SiteUserAgent?): String =
+            UserAgents.resolve(
+                globalPreset = settings.userAgentPreset,
+                globalCustom = settings.userAgentCustom,
+                desktopMode = desktopMode,
+                siteOverride = override
+            )
         UserAgentSheet(
             title = if (host != null) {
                 "User agent for $host"
@@ -2929,7 +2940,7 @@ fun BrowserScreen(
                         )
                     }
                 }
-                showUserAgentPicker = false
+                applyPickedUa(uaFor(null))
             },
             onSelectPreset = { preset ->
                 if (host != null) {
@@ -2941,25 +2952,34 @@ fun BrowserScreen(
                             )
                         )
                     }
+                    applyPickedUa(uaFor(SiteUserAgent(preset)))
                 } else {
                     viewModel.updateSettings {
                         it.copy(userAgentPreset = preset.name)
                     }
+                    applyPickedUa(
+                        UserAgents.resolve(
+                            globalPreset = preset.name,
+                            globalCustom = settings.userAgentCustom,
+                            desktopMode = desktopMode,
+                            siteOverride = null
+                        )
+                    )
                 }
-                showUserAgentPicker = false
             },
             onSelectCustom = { custom ->
+                val chosen = SiteUserAgent(
+                    UserAgentPreset.CUSTOM, custom
+                )
                 if (host != null) {
                     viewModel.updateSettings {
                         it.copy(
                             siteUserAgents = encodeBrowserUserAgent(
-                                it.siteUserAgents, host,
-                                SiteUserAgent(
-                                    UserAgentPreset.CUSTOM, custom
-                                )
+                                it.siteUserAgents, host, chosen
                             )
                         )
                     }
+                    applyPickedUa(uaFor(chosen))
                 } else {
                     viewModel.updateSettings {
                         it.copy(
@@ -2967,8 +2987,16 @@ fun BrowserScreen(
                             userAgentCustom = custom
                         )
                     }
+                    applyPickedUa(
+                        UserAgents.resolve(
+                            globalPreset =
+                                UserAgentPreset.CUSTOM.name,
+                            globalCustom = custom,
+                            desktopMode = desktopMode,
+                            siteOverride = null
+                        )
+                    )
                 }
-                showUserAgentPicker = false
             },
             onDismiss = { showUserAgentPicker = false }
         )

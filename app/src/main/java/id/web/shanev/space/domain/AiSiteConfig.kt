@@ -237,35 +237,73 @@ object AiSiteConfig {
 }
 
 /**
- * Bridge for the auto-approve observer: the page can only report that a
- * button was clicked, so Shanev can toast it. It exposes nothing else.
+ * Bridge for the auto-approve observer: the page can only report
+ * that a button was clicked (toast + log) or why a candidate was
+ * skipped (log). It exposes nothing else. Reasons are whitelisted
+ * and labels/hosts truncated, so a page cannot stuff the log.
  */
 class AutoApproveBridge(private val onClicked: (String) -> Unit) {
     @Volatile
     private var lastToastAt: Long = 0
+    private val lastSkipAt = mutableMapOf<String, Long>()
 
     @JavascriptInterface
-    fun clicked(label: String?) {
+    fun clicked(label: String?, host: String?) {
+        val safeLabel = label?.trim()?.take(40).orEmpty()
+        id.web.shanev.space.util.AppLog.log(
+            "auto-approve",
+            "clicked label=$safeLabel host=${host?.take(80).orEmpty()}"
+        )
         val now = System.currentTimeMillis()
         if (now - lastToastAt < 2_000) return
         lastToastAt = now
-        onClicked(label?.trim()?.take(40).orEmpty())
+        onClicked(safeLabel)
+    }
+
+    @JavascriptInterface
+    fun skipped(reason: String?, label: String?, host: String?) {
+        val safeReason = reason?.takeIf { it in SKIP_REASONS }
+            ?: return
+        val safeHost = host?.take(80).orEmpty()
+        val key = "$safeReason|$safeHost"
+        val now = System.currentTimeMillis()
+        synchronized(lastSkipAt) {
+            if (now - (lastSkipAt[key] ?: 0) < 10_000) return
+            lastSkipAt[key] = now
+        }
+        id.web.shanev.space.util.AppLog.log(
+            "auto-approve",
+            "skip reason=$safeReason host=$safeHost " +
+                "label=${label?.trim()?.take(40).orEmpty()}"
+        )
     }
 
     companion object {
         const val BRIDGE_NAME = "ShanevAutoApprove"
 
+        private val SKIP_REASONS = setOf(
+            "not-known-host", "text-not-exact", "not-visible",
+            "no-dialog-or-reject-sibling", "danger-word",
+            "cooldown", "already-clicked", "iframe-cross-origin"
+        )
+
         /**
          * Careful in-page approval auto-clicker. Safeguards:
          * - runs only on known AI hosts (checked again in JS),
-         * - exact-match button text only (Approve/Allow/Setuju/Izinkan/
-         *   Continue/Lanjutkan),
-         * - only inside a dialog/alertdialog, or a container that also has
-         *   a Deny/Reject/Tolak/Cancel button (approval-card pattern),
-         * - never when the dialog mentions delete/payment/purchase/password
-         *   (English or Indonesian),
-         * - each element clicked at most once, 3s global cooldown,
-         * - every click reported to Shanev for a toast.
+         * - exact-match button text only (EN + ID variants:
+         *   Approve/Allow/Accept/Setuju/Setujui/Izinkan/...),
+         * - only inside a dialog/alertdialog/<dialog>, or a
+         *   container that also has a Deny/Reject/Tolak/Cancel
+         *   button (approval-card pattern),
+         * - never when the container mentions delete/payment/
+         *   purchase/password (English or Indonesian),
+         * - scans open shadow DOM and same-origin iframes too
+         *   (cross-origin frames cannot be read; logged as skip),
+         * - MutationObserver (childList + attributes +
+         *   characterData, debounced) plus a 1.2s interval, so
+         *   late/enabled/animated prompts are still caught,
+         * - per-element click cap (2) and 2.5s global cooldown,
+         * - every click and every skip reason reported to Shanev.
          */
         val START_SCRIPT: String = """
             (function() {
@@ -275,76 +313,227 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
               var known = HOSTS.some(function(d) {
                 return host === d || host.endsWith('.' + d);
               });
-              if (!known) return;
+              function reportSkip(reason, label) {
+                try {
+                  ShanevAutoApprove.skipped(reason, label || '', host);
+                } catch (e) {}
+              }
+              if (!known) { reportSkip('not-known-host', ''); return; }
               if (window.__shanevAutoApprove) return;
-              var APPROVE = ['approve','allow','setuju','izinkan',
-                             'continue','lanjutkan'];
-              var REJECT = ['deny','reject','decline','tolak','cancel',
-                            'batal','batalkan','disallow'];
+              var APPROVE = ['approve','approve once','approve always',
+                'allow','allow once','allow always','accept','confirm',
+                'yes','yes, approve','yes, allow','proceed','authorize',
+                'grant','grant access','continue','ok',
+                'setuju','setujui','setuju sekali','izinkan',
+                'izinkan sekali','izinkan selalu','ya','ya, izinkan',
+                'ya, setuju','terima','konfirmasi','lanjutkan','lanjut',
+                'berikan izin','oke'];
+              var NEAR = /(approve|allow|accept|authorize|setuju|izinkan|terima|konfirmasi)/;
+              var REJECT = ['deny','reject','decline','disallow','cancel',
+                'no','no thanks','not now','skip','tolak','batal',
+                'batalkan','tidak','tidak, terima kasih','jangan',
+                'nanti saja','lewati'];
               var DANGER = ['delete','remove','payment','pay ','purchase',
-                            'buy','subscribe','password','hapus','bayar',
-                            'beli','langganan','kata sandi','transfer'];
+                'buy','subscribe','password','checkout','permanently',
+                'erase','hapus','bayar','beli','langganan','kata sandi',
+                'transfer','permanen'];
               var lastClick = 0;
+              var clickCounts = new WeakMap();
+              var skipSeen = {};
+              function skip(reason, label) {
+                var key = reason + '|' + label;
+                var now = Date.now();
+                if (now - (skipSeen[key] || 0) < 30000) return;
+                skipSeen[key] = now;
+                reportSkip(reason, label);
+              }
               function norm(el) {
-                return (el.innerText || el.value || el.getAttribute('aria-label') || '')
-                  .trim().toLowerCase().replace(/\s+/g, ' ');
+                var raw = el.innerText || el.value ||
+                  el.getAttribute('aria-label') ||
+                  el.getAttribute('title') || '';
+                return raw.trim().toLowerCase()
+                  .replace(/\s+/g, ' ')
+                  .replace(/^[✓✔→\s]+/, '')
+                  .replace(/[.!…\s]+$/, '');
               }
               function visible(el) {
                 if (el.disabled) return false;
+                if (el.getAttribute('aria-disabled') === 'true') {
+                  return false;
+                }
                 var r = el.getBoundingClientRect();
-                return r.width > 0 && r.height > 0;
+                if (r.width <= 0 || r.height <= 0) return false;
+                try {
+                  if (el.checkVisibility &&
+                      !el.checkVisibility(
+                        { checkOpacity: true,
+                          checkVisibilityCSS: true })) {
+                    return false;
+                  }
+                  var cs = getComputedStyle(el);
+                  if (cs.display === 'none' ||
+                      cs.visibility === 'hidden' ||
+                      parseFloat(cs.opacity || '1') === 0) {
+                    return false;
+                  }
+                } catch (e) {}
+                return true;
               }
-              function buttonsIn(root) {
-                return Array.prototype.slice.call(root.querySelectorAll(
-                  'button, [role="button"], input[type="button"], input[type="submit"]'));
-              }
-              function scan() {
-                var now = Date.now();
-                if (now - lastClick < 3000) return;
-                var candidates = buttonsIn(document).filter(function(el) {
-                  return visible(el) && !el.dataset.shanevClicked &&
-                    APPROVE.indexOf(norm(el)) >= 0;
-                });
-                for (var i = 0; i < candidates.length; i++) {
-                  var el = candidates[i];
-                  var dialog = el.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]');
-                  var container = dialog;
-                  if (!container) {
-                    var node = el.parentElement;
-                    for (var depth = 0; node && depth < 6; depth++) {
-                      var hasReject = buttonsIn(node).some(function(b) {
-                        return b !== el && REJECT.indexOf(norm(b)) >= 0;
-                      });
-                      if (hasReject) { container = node; break; }
-                      node = node.parentElement;
+              var BTN = 'button, [role="button"], ' +
+                'input[type="button"], input[type="submit"]';
+              // Buttons in a root plus its open shadow trees.
+              function collectButtons(root, out, depth) {
+                if (!root || depth > 5 || out.length > 400) return out;
+                try {
+                  var found = root.querySelectorAll(BTN);
+                  for (var i = 0; i < found.length; i++) {
+                    out.push(found[i]);
+                  }
+                  var all = root.querySelectorAll('*');
+                  for (var j = 0; j < all.length && j < 4000; j++) {
+                    if (all[j].shadowRoot) {
+                      observeRoot(all[j].shadowRoot);
+                      collectButtons(all[j].shadowRoot, out, depth + 1);
                     }
                   }
-                  if (!container) continue;
-                  var text = (container.innerText || '').toLowerCase();
-                  var dangerous = DANGER.some(function(w) {
-                    return text.indexOf(w) >= 0;
-                  });
-                  if (dangerous) continue;
-                  el.dataset.shanevClicked = '1';
-                  lastClick = now;
+                } catch (e) {}
+                return out;
+              }
+              function allButtons() {
+                var out = collectButtons(document, [], 0);
+                var frames = document.querySelectorAll('iframe');
+                for (var i = 0; i < frames.length && i < 10; i++) {
+                  try {
+                    var doc = frames[i].contentDocument;
+                    if (doc) {
+                      observeRoot(doc);
+                      collectButtons(doc, out, 0);
+                    }
+                  } catch (e) {
+                    skip('iframe-cross-origin', '');
+                  }
+                }
+                return out;
+              }
+              function parentOf(el) {
+                if (el.parentElement) return el.parentElement;
+                var root = el.getRootNode && el.getRootNode();
+                return root && root.host ? root.host : null;
+              }
+              function containerFor(el) {
+                var node = el;
+                for (var d = 0; node && d < 12; d++) {
+                  var role = node.getAttribute &&
+                    node.getAttribute('role');
+                  if (role === 'dialog' || role === 'alertdialog' ||
+                      node.getAttribute('aria-modal') === 'true' ||
+                      node.tagName === 'DIALOG') {
+                    return node;
+                  }
+                  node = parentOf(node);
+                }
+                node = parentOf(el);
+                for (var depth = 0; node && depth < 8; depth++) {
+                  var hasReject = collectButtons(node, [], 0)
+                    .some(function(b) {
+                      return b !== el &&
+                        REJECT.indexOf(norm(b)) >= 0;
+                    });
+                  if (hasReject) return node;
+                  node = parentOf(node);
+                }
+                return null;
+              }
+              function scan() {
+                var buttons = allButtons();
+                var now = Date.now();
+                for (var i = 0; i < buttons.length; i++) {
+                  var el = buttons[i];
                   var label = norm(el);
+                  if (APPROVE.indexOf(label) < 0) {
+                    if (label && label.length <= 40 &&
+                        NEAR.test(label) && visible(el)) {
+                      skip('text-not-exact', label);
+                    }
+                    continue;
+                  }
+                  if ((clickCounts.get(el) || 0) >= 2) {
+                    skip('already-clicked', label);
+                    continue;
+                  }
+                  if (!visible(el)) {
+                    skip('not-visible', label);
+                    continue;
+                  }
+                  var container = containerFor(el);
+                  if (!container) {
+                    skip('no-dialog-or-reject-sibling', label);
+                    continue;
+                  }
+                  var text = (container.innerText ||
+                    container.textContent || '').toLowerCase();
+                  if (DANGER.some(function(w) {
+                    return text.indexOf(w) >= 0;
+                  })) {
+                    skip('danger-word', label);
+                    continue;
+                  }
+                  if (now - lastClick < 2500) {
+                    skip('cooldown', label);
+                    schedule(2600 - (now - lastClick));
+                    continue;
+                  }
+                  clickCounts.set(
+                    el, (clickCounts.get(el) || 0) + 1);
+                  lastClick = now;
                   el.click();
-                  try { ShanevAutoApprove.clicked(label); } catch (e) {}
+                  try {
+                    ShanevAutoApprove.clicked(label, host);
+                  } catch (e) {}
                   return;
                 }
               }
-              var observer = new MutationObserver(function() { scan(); });
-              observer.observe(document.documentElement,
-                { childList: true, subtree: true });
-              var timer = setInterval(scan, 1500);
+              var scheduled = null;
+              function schedule(delay) {
+                if (scheduled) return;
+                scheduled = setTimeout(function() {
+                  scheduled = null;
+                  scan();
+                }, delay == null ? 150 : delay);
+              }
+              var observers = [];
+              var observed = new WeakSet();
+              function observeRoot(root) {
+                var target = root.documentElement || root;
+                if (!target || observed.has(target)) return;
+                observed.add(target);
+                try {
+                  var observer = new MutationObserver(function() {
+                    schedule(150);
+                  });
+                  observer.observe(target, {
+                    childList: true, subtree: true,
+                    characterData: true, attributes: true,
+                    attributeFilter: ['disabled', 'class', 'style',
+                      'hidden', 'aria-label', 'aria-disabled', 'open']
+                  });
+                  observers.push(observer);
+                } catch (e) {}
+              }
+              observeRoot(document);
+              var timer = setInterval(scan, 1200);
               window.__shanevAutoApprove = {
                 stop: function() {
-                  observer.disconnect();
+                  observers.forEach(function(o) { o.disconnect(); });
+                  observers = [];
                   clearInterval(timer);
+                  if (scheduled) clearTimeout(scheduled);
                   window.__shanevAutoApprove = null;
                 }
               };
               scan();
+              setTimeout(scan, 400);
+              setTimeout(scan, 1200);
             })();
         """.trimIndent()
 

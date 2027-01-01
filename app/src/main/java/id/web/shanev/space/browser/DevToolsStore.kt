@@ -367,6 +367,7 @@ object DevToolsStore {
      */
     val CAPTURE_SCRIPT: String = """
 (function(){
+${CaptchaHosts.JS_GUARD}
   if(window.__shanevNetCapture) return;
   var bridge=null;
   try{ bridge=window.ShanevDevTools||null; }catch(e){}
@@ -682,6 +683,7 @@ class DevToolsBridge(private val storeKey: String) {
 
         /** Fallback re-inject after navigation (no document-start). */
         fun inject(view: WebView) {
+            if (CaptchaHosts.isCaptchaUrl(view.url)) return
             runCatching {
                 view.evaluateJavascript(DevToolsStore.CAPTURE_SCRIPT, null)
             }

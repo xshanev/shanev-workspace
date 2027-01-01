@@ -218,11 +218,15 @@ object WebCompat {
 
     /** Re-inject after navigation for WebViews without document-start. */
     fun inject(view: WebView) {
+        // Never inject into a captcha main frame (the JS guard
+        // covers captcha iframes under a normal page).
+        if (CaptchaHosts.isCaptchaUrl(view.url)) return
         runCatching { view.evaluateJavascript(SHIM_SCRIPT, null) }
     }
 
     val SHIM_SCRIPT: String = """
 (function(){
+${CaptchaHosts.JS_GUARD}
 if(window.__shanevCompatInstalled) return;
 if(!window.ShanevCompat) return; // retry on later inject; do not
 // latch the installed flag before the bridge exists, or the shim

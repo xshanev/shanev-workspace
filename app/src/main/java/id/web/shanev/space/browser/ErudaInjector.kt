@@ -29,6 +29,8 @@ object ErudaInjector {
 
     fun injectIfEnabled(view: WebView, enabled: Boolean) {
         if (!enabled) return
+        // Devtools overlay must not land on a captcha main frame.
+        if (CaptchaHosts.isCaptchaUrl(view.url)) return
         val eruda = loadScript(view.context) ?: return
         // Fast path: already present in this document, just make sure the
         // entry button is shown.

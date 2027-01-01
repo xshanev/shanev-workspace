@@ -426,6 +426,7 @@ object FileDownloads {
 
     /** Re-inject capture after navigation (no document-start support). */
     fun inject(view: WebView) {
+        if (CaptchaHosts.isCaptchaUrl(view.url)) return
         runCatching { view.evaluateJavascript(CAPTURE_SCRIPT, null) }
     }
 
@@ -668,6 +669,7 @@ object FileDownloads {
      */
     val CAPTURE_SCRIPT: String = """
 (function(){
+${CaptchaHosts.JS_GUARD}
 if(window.__shanevFileCapture) return;
 if(!window.ShanevDownload) return; // do not latch the flag before
 // the bridge exists: document-start can run before the JS interface
