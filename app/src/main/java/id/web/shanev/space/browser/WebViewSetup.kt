@@ -42,7 +42,13 @@ object WebViewSetup {
      * keep the pinned value. Only an explicit user action -- desktop
      * toggle or the UA picker -- calls [applyUserAgent].
      */
-    private val pinnedUserAgents: MutableMap<WebView, String> =
+    /** explicit = picker/desktop/inherited choice; non-explicit pins
+     * follow a global Settings change on next configure(). */
+    private data class PinnedUa(val ua: String, val explicit: Boolean)
+    private val pinnedUserAgents: MutableMap<WebView, PinnedUa> =
+        Collections.synchronizedMap(WeakHashMap())
+    /** Real engine Chrome version captured before any preset UA. */
+    private val stockChromeVersions: MutableMap<WebView, String> =
         Collections.synchronizedMap(WeakHashMap())
 
     /** Views where a captcha was seen; third-party cookies stay on. */
@@ -95,8 +101,10 @@ object WebViewSetup {
      */
     fun consistentUserAgent(view: WebView, resolved: String): String {
         val stock = view.settings.userAgentString.orEmpty()
-        val chrome = Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
-            .find(stock)?.groupValues?.get(1)
+        val chrome = stockChromeVersions[view]
+            ?: Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
+                .find(stock)?.groupValues?.get(1)
+                ?.also { stockChromeVersions[view] = it }
             ?: Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
                 .find(resolved)?.groupValues?.get(1)
             ?: return resolved
@@ -105,10 +113,8 @@ object WebViewSetup {
             else "$major.0.0.0"
         return when (resolved) {
             UserAgentPreset.CHROME_ANDROID.userAgent -> {
-                val android = Regex("Android ([0-9]+)")
-                    .find(stock)?.groupValues?.get(1)
-                    ?: android.os.Build.VERSION.RELEASE
-                        .substringBefore('.')
+                val android = android.os.Build.VERSION.RELEASE
+                    .substringBefore('.')
                 "Mozilla/5.0 (Linux; Android $android; K) " +
                     "AppleWebKit/537.36 (KHTML, like Gecko) " +
                     "Chrome/$version Mobile Safari/537.36"
@@ -171,7 +177,7 @@ object WebViewSetup {
      */
     fun applyUserAgent(view: WebView, ua: String) {
         val consistent = consistentUserAgent(view, ua)
-        pinnedUserAgents[view] = consistent
+        pinnedUserAgents[view] = PinnedUa(consistent, explicit = true)
         @Suppress("NAME_SHADOWING") val ua = consistent
         if (view.settings.userAgentString != ua) {
             view.settings.userAgentString = ua
@@ -186,7 +192,7 @@ object WebViewSetup {
      * model) or to the global preset, both mid-session changes.
      */
     fun inheritUserAgent(from: WebView, to: WebView) {
-        val ua = pinnedUserAgents[from]
+        val ua = pinnedUserAgents[from]?.ua
             ?: from.settings.userAgentString
             ?: return
         applyUserAgent(to, ua)
@@ -565,6 +571,12 @@ object WebViewSetup {
                     }
                 )
 
+            if (chromeMajor == null) {
+                // Firefox/Safari/custom: no Chrome brands in
+                // Sec-CH-UA / userAgentData (stale Chrome hints
+                // from a previous preset must not survive).
+                builder.setBrandVersionList(emptyList())
+            }
             if (chromeMajor != null) {
                 builder.setBrandVersionList(
                     listOf(
@@ -686,9 +698,25 @@ object WebViewSetup {
         // first configure wins, later ones keep the pinned value so
         // re-entering a pooled view or adopting a popup into the
         // preview sheet never changes identity mid-session.
-        val pinnedUa = pinnedUserAgents[view] ?: consistentUserAgent(
+        // Capture engine version while stock UA may still show.
+        consistentUserAgent(view, UserAgentPreset.CHROME_ANDROID.userAgent!!)
+        val resolvedUa = consistentUserAgent(
             view, resolveUserAgent(settings, desktopMode, websiteId)
-        ).also { pinnedUserAgents[view] = it }
+        )
+        val existingPin = pinnedUserAgents[view]
+        val pinnedUa = when {
+            existingPin == null -> resolvedUa.also {
+                pinnedUserAgents[view] = PinnedUa(it, explicit = false)
+            }
+            // Global Settings preset changed (explicit user action):
+            // non-explicit pins follow it, else pooled/Browser views
+            // stayed on the old preset (Firefox) forever.
+            !existingPin.explicit && existingPin.ua != resolvedUa ->
+                resolvedUa.also {
+                    pinnedUserAgents[view] = PinnedUa(it, explicit = false)
+                }
+            else -> existingPin.ua
+        }
         if (view.settings.userAgentString != pinnedUa) {
             view.settings.userAgentString = pinnedUa
         }

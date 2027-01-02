@@ -2953,6 +2953,7 @@ fun BrowserScreen(
         // applies when the user picks it here (or in a fresh
         // session), not mid-session.
         fun applyPickedUa(ua: String) {
+            desktopMode = false
             webView?.let { view ->
                 WebViewSetup.applyUserAgent(view, ua)
                 view.reload()
@@ -2963,7 +2964,7 @@ fun BrowserScreen(
             UserAgents.resolve(
                 globalPreset = settings.userAgentPreset,
                 globalCustom = settings.userAgentCustom,
-                desktopMode = desktopMode,
+                desktopMode = false,
                 siteOverride = override
             )
         UserAgentSheet(
@@ -3014,7 +3015,7 @@ fun BrowserScreen(
                         UserAgents.resolve(
                             globalPreset = preset.name,
                             globalCustom = settings.userAgentCustom,
-                            desktopMode = desktopMode,
+                            desktopMode = false,
                             siteOverride = null
                         )
                     )
@@ -3045,7 +3046,7 @@ fun BrowserScreen(
                             globalPreset =
                                 UserAgentPreset.CUSTOM.name,
                             globalCustom = custom,
-                            desktopMode = desktopMode,
+                            desktopMode = false,
                             siteOverride = null
                         )
                     )

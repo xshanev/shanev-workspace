@@ -52,7 +52,9 @@ object UserAgents {
         desktopMode: Boolean,
         siteOverride: SiteUserAgent?
     ): String {
-        if (desktopMode) {
+        // Per-website picker choice beats the desktop toggle, as
+        // documented; desktop only overrides the global preset.
+        if (desktopMode && siteOverride == null) {
             return UserAgentPreset.CHROME_DESKTOP.userAgent!!
         }
         val preset = siteOverride?.preset
