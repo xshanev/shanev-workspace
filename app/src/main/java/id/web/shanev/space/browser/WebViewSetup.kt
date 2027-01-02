@@ -87,9 +87,9 @@ object WebViewSetup {
      */
     fun consistentUserAgent(view: WebView, resolved: String): String {
         val stock = view.settings.userAgentString.orEmpty()
-        val chrome = Regex("Chrome/([0-9]+(?:\.[0-9]+){0,3})")
+        val chrome = Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
             .find(stock)?.groupValues?.get(1)
-            ?: Regex("Chrome/([0-9]+(?:\.[0-9]+){0,3})")
+            ?: Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
                 .find(resolved)?.groupValues?.get(1)
             ?: return resolved
         val major = chrome.substringBefore('.')
