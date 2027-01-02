@@ -51,10 +51,6 @@ object WebViewSetup {
     )
     private val pinnedUserAgents: MutableMap<WebView, PinnedUa> =
         Collections.synchronizedMap(WeakHashMap())
-    /** Real engine Chrome version captured before any preset UA. */
-    private val stockChromeVersions: MutableMap<WebView, String> =
-        Collections.synchronizedMap(WeakHashMap())
-
     /** Views where a captcha was seen; third-party cookies stay on. */
     private val captchaCookieViews: MutableSet<WebView> =
         Collections.newSetFromMap(
@@ -104,26 +100,40 @@ object WebViewSetup {
      * desktop keeps its form with the real Chrome version.
      */
     fun consistentUserAgent(view: WebView, resolved: String): String {
+        // Engine version from the WebView package itself, never
+        // from the current/resolved UA string. The old capture
+        // cached the first Chrome token it saw: on a pooled view
+        // still showing Safari, configure()'s warm-up call fell
+        // back to the catalog fallback (Chrome/159.0.8154.109)
+        // and cached THAT as the "engine" version, so returning
+        // to Chrome sent .109 under a .107 engine -- the catalog
+        // mismatch again, on fresh accounts too. Stock UA (with
+        // "; wv") is the only string fallback trusted.
         val stock = view.settings.userAgentString.orEmpty()
-        val chrome = stockChromeVersions[view]
-            ?: Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
-                .find(stock)?.groupValues?.get(1)
-                ?.also { stockChromeVersions[view] = it }
-            ?: Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
-                .find(resolved)?.groupValues?.get(1)
-            ?: return resolved
+        val chrome = runCatching {
+            androidx.webkit.WebViewCompat
+                .getCurrentWebViewPackage(view.context)
+                ?.versionName
+        }.getOrNull()?.takeIf {
+            Regex("""[0-9]+(?:\.[0-9]+){1,3}""").matches(it)
+        } ?: stock.takeIf { it.contains("; wv") }?.let {
+            Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
+                .find(it)?.groupValues?.get(1)
+        } ?: return resolved
         val major = chrome.substringBefore('.')
         val version = if (chrome.contains('.')) chrome
             else "$major.0.0.0"
-        // Chrome-family presets (incl. catalog Edge): keep the
+        // Chrome-family presets (incl. Edge): keep the
         // chosen platform/form, but the Chrome token must match
         // the real engine and Android must not claim a version /
         // model the device is not. Safari/Firefox/custom are the
         // user's explicit choice and pass through untouched.
         if (!resolved.contains("Chrome/") ||
             resolved.contains("CriOS/") ||
-            !id.web.shanev.space.domain.UserAgentCatalog
-                .isPresetUa(resolved)
+            UserAgentPreset.entries.none {
+                it != UserAgentPreset.CUSTOM &&
+                    it.userAgent == resolved
+            }
         ) return resolved
         var ua = resolved.replace(
             Regex("""Chrome/[0-9]+(?:\.[0-9]+)*"""),
@@ -645,7 +655,15 @@ object WebViewSetup {
         settings: AppSettings,
         desktopMode: Boolean,
         profileId: String?,
-        websiteId: Long? = null
+        websiteId: Long? = null,
+        // Browser per-host override (no websiteId there): without
+        // it configure() resolved/identified the global preset
+        // only, while the Browser picker pinned with no identity
+        // at all -- an explicit pin configure() could never
+        // follow, so the Browser view stayed on Safari after
+        // returning to Chrome in Settings.
+        siteUaOverride: id.web.shanev.space.domain.SiteUserAgent? =
+            null
     ) {
         ensureMatchParent(view)
         // Keep the renderer at important priority even when the window is
@@ -729,17 +747,19 @@ object WebViewSetup {
         // first configure wins, later ones keep the pinned value so
         // re-entering a pooled view or adopting a popup into the
         // preview sheet never changes identity mid-session.
-        // Capture engine version while stock UA may still show.
-        consistentUserAgent(view, UserAgentPreset.CHROME_ANDROID.userAgent!!)
+        val override = websiteId?.let {
+            UserAgents.decodeSite(settings.siteUserAgents, it)
+        } ?: siteUaOverride
         val resolvedUa = consistentUserAgent(
-            view, resolveUserAgent(settings, desktopMode, websiteId)
+            view,
+            UserAgents.resolve(
+                settings.userAgentPreset, settings.userAgentCustom,
+                desktopMode, override
+            )
         )
         val identity = UserAgents.identityFor(
             settings.userAgentPreset, settings.userAgentCustom,
-            desktopMode,
-            websiteId?.let {
-                UserAgents.decodeSite(settings.siteUserAgents, it)
-            }
+            desktopMode, override
         )
         val existingPin = pinnedUserAgents[view]
         val pinnedUa = when {

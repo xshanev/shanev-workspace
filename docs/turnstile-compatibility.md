@@ -170,3 +170,35 @@ non-Chrome presets, fetched only when the picker opens. Note the
 profile cookie jar still holds cookies from the Safari/normalized
 attempts; if this build still fails, test in a fresh account
 profile before changing code again -- cf cookies are UA-bound.
+
+## Regresi tersisa 2027-01-02 malam (akun baru + Chrome tetap gagal)
+
+Audit beda tersisa vs build clean mode yang lolos menemukan tiga
+sisa katalog/pin, bukan cookie jar (akun baru pun gagal):
+
+1. Versi engine teracuni fallback katalog: capture versi Chrome
+   menyimpan token pertama yang terlihat; di pooled view yang
+   masih Safari, warm-up configure() jatuh ke fallback katalog
+   Chrome/159.0.8154.109 dan menyimpannya sebagai versi
+   "engine", jadi balik ke Chrome tetap mengirim .109 di atas
+   engine .107 (client hints ikut .109). Sekarang versi engine
+   diambil dari paket WebView
+   (WebViewCompat.getCurrentWebViewPackage), fallback string
+   hanya UA stock ("; wv"), warm-up call dihapus.
+2. Pin Browser tanpa identity: picker/desktop Browser memanggil
+   applyUserAgent tanpa identity dan configure() Browser hanya
+   mengenal preset global, jadi pin eksplisit tidak pernah
+   diikuti perubahan Settings -- view Browser nyangkut Safari.
+   Sekarang Browser meneruskan override per-host ke configure()
+   dan identity ke applyUserAgent, sama seperti viewer.
+3. Katalog masih aktif untuk preset non-Chrome + label picker
+   ("Chrome Android 159.0.8154.109", klaim useragents.me).
+   Katalog kini nonaktif default (ENABLED=false): tidak ada
+   init/load cache/fetch, resolve dan label murni enum bawaan
+   seperti build yang lolos, subtitle picker tidak lagi
+   mengklaim preset terbaru.
+
+Client hints tetap set saat lolos (mobile/platform/brand versi
+engine asli, brand kosong untuk non-Chrome). Belum terverifikasi
+CI/perangkat; tes penentu: preset Chrome Android, situs
+Turnstile yang sama, akun yang sama seperti saat lolos.

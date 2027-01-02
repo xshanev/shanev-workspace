@@ -20,6 +20,18 @@ import java.util.concurrent.TimeUnit
  */
 object UserAgentCatalog {
 
+    /**
+     * Catalog is INACTIVE by default (2027-01-02 regression):
+     * after it shipped, Turnstile/reCAPTCHA returned 600010 even
+     * on a fresh account with the Chrome preset, while the
+     * pre-catalog clean-mode build passed on the same account.
+     * No cache load, no fetch, no catalog string or label reaches
+     * a WebView; presets are the built-in enum strings only,
+     * exactly as in the passing build. Parse/cache code stays
+     * for a future opt-in, gated by this flag.
+     */
+    const val ENABLED = false
+
     private const val PREFS = "shanev_ua_catalog"
     private const val KEY_DATA = "data"
     private const val KEY_FETCHED = "fetched_at"
@@ -38,12 +50,18 @@ object UserAgentCatalog {
     private val executor = Executors.newSingleThreadExecutor()
 
     fun userAgent(preset: UserAgentPreset): String =
-        entries[preset] ?: preset.userAgent
-        ?: UserAgentPreset.CHROME_ANDROID.userAgent!!
+        (if (ENABLED) entries[preset] else null)
+            ?: preset.userAgent
+            ?: UserAgentPreset.CHROME_ANDROID.userAgent!!
 
     /** "Safari iPhone 27.0" -- label plus catalog version. */
     fun label(preset: UserAgentPreset): String {
-        if (preset == UserAgentPreset.CUSTOM) return preset.label
+        // Plain label like the passing build: a catalog version
+        // in the picker ("Chrome Android 159.0.8154.109") claimed
+        // an identity the engine-consistent UA never sends.
+        if (!ENABLED || preset == UserAgentPreset.CUSTOM) {
+            return preset.label
+        }
         val version = versionOf(userAgent(preset))
         return if (version == null) preset.label
         else "${preset.label} $version"
@@ -63,6 +81,7 @@ object UserAgentCatalog {
 
     /** Load cache synchronously (cheap prefs read), refresh async. */
     fun init(context: Context) {
+        if (!ENABLED) return
         runCatching {
             val prefs = context.getSharedPreferences(
                 PREFS, Context.MODE_PRIVATE
@@ -75,6 +94,7 @@ object UserAgentCatalog {
     }
 
     fun refreshIfStale(context: Context) {
+        if (!ENABLED) return
         val now = System.currentTimeMillis()
         val prefs = context.applicationContext.getSharedPreferences(
             PREFS, Context.MODE_PRIVATE

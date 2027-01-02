@@ -9,9 +9,10 @@ import android.util.Base64
  * instead, like Chrome's reduced UA.
  */
 enum class UserAgentPreset(val label: String, val userAgent: String?) {
-    // Fallback strings are the latest useragents.me entries known
-    // at build time; UserAgentCatalog refreshes them weekly and
-    // these only serve offline / first-run use.
+    // Built-in preset strings only. The useragents.me catalog
+    // is inactive by default (UserAgentCatalog.ENABLED=false)
+    // after the 2027-01-02 captcha regression; nothing fetches
+    // or applies catalog strings.
     CHROME_ANDROID(
         "Chrome Android",
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 " +
@@ -97,7 +98,8 @@ object UserAgents {
         } else if (preset == UserAgentPreset.CHROME_ANDROID ||
             preset == UserAgentPreset.CHROME_DESKTOP
         ) {
-            // Default identity is NOT catalog-driven. The build
+            // Default identity is NOT catalog-driven (catalog
+            // inactive entirely). The build
             // that passed Turnstile/reCAPTCHA on device
             // (2027-01-02) sent the engine-consistent reduced UA
             // built in WebViewSetup from this fallback form;

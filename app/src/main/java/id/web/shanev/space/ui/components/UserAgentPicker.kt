@@ -52,11 +52,6 @@ fun UserAgentSheet(
 ) {
     val palette = LocalShanevPalette.current
     var showCustomEditor by remember { mutableStateOf(false) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        UserAgentCatalog.refreshIfStale(context)
-    }
-    val updated = UserAgentCatalog.fetchedAt
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -76,14 +71,9 @@ fun UserAgentSheet(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Latest presets from useragents.me" +
-                    if (updated > 0L) {
-                        " · updated " + java.text.SimpleDateFormat(
-                            "d MMM yyyy", java.util.Locale.ENGLISH
-                        ).format(java.util.Date(updated))
-                    } else {
-                        " · built-in list (offline)"
-                    } + ". Sent instead of your real device model.",
+                "Sent instead of your real device model. " +
+                    "Changing it reloads the page; captcha " +
+                    "sites work best with Chrome Android.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary
             )

@@ -72,6 +72,22 @@ class UserAgentTest {
             UserAgents.resolve("CHROME_ANDROID", "", true, null)
         )
     }
+    @Test fun catalogInactiveByDefault() {
+        // No catalog string/label reaches resolve or picker.
+        assertEquals(false, UserAgentCatalog.ENABLED)
+        assertEquals(
+            UserAgentPreset.SAFARI_IPHONE.userAgent,
+            UserAgents.resolve("SAFARI_IPHONE", "", false, null)
+        )
+        assertEquals(
+            "Chrome Android",
+            UserAgentCatalog.label(UserAgentPreset.CHROME_ANDROID)
+        )
+        assertEquals(
+            "Safari iPhone",
+            UserAgents.labelFor("SAFARI_IPHONE", null)
+        )
+    }
     @Test fun identityIgnoresCatalogVersion() {
         val a = UserAgents.identityFor("SAFARI_IPHONE", "", false, null)
         val b = UserAgents.identityFor("SAFARI_IPHONE", "", false, null)
