@@ -9,26 +9,54 @@ import android.util.Base64
  * instead, like Chrome's reduced UA.
  */
 enum class UserAgentPreset(val label: String, val userAgent: String?) {
+    // Fallback strings are the latest useragents.me entries known
+    // at build time; UserAgentCatalog refreshes them weekly and
+    // these only serve offline / first-run use.
     CHROME_ANDROID(
         "Chrome Android",
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/159.0.8154.109 " +
+            "Mobile Safari/537.36"
     ),
     CHROME_DESKTOP(
         "Chrome Desktop",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/159.0.0.0 Safari/537.36"
     ),
     SAFARI_IPHONE(
         "Safari iPhone",
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) " +
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 " +
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7_13 like Mac OS X) " +
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 " +
             "Mobile/15E148 Safari/604.1"
+    ),
+    SAFARI_DESKTOP(
+        "Safari Desktop",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_8_5) " +
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) " +
+            "Version/27.0 Safari/605.1.15"
     ),
     FIREFOX_ANDROID(
         "Firefox Android",
-        "Mozilla/5.0 (Android 14; Mobile; rv:131.0) " +
-            "Gecko/131.0 Firefox/131.0"
+        "Mozilla/5.0 (Android 17; Mobile; rv:162.0) " +
+            "Gecko/162.0 Firefox/162.0"
+    ),
+    FIREFOX_DESKTOP(
+        "Firefox Desktop",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) " +
+            "Gecko/20100101 Firefox/162.0"
+    ),
+    EDGE_ANDROID(
+        "Edge Android",
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/159.0.8154.109 " +
+            "Mobile Safari/537.36 EdgA/159.0.4402.72"
+    ),
+    EDGE_DESKTOP(
+        "Edge Desktop",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.4402.78"
     ),
     CUSTOM("Custom", null);
 
@@ -55,25 +83,41 @@ object UserAgents {
         // Per-website picker choice beats the desktop toggle, as
         // documented; desktop only overrides the global preset.
         if (desktopMode && siteOverride == null) {
-            return UserAgentPreset.CHROME_DESKTOP.userAgent!!
+            return UserAgentCatalog.userAgent(UserAgentPreset.CHROME_DESKTOP)
         }
         val preset = siteOverride?.preset
             ?: UserAgentPreset.fromName(globalPreset)
         val custom = siteOverride?.custom ?: globalCustom
         return if (preset == UserAgentPreset.CUSTOM) {
             custom.trim().ifBlank {
-                UserAgentPreset.CHROME_ANDROID.userAgent!!
+                UserAgentCatalog.userAgent(UserAgentPreset.CHROME_ANDROID)
             }
         } else {
-            preset.userAgent!!
+            UserAgentCatalog.userAgent(preset)
         }
     }
 
     fun labelFor(
         globalPreset: String,
         siteOverride: SiteUserAgent?
-    ): String = siteOverride?.preset?.label
-        ?: UserAgentPreset.fromName(globalPreset).label
+    ): String {
+        val preset = siteOverride?.preset
+            ?: UserAgentPreset.fromName(globalPreset)
+        return UserAgentCatalog.label(preset)
+    }
+
+    /** Identity of the choice, independent of catalog version. */
+    fun identityFor(
+        globalPreset: String,
+        globalCustom: String,
+        desktopMode: Boolean,
+        siteOverride: SiteUserAgent?
+    ): String = when {
+        desktopMode && siteOverride == null -> "desktop"
+        siteOverride != null ->
+            "site:" + siteOverride.preset.name + ":" + siteOverride.custom
+        else -> "global:" + globalPreset + ":" + globalCustom
+    }
 
     // Per-website overrides in one DataStore string:
     // "websiteId=PRESET;websiteId=CUSTOM~base64url(ua)"

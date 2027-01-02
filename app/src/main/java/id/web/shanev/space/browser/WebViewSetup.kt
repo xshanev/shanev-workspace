@@ -44,7 +44,10 @@ object WebViewSetup {
      */
     /** explicit = picker/desktop/inherited choice; non-explicit pins
      * follow a global Settings change on next configure(). */
-    private data class PinnedUa(val ua: String, val explicit: Boolean)
+    private data class PinnedUa(
+        val ua: String, val explicit: Boolean,
+        val identity: String? = null
+    )
     private val pinnedUserAgents: MutableMap<WebView, PinnedUa> =
         Collections.synchronizedMap(WeakHashMap())
     /** Real engine Chrome version captured before any preset UA. */
@@ -111,20 +114,29 @@ object WebViewSetup {
         val major = chrome.substringBefore('.')
         val version = if (chrome.contains('.')) chrome
             else "$major.0.0.0"
-        return when (resolved) {
-            UserAgentPreset.CHROME_ANDROID.userAgent -> {
-                val android = android.os.Build.VERSION.RELEASE
-                    .substringBefore('.')
-                "Mozilla/5.0 (Linux; Android $android; K) " +
-                    "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                    "Chrome/$version Mobile Safari/537.36"
-            }
-            UserAgentPreset.CHROME_DESKTOP.userAgent ->
-                "Mozilla/5.0 (X11; Linux x86_64) " +
-                    "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                    "Chrome/$version Safari/537.36"
-            else -> resolved
+        // Chrome-family presets (incl. catalog Edge): keep the
+        // chosen platform/form, but the Chrome token must match
+        // the real engine and Android must not claim a version /
+        // model the device is not. Safari/Firefox/custom are the
+        // user's explicit choice and pass through untouched.
+        if (!resolved.contains("Chrome/") ||
+            resolved.contains("CriOS/") ||
+            !id.web.shanev.space.domain.UserAgentCatalog
+                .isPresetUa(resolved)
+        ) return resolved
+        var ua = resolved.replace(
+            Regex("""Chrome/[0-9]+(?:\.[0-9]+)*"""),
+            "Chrome/$version"
+        )
+        if (ua.contains("Android")) {
+            val android = android.os.Build.VERSION.RELEASE
+                .substringBefore('.')
+            ua = ua.replace(
+                Regex("""\(Linux; Android [0-9.]+; [^)]+\)"""),
+                "(Linux; Android $android; K)"
+            )
         }
+        return ua
     }
 
     fun resolveUserAgent(
@@ -567,6 +579,8 @@ object WebViewSetup {
                     when {
                         ua.contains("Android") -> "Android"
                         ua.contains("iPhone") -> "iOS"
+                        ua.contains("Windows") -> "Windows"
+                        ua.contains("Macintosh") -> "macOS"
                         else -> "Linux"
                     }
                 )
@@ -703,18 +717,30 @@ object WebViewSetup {
         val resolvedUa = consistentUserAgent(
             view, resolveUserAgent(settings, desktopMode, websiteId)
         )
+        val identity = UserAgents.identityFor(
+            settings.userAgentPreset, settings.userAgentCustom,
+            desktopMode,
+            websiteId?.let {
+                UserAgents.decodeSite(settings.siteUserAgents, it)
+            }
+        )
         val existingPin = pinnedUserAgents[view]
         val pinnedUa = when {
             existingPin == null -> resolvedUa.also {
-                pinnedUserAgents[view] = PinnedUa(it, explicit = false)
+                pinnedUserAgents[view] =
+                    PinnedUa(it, explicit = false, identity = identity)
             }
-            // Global Settings preset changed (explicit user action):
-            // non-explicit pins follow it, else pooled/Browser views
-            // stayed on the old preset (Firefox) forever.
-            !existingPin.explicit && existingPin.ua != resolvedUa ->
-                resolvedUa.also {
-                    pinnedUserAgents[view] = PinnedUa(it, explicit = false)
-                }
+            // Same choice, newer catalog string: keep the pinned
+            // UA. A weekly catalog refresh must never change the
+            // identity of a live (possibly captcha) session.
+            existingPin.identity == identity -> existingPin.ua
+            // Choice itself changed (global/per-site/desktop,
+            // explicit user action): non-explicit pins follow it,
+            // else pooled/Browser views stayed on Firefox forever.
+            !existingPin.explicit -> resolvedUa.also {
+                pinnedUserAgents[view] =
+                    PinnedUa(it, explicit = false, identity = identity)
+            }
             else -> existingPin.ua
         }
         if (view.settings.userAgentString != pinnedUa) {

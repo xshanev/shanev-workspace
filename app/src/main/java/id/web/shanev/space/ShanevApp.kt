@@ -23,6 +23,10 @@ class ShanevApp : Application() {
         super.onCreate()
 
         AppLog.init(this)
+        // Latest UA presets (weekly, cached, offline fallback).
+        runCatching {
+            id.web.shanev.space.domain.UserAgentCatalog.init(this)
+        }
         // Arm the periodic background update check immediately, not
         // after the settings read below; KEEP policy makes repeat
         // calls on every start harmless (no clock reset).
