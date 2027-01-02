@@ -344,6 +344,7 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
                 // skip not-known-host host=). Wait for a hostname
                 // instead of skipping silently; navigation replaces
                 // the document and onPageFinished re-applies anyway.
+                reportSkip('waiting-for-host', '');
                 var tries = (window.__shanevAutoApproveRetries || 0) + 1;
                 window.__shanevAutoApproveRetries = tries;
                 if (tries <= 60 && !window.__shanevAutoApproveWaiting) {
