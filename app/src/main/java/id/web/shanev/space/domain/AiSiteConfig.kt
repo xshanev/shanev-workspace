@@ -372,7 +372,7 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
                 'izinkan sekali','izinkan selalu','ya','ya, izinkan',
                 'ya, setuju','terima','konfirmasi','lanjutkan','lanjut',
                 'berikan izin','oke'];
-              var NEAR = /(approve|allow|accept|authorize|setuju|izinkan|terima|konfirmasi)/;
+              var NEAR = /\b(approve|allow|accept|authorize|setuju|izinkan|terima|konfirmasi)\b/;
               var REJECT = ['deny','reject','decline','disallow','cancel',
                 'no','no thanks','not now','skip','tolak','batal',
                 'batalkan','tidak','tidak, terima kasih','jangan',
@@ -382,12 +382,15 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
                 'erase','hapus','bayar','beli','langganan','kata sandi',
                 'transfer','permanen'];
               var lastClick = 0;
+              var lastClickedLabel = '';
               var clickCounts = new WeakMap();
               var skipSeen = {};
               function skip(reason, label) {
                 var key = reason + '|' + label;
                 var now = Date.now();
-                if (now - (skipSeen[key] || 0) < 30000) return;
+                var windowMs = reason === 'text-not-exact' ?
+                  300000 : 30000;
+                if (now - (skipSeen[key] || 0) < windowMs) return;
                 skipSeen[key] = now;
                 reportSkip(reason, label);
               }
@@ -495,8 +498,14 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
                   var el = buttons[i];
                   var label = norm(el);
                   if (APPROVE.indexOf(label) < 0) {
+                    // Only report near-miss labels inside a real
+                    // dialog: chat option buttons containing the
+                    // word approve (device log 2027-01-02) are
+                    // not permission prompts and spammed the log
+                    // every 30s.
                     if (label && label.length <= 40 &&
-                        NEAR.test(label) && visible(el)) {
+                        NEAR.test(label) && visible(el) &&
+                        containerFor(el)) {
                       skip('text-not-exact', label);
                     }
                     continue;
@@ -506,7 +515,12 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
                     continue;
                   }
                   if (!visible(el)) {
-                    skip('not-visible', label);
+                    // A hidden duplicate of the button just
+                    // clicked is not a failure.
+                    if (!(label === lastClickedLabel &&
+                          now - lastClick < 5000)) {
+                      skip('not-visible', label);
+                    }
                     continue;
                   }
                   var container = containerFor(el);
@@ -530,6 +544,7 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
                   clickCounts.set(
                     el, (clickCounts.get(el) || 0) + 1);
                   lastClick = now;
+                  lastClickedLabel = label;
                   el.click();
                   try {
                     ShanevAutoApprove.clicked(label, host);

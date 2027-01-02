@@ -67,3 +67,40 @@ and a numeric detail only (never URL, query, sitekey or token):
 - Device verification is still required: CI compile/unit tests
   and a real Turnstile page on the phone decide whether the
   widget now passes, not this document.
+
+## 2027-01-02 device log follow-up
+
+Widget frame demonstrably loaded (console source is the Turnstile
+iframe, http-401 from challenges host, error 600010, proxy OFF, UA
+pinned) while diagnostics reported iframe=none: the diag only
+queried the top document, but the widget sits nested inside an
+auth iframe/shadow root. Diagnostics now search recursively
+(same-origin frames + open shadow roots), retry at 1.5/4/9s, log
+frame hosts/counts/widget container/script/response-field
+presence, and only classify widget-load when no widget container
+and no inaccessible frame exist. Remaining 600010 with proxy off
+and consistent UA is a server-side challenge decision; not
+spoofed around.
+
+## 2027-01-02 second site (gist) log
+
+Same 600010 + failure_retry on a different site, proxy off.
+Permissions-Policy warnings ignored (site header, unrelated).
+WebGL INVALID_VALUE, WebGPU "No available adapters", and the
+WOFF2 OTS error all originate inside the challenge frame;
+shouldInterceptRequest returns null on every surface and cache
+is LOAD_DEFAULT, so Shanev does not modify or truncate those
+resources. The postMessage origin mismatch is api.js addressing
+the challenges origin while the recipient is the embedding page.
+Per Cloudflare docs, 600*** is generic challenge failure /
+potential automated visitor, suffix internal; WebView guidance
+requires consistent UA and no modification to core browser
+behaviour. Shanev's parent-frame shims (DevTools fetch/XHR/WS
+wraps, WebCompat polyfills, download hooks) still ran in the
+embedding page. Now, on first captcha sighting per view+host,
+the origin reloads once with a sessionStorage flag that makes
+every document-start shim return immediately (clean mode for
+that origin session; download/compat features pause there).
+Diagnostics add webgl2, GPU renderer, and captcha resource
+count/errors. Eruda remains opt-in only and must stay off when
+testing Turnstile.

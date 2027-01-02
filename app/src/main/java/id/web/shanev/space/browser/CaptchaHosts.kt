@@ -196,6 +196,7 @@ object CaptchaHosts {
      */
     val JS_GUARD: String = """
 try{
+  if(sessionStorage.getItem('__shanevCaptchaClean')==='1') return;
   var __shHost=(location.hostname||'').toLowerCase();
   var __shPath=location.pathname||'';
   var __shDomains=['challenges.cloudflare.com','hcaptcha.com',

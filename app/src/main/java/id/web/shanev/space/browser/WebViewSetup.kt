@@ -55,6 +55,14 @@ object WebViewSetup {
     private val captchaLogged: MutableSet<String> =
         Collections.synchronizedSet(mutableSetOf())
 
+    /** Views+provider with diagnostics already scheduled. */
+    private val captchaDiagScheduled: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf())
+
+    /** View+parent-host already reloaded in captcha-clean mode. */
+    private val captchaCleanReloaded: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf())
+
     /** Views already reloaded once after enabling JavaScript. */
     private val captchaJsReloaded: MutableSet<WebView> =
         Collections.newSetFromMap(
@@ -206,6 +214,45 @@ object WebViewSetup {
         // iframe is created.
         view.post {
             runCatching {
+                // Parent-frame shims (DevTools fetch/XHR wraps,
+                // WebCompat API polyfills, download hooks) run in
+                // the page that embeds Turnstile api.js, even
+                // though the challenge iframe itself is guarded.
+                // Cloudflare requires no modification to core
+                // browser behaviour, so once a captcha is sighted
+                // reload this origin once with every Shanev shim
+                // suppressed via a sessionStorage flag the JS
+                // guard checks. Bridges remain present but no
+                // page API is wrapped. Once per view+host.
+                val parentHost = CaptchaHosts.hostOf(view.url)
+                if (parentHost != null &&
+                    CaptchaHosts.providerForUrl(view.url) == null
+                ) {
+                    val cleanKey = System.identityHashCode(view)
+                        .toString() + "|" + parentHost
+                    if (captchaCleanReloaded.add(cleanKey)) {
+                        view.evaluateJavascript(
+                            "(function(){try{" +
+                                "if(sessionStorage.getItem(" +
+                                "'__shanevCaptchaClean')==='1')" +
+                                "return 'already';" +
+                                "sessionStorage.setItem(" +
+                                "'__shanevCaptchaClean','1');" +
+                                "return 'set'}catch(e){" +
+                                "return 'error'}})()"
+                        ) { result ->
+                            if (result?.contains("set") == true) {
+                                id.web.shanev.space.util.AppLog
+                                    .log(
+                                        "captcha",
+                                        "clean-reload host=" +
+                                            parentHost
+                                    )
+                                view.reload()
+                            }
+                        }
+                    }
+                }
                 // Turnstile/hCaptcha/reCAPTCHA are JavaScript
                 // widgets: with the global JavaScript setting off
                 // they can never load, which looks exactly like a
@@ -243,7 +290,11 @@ object WebViewSetup {
                 "provider=$provider host=$host " +
                     "third-party-cookies=on shim=skipped-in-frame"
             )
-            logCaptchaDiagnostics(view, provider, profileId)
+            val diagKey = System.identityHashCode(view)
+                .toString() + "|" + provider
+            if (captchaDiagScheduled.add(diagKey)) {
+                logCaptchaDiagnostics(view, provider, profileId)
+            }
         }
     }
 
@@ -310,73 +361,190 @@ object WebViewSetup {
     private fun logCaptchaDiagnostics(
         view: WebView, provider: String, profileId: String?
     ) {
-        view.postDelayed({
-            runCatching {
-                val proxy = id.web.shanev.space.browser.proxy
-                    .ProxyCoreController.state.value
-                val uaPinned = pinnedUserAgents.containsKey(view)
-                val js = """
+        // The widget iframe is often nested inside a same-origin
+        // auth iframe (dash.cloudflare.com) or an open shadow
+        // root, so a top-document querySelectorAll reported
+        // iframe=none while the console proved the Turnstile
+        // frame had loaded (device log 2027-01-02 09:52, with
+        // http-401 + 600010). Search recursively, count frames
+        // we cannot enter, and retry: the widget may render
+        // seconds after the first provider resource is sighted.
+        // Hosts/numbers/booleans only in the log.
+        val delays = longArrayOf(1_500, 4_000, 9_000)
+        delays.forEachIndexed { index, delay ->
+            val last = index == delays.lastIndex
+            view.postDelayed({
+                runCatching {
+                    val proxy = id.web.shanev.space.browser.proxy
+                        .ProxyCoreController.state.value
+                    val uaPinned =
+                        pinnedUserAgents.containsKey(view)
+                    val js = """
                     (function() {
-                      var out = [];
-                      var frames = document.querySelectorAll('iframe');
-                      for (var i = 0; i < frames.length; i++) {
-                        var src = frames[i].src || '';
-                        if (/challenges\.cloudflare|hcaptcha|recaptcha|captcha-delivery|arkoselabs|funcaptcha|geetest|friendlycaptcha/.test(src)) {
-                          var r = frames[i].getBoundingClientRect();
-                          var cs = getComputedStyle(frames[i]);
-                          out.push('iframe=' + Math.round(r.width) + 'x' +
-                            Math.round(r.height) + ' display=' + cs.display +
-                            ' visibility=' + cs.visibility +
-                            ' opacity=' + cs.opacity);
+                      var out = [], total = 0, blocked = 0;
+                      var hosts = {};
+                      var RE = /challenges\.cloudflare|hcaptcha|recaptcha|captcha-delivery|arkoselabs|funcaptcha|geetest|friendlycaptcha/;
+                      function scan(root, depth) {
+                        if (!root || depth > 3) return;
+                        var frames;
+                        try {
+                          frames = root.querySelectorAll('iframe');
+                        } catch (e) { return; }
+                        for (var i = 0; i < frames.length; i++) {
+                          total++;
+                          var f = frames[i];
+                          var src = f.src || '';
+                          var host = '';
+                          try {
+                            host = new URL(src).hostname;
+                          } catch (e) {}
+                          if (host) hosts[host] = 1;
+                          if (RE.test(src)) {
+                            var r = f.getBoundingClientRect();
+                            var cs = getComputedStyle(f);
+                            out.push('iframe=' +
+                              Math.round(r.width) + 'x' +
+                              Math.round(r.height) +
+                              ' display=' + cs.display +
+                              ' visibility=' + cs.visibility +
+                              ' opacity=' + cs.opacity +
+                              ' depth=' + depth);
+                          }
+                          var doc = null;
+                          try { doc = f.contentDocument; }
+                          catch (e) {}
+                          if (doc) scan(doc, depth + 1);
+                          else if (src) blocked++;
                         }
+                        try {
+                          var all = root.querySelectorAll('*');
+                          for (var j = 0;
+                               j < all.length && j < 4000; j++) {
+                            if (all[j].shadowRoot) {
+                              scan(all[j].shadowRoot, depth + 1);
+                            }
+                          }
+                        } catch (e) {}
                       }
-                      var gl = false;
+                      scan(document, 0);
+                      var widget = 0, scripts = 0, response = 0;
                       try {
-                        gl = !!document.createElement('canvas')
-                          .getContext('webgl');
+                        widget = document.querySelectorAll(
+                          '.cf-turnstile,[data-sitekey],' +
+                          '.h-captcha,.g-recaptcha').length;
+                        scripts = document.querySelectorAll(
+                          'script[src*="turnstile"],' +
+                          'script[src*="hcaptcha"],' +
+                          'script[src*="recaptcha"]').length;
+                        response = document.querySelectorAll(
+                          'input[name="cf-turnstile-response"],' +
+                          'input[name="h-captcha-response"],' +
+                          'input[name="g-recaptcha-response"]'
+                        ).length;
                       } catch (e) {}
-                      return (out.length ? out.join(' ') : 'iframe=none') +
+                      var gl = false, gl2 = false, gpu = '-';
+                      try {
+                        var c = document.createElement('canvas');
+                        var ctx = c.getContext('webgl2');
+                        gl2 = !!ctx;
+                        if (!ctx) ctx = c.getContext('webgl');
+                        gl = !!ctx;
+                        if (ctx) {
+                          var ext = ctx.getExtension(
+                            'WEBGL_debug_renderer_info');
+                          gpu = ext ? String(ctx.getParameter(
+                            ext.UNMASKED_RENDERER_WEBGL))
+                            .replace(/[^A-Za-z0-9 .,_()-]/g, '')
+                            .slice(0, 80) : 'masked';
+                        }
+                      } catch (e) {}
+                      var res = 0, resBad = 0;
+                      try {
+                        performance.getEntriesByType('resource')
+                          .forEach(function(r) {
+                            if (RE.test(r.name)) {
+                              res++;
+                              if (r.responseStatus >= 400)
+                                resBad++;
+                            }
+                          });
+                      } catch (e) {}
+                      return (out.length ? out.join(' ')
+                          : 'iframe=none') +
+                        ' frames=' + total +
+                        ' blockedFrames=' + blocked +
+                        ' frameHosts=' +
+                        (Object.keys(hosts).join(',') || '-') +
+                        ' widget=' + widget +
+                        ' scripts=' + scripts +
+                        ' responseField=' + response +
+                        ' turnstileApi=' +
+                        (typeof window.turnstile) +
                         ' viewport=' + window.innerWidth + 'x' +
                         window.innerHeight +
                         ' webdriver=' + !!navigator.webdriver +
-                        ' cookieEnabled=' + navigator.cookieEnabled +
-                        ' webgl=' + gl +
+                        ' cookieEnabled=' +
+                        navigator.cookieEnabled +
+                        ' webgl=' + gl + ' webgl2=' + gl2 +
+                        ' gpu=' + gpu +
+                        ' captchaResources=' + res +
+                        ' captchaResourceErrors=' + resBad +
                         ' hardwareConcurrency=' +
                         (navigator.hardwareConcurrency || 0);
                     })()
-                """.trimIndent()
-                view.evaluateJavascript(js) { result ->
-                    val diag = result?.trim('"').orEmpty()
-                    id.web.shanev.space.util.AppLog.log(
-                        "captcha",
-                        "diag provider=$provider proxy=$proxy " +
-                            "uaPinned=$uaPinned view=" +
-                            "${view.width}x${view.height} " + diag
-                    )
-                    // Classify what the diag proves: cookies
-                    // unavailable is a storage failure; a missing
-                    // or zero-size widget iframe is a load/render
-                    // failure. Anything else stays unclassified
-                    // rather than guessed.
-                    val kind = when {
-                        diag.contains("cookieEnabled=false") ->
-                            CaptchaHosts.FailureKind.COOKIE_STORAGE
-                        diag.contains("iframe=none") ||
-                            Regex("iframe=0x|iframe=\\d+x0\\b")
-                                .containsMatchIn(diag) ->
-                            CaptchaHosts.FailureKind.WIDGET_LOAD
-                        else -> null
+                    """.trimIndent()
+                    view.evaluateJavascript(js) { result ->
+                        val diag = result?.trim('"').orEmpty()
+                        val found = diag.isNotEmpty() &&
+                            !diag.contains("iframe=none")
+                        if (found || last) {
+                            id.web.shanev.space.util.AppLog.log(
+                                "captcha",
+                                "diag provider=$provider " +
+                                    "attempt=${index + 1} " +
+                                    "proxy=$proxy " +
+                                    "uaPinned=$uaPinned view=" +
+                                    "${view.width}x${view.height} " +
+                                    diag
+                            )
+                        }
+                        if (!last) return@evaluateJavascript
+                        // Only the final attempt may classify,
+                        // and iframe=none alone no longer proves
+                        // widget-load: the frame may sit inside
+                        // a cross-origin parent we cannot enter
+                        // (blockedFrames>0) while its resources
+                        // demonstrably loaded. Require no widget
+                        // container and no inaccessible frame.
+                        val kind = when {
+                            diag.contains(
+                                "cookieEnabled=false"
+                            ) -> CaptchaHosts.FailureKind
+                                .COOKIE_STORAGE
+                            Regex(
+                                "iframe=0x|iframe=\\d+x0\\b"
+                            ).containsMatchIn(diag) ->
+                                CaptchaHosts.FailureKind
+                                    .WIDGET_LOAD
+                            diag.contains("iframe=none") &&
+                                diag.contains("widget=0") &&
+                                diag.contains(
+                                    "blockedFrames=0"
+                                ) -> CaptchaHosts.FailureKind
+                                    .WIDGET_LOAD
+                            else -> null
+                        }
+                        if (kind != null) {
+                            onCaptchaFailure(
+                                view, view.url, kind,
+                                "diag", profileId
+                            )
+                        }
+                        flushCookies(profileId)
                     }
-                    if (kind != null) {
-                        onCaptchaFailure(
-                            view, view.url, kind,
-                            "diag", profileId
-                        )
-                    }
-                    flushCookies(profileId)
                 }
-            }
-        }, 3_000)
+            }, delay)
+        }
     }
 
     fun applyClientHints(view: WebView, ua: String) {
