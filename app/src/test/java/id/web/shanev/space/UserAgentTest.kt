@@ -63,6 +63,11 @@ class UserAgentTest {
             UserAgentCatalog.encode(parsed)
         ))
     }
+    @Test fun defaultChromeIgnoresCatalog() {
+        val ua = UserAgents.resolve("CHROME_ANDROID", "", false, null)
+        assertEquals(UserAgentPreset.CHROME_ANDROID.userAgent, ua)
+        assertEquals(true, UserAgentCatalog.isPresetUa(ua))
+    }
     @Test fun identityIgnoresCatalogVersion() {
         val a = UserAgents.identityFor("SAFARI_IPHONE", "", false, null)
         val b = UserAgents.identityFor("SAFARI_IPHONE", "", false, null)

@@ -133,3 +133,23 @@ architecture/bitness) agar sisa hint iOS tidak tertinggal, diag
 menambah `clean=`/`uaFamily=` dan klasifikasi widget-load kini
 mensyaratkan `scripts=0` (iframe=none + api object bukan bukti
 widget gagal load).
+
+## Regresi katalog UA (17:29, pre-normalized tetap 600010)
+
+Log: `ua-pre-normalized` + `clean-reload`, diag `clean=1
+uaFamily=chrome`, tetap http-401/600010. Perbandingan dengan build
+clean mode yang lolos: saat lolos UA default/normalisasi adalah
+reduced form `Android 16; K` + versi Chrome engine asli
+(159.0.8154.107) dan client hints hanya mobile/platform/brand.
+Setelah katalog, target normalisasi memakai fallback katalog
+`Android 10; K` + `Chrome/159.0.8154.109` yang lolos dari rewrite
+`consistentUserAgent` (isPresetUa hanya mencocokkan entri katalog,
+bukan fallback enum), dan client hints ditambah
+platformVersion/architecture/bitness. Cookie jar juga sudah berisi
+attempt Safari/normalisasi terlambat, tidak dihapus.
+
+Perbaikan: default Chrome tidak lagi dari katalog (katalog hanya
+preset non-default pilihan eksplisit, fetch hanya saat picker
+dibuka), target normalisasi dibangun persis bentuk saat lolos,
+isPresetUa mencakup fallback enum, client hints dikembalikan ke
+set saat lolos.

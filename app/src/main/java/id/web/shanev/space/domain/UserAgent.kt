@@ -90,8 +90,18 @@ object UserAgents {
         val custom = siteOverride?.custom ?: globalCustom
         return if (preset == UserAgentPreset.CUSTOM) {
             custom.trim().ifBlank {
-                UserAgentCatalog.userAgent(UserAgentPreset.CHROME_ANDROID)
+                UserAgentPreset.CHROME_ANDROID.userAgent!!
             }
+        } else if (preset == UserAgentPreset.CHROME_ANDROID) {
+            // Default identity is NOT catalog-driven. The build
+            // that passed Turnstile/reCAPTCHA on device
+            // (2027-01-02) sent the engine-consistent reduced UA
+            // built in WebViewSetup from this fallback form;
+            // catalog strings (Android 10; K, Chrome build
+            // differing from the real engine) regressed captcha
+            // to 600010. Catalog applies only to explicit
+            // non-default preset choices.
+            preset.userAgent!!
         } else {
             UserAgentCatalog.userAgent(preset)
         }

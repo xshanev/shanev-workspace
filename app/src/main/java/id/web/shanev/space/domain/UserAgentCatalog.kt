@@ -51,7 +51,8 @@ object UserAgentCatalog {
 
     fun isPresetUa(ua: String): Boolean =
         UserAgentPreset.entries.any {
-            it != UserAgentPreset.CUSTOM && userAgent(it) == ua
+            it != UserAgentPreset.CUSTOM &&
+                (userAgent(it) == ua || it.userAgent == ua)
         }
 
     fun versionOf(ua: String): String? =
@@ -69,7 +70,8 @@ object UserAgentCatalog {
             fetchedAt = prefs.getLong(KEY_FETCHED, 0L)
             entries = decode(prefs.getString(KEY_DATA, "") ?: "")
         }
-        refreshIfStale(context)
+        // No fetch at startup: catalog is only for explicit
+        // preset choices, refreshed when the picker opens.
     }
 
     fun refreshIfStale(context: Context) {

@@ -256,15 +256,34 @@ object WebViewSetup {
         !ua.contains("Chrome/") || ua.contains("CriOS/") ||
             consistentUserAgent(view, ua) != ua
 
-    private fun normalizedUa(view: WebView, currentUa: String): String =
-        consistentUserAgent(
-            view,
-            if (currentUa.contains("Mobile")) {
-                UserAgentPreset.CHROME_ANDROID.userAgent!!
-            } else {
-                UserAgentPreset.CHROME_DESKTOP.userAgent!!
-            }
-        )
+    private fun normalizedUa(view: WebView, currentUa: String): String {
+        // Exactly the identity that passed on device before the
+        // UA catalog: reduced form, real Android major, real
+        // engine Chrome version. The catalog fallback form
+        // ("Android 10; K", Chrome/159.0.8154.109) slipped past
+        // consistentUserAgent (isPresetUa only matched catalog
+        // entries) and Turnstile answered 600010 again.
+        val chrome = stockChromeVersions[view]
+            ?: Regex("""Chrome/([0-9]+(?:\.[0-9]+){0,3})""")
+                .find(view.settings.userAgentString.orEmpty())
+                ?.groupValues?.get(1)
+            ?: return consistentUserAgent(
+                view, UserAgentPreset.CHROME_ANDROID.userAgent!!
+            )
+        val version = if (chrome.contains('.')) chrome
+            else "$chrome.0.0.0"
+        return if (currentUa.contains("Mobile")) {
+            val android = android.os.Build.VERSION.RELEASE
+                .substringBefore('.')
+            "Mozilla/5.0 (Linux; Android $android; K) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/$version Mobile Safari/537.36"
+        } else {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/$version Safari/537.36"
+        }
+    }
 
     /**
      * Main-frame navigation is about to start (shouldOverride):
@@ -690,28 +709,16 @@ object WebViewSetup {
         runCatching {
             val chromeMajor = Regex("Chrome/(\\d+)")
                 .find(ua)?.groupValues?.get(1)
+            // Exactly the hint set from the build that passed
+            // Turnstile on device: mobile, platform, brand list
+            // with the real Chrome version. No invented
+            // platformVersion/model/architecture/bitness --
+            // those were added after the catalog regression and
+            // do not match Chrome's reduced hints on Android.
+            // The builder is fresh each call, so no stale iOS
+            // hint survives a Safari->Chrome switch.
             val builder = androidx.webkit.UserAgentMetadata.Builder()
                 .setMobile(ua.contains("Mobile"))
-                // Replace every field: leaving platformVersion/
-                // model/architecture at builder defaults after a
-                // Safari->Chrome switch risks stale iOS hints
-                // beside a Chrome UA. Reduced-UA form: model
-                // stays empty, platform version is the real one.
-                .setPlatformVersion(
-                    android.os.Build.VERSION.RELEASE
-                )
-                .setModel("")
-                .setArchitecture(
-                    if (android.os.Build.SUPPORTED_ABIS
-                            .firstOrNull()?.contains("64") == true
-                    ) "arm" else ""
-                )
-                .setBitness(
-                    if (android.os.Build.SUPPORTED_ABIS
-                            .firstOrNull()?.contains("64") == true
-                    ) 64 else 32
-                )
-                .setWow64(false)
                 .setPlatform(
                     when {
                         ua.contains("Android") -> "Android"
