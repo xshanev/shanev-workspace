@@ -2,8 +2,6 @@ package id.web.shanev.space.ui.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import id.web.shanev.space.R
-import id.web.shanev.space.domain.UserAgentCatalog
 import id.web.shanev.space.domain.UserAgentPreset
 import id.web.shanev.space.ui.theme.LocalShanevPalette
 
@@ -71,40 +68,32 @@ fun UserAgentSheet(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Sent instead of your real device model. " +
-                    "Changing it reloads the page; captcha " +
-                    "sites work best with Chrome Android.",
+                "Sent to websites instead of your real device model.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary
             )
             Spacer(Modifier.height(14.dp))
             GroupCard {
-                LazyColumn(
-                    modifier = Modifier.height(420.dp)
-                ) {
-                    if (includeUseGlobal) {
-                        item {
-                            UaRow(
-                                label = "Use global ($globalLabel)",
-                                selected = selectedPreset == null
-                            ) { onUseGlobal() }
-                            CardDivider()
+                if (includeUseGlobal) {
+                    UaRow(
+                        label = "Use global ($globalLabel)",
+                        selected = selectedPreset == null
+                    ) { onUseGlobal() }
+                    CardDivider()
+                }
+                UserAgentPreset.entries.forEachIndexed { index, preset ->
+                    UaRow(
+                        label = preset.label,
+                        selected = preset == selectedPreset
+                    ) {
+                        if (preset == UserAgentPreset.CUSTOM) {
+                            showCustomEditor = true
+                        } else {
+                            onSelectPreset(preset)
                         }
                     }
-                    itemsIndexed(UserAgentPreset.entries) { index, preset ->
-                        UaRow(
-                            label = UserAgentCatalog.label(preset),
-                            selected = preset == selectedPreset
-                        ) {
-                            if (preset == UserAgentPreset.CUSTOM) {
-                                showCustomEditor = true
-                            } else {
-                                onSelectPreset(preset)
-                            }
-                        }
-                        if (index < UserAgentPreset.entries.lastIndex) {
-                            CardDivider()
-                        }
+                    if (index < UserAgentPreset.entries.lastIndex) {
+                        CardDivider()
                     }
                 }
             }

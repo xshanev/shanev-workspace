@@ -719,8 +719,7 @@ fun BrowserScreen(
                         ProfileManager.attach(fresh, BROWSER_PROFILE_ID)
                     }
                     WebViewSetup.configure(
-                        view, settings, desktopMode, BROWSER_PROFILE_ID,
-                        siteUaOverride = browserUaOverride
+                        view, settings, desktopMode, BROWSER_PROFILE_ID
                     )
                     view.webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
@@ -1212,8 +1211,7 @@ fun BrowserScreen(
                             ProfileManager.attach(temp, BROWSER_PROFILE_ID)
                             WebViewSetup.configure(
                                 temp, latestSettings, desktopMode,
-                                BROWSER_PROFILE_ID,
-                                siteUaOverride = browserUaOverride
+                                BROWSER_PROFILE_ID
                             )
                             WebViewSetup.inheritUserAgent(view, temp)
                             // Bridges before transport load; see
@@ -1463,9 +1461,7 @@ fun BrowserScreen(
                     webView = view
                     currentUrl = view.url
                     if (view.url == null) {
-                        initialUrl?.let {
-                            view.loadUrl(it)
-                        }
+                        initialUrl?.let { view.loadUrl(it) }
                     }
                     refreshNav(view)
                     view
@@ -2365,12 +2361,7 @@ fun BrowserScreen(
                         webView?.let { view ->
                             // Explicit user change: re-pin + reload.
                             WebViewSetup.applyUserAgent(
-                                view, resolveBrowserUa(nextDesktop),
-                                UserAgents.identityFor(
-                                    settings.userAgentPreset,
-                                    settings.userAgentCustom,
-                                    nextDesktop, browserUaOverride
-                                )
+                                view, resolveBrowserUa(nextDesktop)
                             )
                             view.reload()
                         }
@@ -2961,22 +2952,9 @@ fun BrowserScreen(
         // even if that host has a saved override: the override
         // applies when the user picks it here (or in a fresh
         // session), not mid-session.
-        fun applyPickedUa(
-            ua: String, override: SiteUserAgent?,
-            globalPreset: String = settings.userAgentPreset,
-            globalCustom: String = settings.userAgentCustom
-        ) {
-            desktopMode = false
+        fun applyPickedUa(ua: String) {
             webView?.let { view ->
-                // Identity recorded so a later Settings change is
-                // followed by configure(); an identity-less
-                // explicit pin stayed on the old preset forever.
-                WebViewSetup.applyUserAgent(
-                    view, ua,
-                    UserAgents.identityFor(
-                        globalPreset, globalCustom, false, override
-                    )
-                )
+                WebViewSetup.applyUserAgent(view, ua)
                 view.reload()
             }
             showUserAgentPicker = false
@@ -2985,7 +2963,7 @@ fun BrowserScreen(
             UserAgents.resolve(
                 globalPreset = settings.userAgentPreset,
                 globalCustom = settings.userAgentCustom,
-                desktopMode = false,
+                desktopMode = desktopMode,
                 siteOverride = override
             )
         UserAgentSheet(
@@ -3015,7 +2993,7 @@ fun BrowserScreen(
                         )
                     }
                 }
-                applyPickedUa(uaFor(null), null)
+                applyPickedUa(uaFor(null))
             },
             onSelectPreset = { preset ->
                 if (host != null) {
@@ -3027,10 +3005,7 @@ fun BrowserScreen(
                             )
                         )
                     }
-                    applyPickedUa(
-                        uaFor(SiteUserAgent(preset)),
-                        SiteUserAgent(preset)
-                    )
+                    applyPickedUa(uaFor(SiteUserAgent(preset)))
                 } else {
                     viewModel.updateSettings {
                         it.copy(userAgentPreset = preset.name)
@@ -3039,10 +3014,9 @@ fun BrowserScreen(
                         UserAgents.resolve(
                             globalPreset = preset.name,
                             globalCustom = settings.userAgentCustom,
-                            desktopMode = false,
+                            desktopMode = desktopMode,
                             siteOverride = null
-                        ),
-                        null, globalPreset = preset.name
+                        )
                     )
                 }
             },
@@ -3058,7 +3032,7 @@ fun BrowserScreen(
                             )
                         )
                     }
-                    applyPickedUa(uaFor(chosen), chosen)
+                    applyPickedUa(uaFor(chosen))
                 } else {
                     viewModel.updateSettings {
                         it.copy(
@@ -3071,12 +3045,9 @@ fun BrowserScreen(
                             globalPreset =
                                 UserAgentPreset.CUSTOM.name,
                             globalCustom = custom,
-                            desktopMode = false,
+                            desktopMode = desktopMode,
                             siteOverride = null
-                        ),
-                        null,
-                        globalPreset = UserAgentPreset.CUSTOM.name,
-                        globalCustom = custom
+                        )
                     )
                 }
             },

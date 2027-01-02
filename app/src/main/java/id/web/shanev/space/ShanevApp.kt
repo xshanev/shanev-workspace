@@ -23,9 +23,6 @@ class ShanevApp : Application() {
         super.onCreate()
 
         AppLog.init(this)
-        // UA catalog intentionally not initialised: inactive by
-        // default after the 2027-01-02 captcha regression (see
-        // UserAgentCatalog.ENABLED).
         // Arm the periodic background update check immediately, not
         // after the settings read below; KEEP policy makes repeat
         // calls on every start harmless (no clock reset).
