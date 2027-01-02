@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import id.web.shanev.space.R
+import id.web.shanev.space.browser.CaptchaHosts
 import id.web.shanev.space.browser.ConsoleEntry
 import id.web.shanev.space.browser.DevToolsBridge
 import id.web.shanev.space.browser.DevToolsStore
@@ -451,6 +452,16 @@ fun LinkPreviewSheet(
                                 errorResponse:
                                     android.webkit.WebResourceResponse
                             ) {
+                            WebViewSetup.onCaptchaFailure(
+                                view, request.url.toString(),
+                                CaptchaHosts.classifyHttp(
+                                    request.url.toString(),
+                                    request.isForMainFrame,
+                                    errorResponse.statusCode
+                                ),
+                                "http-" + errorResponse.statusCode,
+                                profileId
+                            )
                                 DevToolsStore.completeRequest(
                                     devToolsKey,
                                     request.url.toString(),
@@ -490,6 +501,15 @@ fun LinkPreviewSheet(
                                 request: WebResourceRequest,
                                 error: android.webkit.WebResourceError
                             ) {
+                            WebViewSetup.onCaptchaFailure(
+                                view, request.url.toString(),
+                                CaptchaHosts.classifyNetwork(
+                                    request.url.toString(),
+                                    request.isForMainFrame
+                                ),
+                                "network-" + error.errorCode,
+                                profileId
+                            )
                                 if (PageErrors.shouldShow(
                                         request.isForMainFrame
                                     )

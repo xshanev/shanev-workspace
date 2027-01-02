@@ -215,6 +215,11 @@ fun WebsiteViewerScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 webView?.let { view -> wakePage(view) }
             }
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                // Persist challenge/session cookies before the
+                // process can be killed in the background.
+                WebViewSetup.flushCookies(account.profileId)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -432,13 +437,19 @@ fun WebsiteViewerScreen(
             false -> "Off"
         }
     fun applyAutoApprove(view: WebView?) {
-        val host = UrlValidator.hostOf(webView?.url ?: currentUrl)
-            ?: UrlValidator.hostOf(website.url)
+        // Actual loaded URL only, read on the UI thread: falling
+        // back to the registered website URL evaluated START in an
+        // about:blank document (host= in the 2027-01-02 log) and
+        // the observer never installed. onPageFinished re-applies
+        // once the real page commits.
+        val host = UrlValidator.hostOf(view?.url)
         if (latestAutoAllow.autoApprovePrompts &&
             AiSiteConfig.isKnownAiHost(host)
         ) {
-            view?.evaluateJavascript(AutoApproveBridge.START_SCRIPT, null)
-        } else {
+            view?.evaluateJavascript(
+                AutoApproveBridge.startScript(host), null
+            )
+        } else if (host != null) {
             view?.evaluateJavascript(AutoApproveBridge.STOP_SCRIPT, null)
         }
     }
@@ -615,6 +626,16 @@ fun WebsiteViewerScreen(
                 request: WebResourceRequest,
                 errorResponse: android.webkit.WebResourceResponse
             ) {
+                            WebViewSetup.onCaptchaFailure(
+                                view, request.url.toString(),
+                                CaptchaHosts.classifyHttp(
+                                    request.url.toString(),
+                                    request.isForMainFrame,
+                                    errorResponse.statusCode
+                                ),
+                                "http-" + errorResponse.statusCode,
+                                account.profileId
+                            )
                 DevToolsStore.completeRequest(
                     devToolsKey,
                     request.url.toString(),
@@ -705,6 +726,15 @@ fun WebsiteViewerScreen(
                 request: WebResourceRequest,
                 error: WebResourceError
             ) {
+                            WebViewSetup.onCaptchaFailure(
+                                view, request.url.toString(),
+                                CaptchaHosts.classifyNetwork(
+                                    request.url.toString(),
+                                    request.isForMainFrame
+                                ),
+                                "network-" + error.errorCode,
+                                account.profileId
+                            )
                 if (PageErrors.shouldShow(request.isForMainFrame)) {
                     pageError = PageErrors.network(
                         request.url.toString(),
@@ -813,6 +843,10 @@ fun WebsiteViewerScreen(
             }
 
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                WebViewSetup.onCaptchaConsole(
+                    view, message.sourceId(), message.message(),
+                    account.profileId
+                )
                 DevToolsStore.addConsole(
                     devToolsKey,
                     ConsoleEntry(
@@ -2153,7 +2187,8 @@ fun WebsiteViewerScreen(
                                         Toast.LENGTH_LONG
                                     ).show()
                                     webView?.evaluateJavascript(
-                                        AutoApproveBridge.START_SCRIPT, null
+                                        AutoApproveBridge.startScript(host),
+                                        null
                                     )
                                 } else {
                                     webView?.evaluateJavascript(

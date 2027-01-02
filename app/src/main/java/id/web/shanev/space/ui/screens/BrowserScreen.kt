@@ -533,14 +533,19 @@ fun BrowserScreen(
     // Reads latestSettings + the view's live URL, so the WebViewClient
     // closure installed once in the factory never sees stale values.
     fun applyAutoApprove(view: WebView?) {
-        val host = UrlValidator.hostOf(view?.url ?: currentUrl)
+        // Actual loaded URL only (see WebsiteViewer): evaluating
+        // START before the page commits lands in about:blank with
+        // an empty hostname. onPageFinished re-applies.
+        val host = UrlValidator.hostOf(view?.url)
         val enabled = effectiveBrowserAutoAllow(latestSettings, host)
             .autoApprovePrompts && AiSiteConfig.isKnownAiHost(host)
-        view?.evaluateJavascript(
-            if (enabled) AutoApproveBridge.START_SCRIPT
-            else AutoApproveBridge.STOP_SCRIPT,
-            null
-        )
+        if (enabled) {
+            view?.evaluateJavascript(
+                AutoApproveBridge.startScript(host), null
+            )
+        } else if (host != null) {
+            view?.evaluateJavascript(AutoApproveBridge.STOP_SCRIPT, null)
+        }
     }
     LaunchedEffect(browserAutoAllow.autoApprovePrompts, currentHost) {
         // Host or override change: start/stop the observer for the
@@ -636,6 +641,30 @@ fun BrowserScreen(
     DisposableEffect(Unit) {
         onDispose {
             webView?.let { BrowserHolder.webView = it }
+        }
+    }
+    // Returning to foreground: the internal page was never
+    // cleared, so just resume it and persist cookies on pause.
+    val browserLifecycleOwner =
+        androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(browserLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver {
+                _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME ->
+                    webView?.let { view ->
+                        view.onResume()
+                        view.resumeTimers()
+                        view.invalidate()
+                    }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE ->
+                    WebViewSetup.flushCookies(BROWSER_PROFILE_ID)
+                else -> Unit
+            }
+        }
+        browserLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            browserLifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -783,6 +812,16 @@ fun BrowserScreen(
                             request: WebResourceRequest,
                             errorResponse: android.webkit.WebResourceResponse
                         ) {
+                            WebViewSetup.onCaptchaFailure(
+                                view, request.url.toString(),
+                                CaptchaHosts.classifyHttp(
+                                    request.url.toString(),
+                                    request.isForMainFrame,
+                                    errorResponse.statusCode
+                                ),
+                                "http-" + errorResponse.statusCode,
+                                BROWSER_PROFILE_ID
+                            )
                             DevToolsStore.completeRequest(
                                 devToolsKey,
                                 request.url.toString(),
@@ -880,6 +919,15 @@ fun BrowserScreen(
                             request: WebResourceRequest,
                             error: android.webkit.WebResourceError
                         ) {
+                            WebViewSetup.onCaptchaFailure(
+                                view, request.url.toString(),
+                                CaptchaHosts.classifyNetwork(
+                                    request.url.toString(),
+                                    request.isForMainFrame
+                                ),
+                                "network-" + error.errorCode,
+                                BROWSER_PROFILE_ID
+                            )
                             if (PageErrors.shouldShow(request.isForMainFrame)) {
                                 progress = 100
                                 pageError = PageErrors.network(
@@ -1009,6 +1057,11 @@ fun BrowserScreen(
                         override fun onConsoleMessage(
                             message: ConsoleMessage
                         ): Boolean {
+                            WebViewSetup.onCaptchaConsole(
+                                view, message.sourceId(),
+                                message.message(),
+                                BROWSER_PROFILE_ID
+                            )
                             DevToolsStore.addConsole(
                                 devToolsKey,
                                 ConsoleEntry(
@@ -2683,7 +2736,7 @@ fun BrowserScreen(
                                         Toast.LENGTH_LONG
                                     ).show()
                                     webView?.evaluateJavascript(
-                                        AutoApproveBridge.START_SCRIPT,
+                                        AutoApproveBridge.startScript(host),
                                         null
                                     )
                                 } else {

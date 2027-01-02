@@ -243,6 +243,10 @@ object AiSiteConfig {
  * and labels/hosts truncated, so a page cannot stuff the log.
  */
 class AutoApproveBridge(private val onClicked: (String) -> Unit) {
+    /** Host of the page this bridge serves, set on the UI thread
+     *  before START is evaluated; fills the log when the page
+     *  reports an empty hostname (about:blank/srcdoc document). */
+    @Volatile var expectedHost: String? = null
     @Volatile
     private var lastToastAt: Long = 0
     private val lastSkipAt = mutableMapOf<String, Long>()
@@ -264,7 +268,9 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
     fun skipped(reason: String?, label: String?, host: String?) {
         val safeReason = reason?.takeIf { it in SKIP_REASONS }
             ?: return
-        val safeHost = host?.take(80).orEmpty()
+        val safeHost = host?.takeIf { it.isNotBlank() }?.take(80)
+            ?: (expectedHost ?: AutoApproveBridge.lastExpectedHost)
+                ?.take(80).orEmpty()
         val key = "$safeReason|$safeHost"
         val now = System.currentTimeMillis()
         synchronized(lastSkipAt) {
@@ -282,7 +288,8 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
         const val BRIDGE_NAME = "ShanevAutoApprove"
 
         private val SKIP_REASONS = setOf(
-            "not-known-host", "text-not-exact", "not-visible",
+            "not-known-host", "waiting-for-host", "text-not-exact",
+            "not-visible",
             "no-dialog-or-reject-sibling", "danger-word",
             "cooldown", "already-clicked", "iframe-cross-origin"
         )
@@ -305,10 +312,23 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
          * - per-element click cap (2) and 2.5s global cooldown,
          * - every click and every skip reason reported to Shanev.
          */
+        /** Last expected host, for log fill-in only. */
+        @Volatile var lastExpectedHost: String? = null
+
+        fun startScript(expectedHost: String?): String {
+            lastExpectedHost = expectedHost
+            val expected = expectedHost?.lowercase()
+                ?.removePrefix("www.")
+                ?.filter { it.isLetterOrDigit() || it == '.' || it == '-' }
+                .orEmpty()
+            return START_SCRIPT.replace("__EXPECTED_HOST__", expected)
+        }
+
         val START_SCRIPT: String = """
-            (function() {
+            (function shanevAutoApproveStart() {
               var HOSTS = ['claude.ai','chatgpt.com','grok.com','muse.ai',
                            'gemini.google.com','perplexity.ai','deepseek.com'];
+              var EXPECTED = '__EXPECTED_HOST__';
               var host = location.hostname.toLowerCase().replace(/^www\./, '');
               var known = HOSTS.some(function(d) {
                 return host === d || host.endsWith('.' + d);
@@ -317,6 +337,29 @@ class AutoApproveBridge(private val onClicked: (String) -> Unit) {
                 try {
                   ShanevAutoApprove.skipped(reason, label || '', host);
                 } catch (e) {}
+              }
+              if (!host) {
+                // Evaluated in an about:blank/srcdoc document before
+                // the real page committed (device log 2027-01-02:
+                // skip not-known-host host=). Wait for a hostname
+                // instead of skipping silently; navigation replaces
+                // the document and onPageFinished re-applies anyway.
+                var tries = (window.__shanevAutoApproveRetries || 0) + 1;
+                window.__shanevAutoApproveRetries = tries;
+                if (tries <= 60 && !window.__shanevAutoApproveWaiting) {
+                  window.__shanevAutoApproveWaiting = true;
+                  var iv = setInterval(function() {
+                    var h = location.hostname.toLowerCase()
+                      .replace(/^www\./, '');
+                    if (h) {
+                      clearInterval(iv);
+                      window.__shanevAutoApproveWaiting = false;
+                      window.__shanevAutoApproveRetries = 0;
+                      shanevAutoApproveStart();
+                    }
+                  }, 500);
+                }
+                return;
               }
               if (!known) { reportSkip('not-known-host', ''); return; }
               if (window.__shanevAutoApprove) return;

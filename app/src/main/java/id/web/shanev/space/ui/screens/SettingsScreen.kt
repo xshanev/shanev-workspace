@@ -298,7 +298,7 @@ fun SettingsScreen(viewModel: SpaceViewModel, onOpenVpnStatus: () -> Unit = {}) 
                     SettingsSwitchRow(
                         iconRes = R.drawable.ic_globe,
                         title = "JavaScript",
-                        subtitle = "Most websites need this to sign in",
+                        subtitle = "Captcha and sign-in flows turn this on automatically",
                         checked = settings.javaScriptEnabled,
                         onCheckedChange = { enabled ->
                             viewModel.updateSettings { it.copy(javaScriptEnabled = enabled) }

@@ -115,6 +115,77 @@ object CaptchaHosts {
             ?.lowercase()
 
     /**
+     * Why a captcha did not complete, kept deliberately coarse so
+     * diagnostics can tell the four real failure families apart
+     * without inspecting tokens or page content:
+     *
+     * - [WIDGET_LOAD]: the provider script/iframe itself failed
+     *   to load or render (network error, HTTP error on a
+     *   subresource, zero-size/missing iframe).
+     * - [CHALLENGE]: the widget loaded but the challenge failed
+     *   or was rejected in-page (for example a Turnstile error
+     *   code in the console, or a main-frame challenge page that
+     *   could not load).
+     * - [SERVER_REJECTION]: the provider/site answered the
+     *   challenge request with an auth/rate-limit style status
+     *   (401/403/429). This is the server deciding, not a local
+     *   loading problem, and must not be "fixed" by spoofing.
+     * - [COOKIE_STORAGE]: cookies are unavailable in the frame,
+     *   so the challenge cannot persist its state.
+     */
+    enum class FailureKind(val logName: String) {
+        WIDGET_LOAD("widget-load"),
+        CHALLENGE("challenge"),
+        SERVER_REJECTION("server-rejection"),
+        COOKIE_STORAGE("cookie-storage")
+    }
+
+    /** Classify an HTTP error on a captcha resource, if any. */
+    fun classifyHttp(
+        url: String?, isForMainFrame: Boolean, statusCode: Int
+    ): FailureKind? {
+        if (providerForUrl(url) == null || statusCode < 400) {
+            return null
+        }
+        return when {
+            statusCode == 401 || statusCode == 403 ||
+                statusCode == 429 -> FailureKind.SERVER_REJECTION
+            !isForMainFrame -> FailureKind.WIDGET_LOAD
+            else -> FailureKind.CHALLENGE
+        }
+    }
+
+    /** Classify a network error on a captcha resource, if any. */
+    fun classifyNetwork(
+        url: String?, isForMainFrame: Boolean
+    ): FailureKind? {
+        if (providerForUrl(url) == null) return null
+        return if (isForMainFrame) {
+            FailureKind.CHALLENGE
+        } else {
+            FailureKind.WIDGET_LOAD
+        }
+    }
+
+    /**
+     * Provider error code from a console line, for example
+     * "[Cloudflare Turnstile] Error: 600010." Only the numeric
+     * code is extracted; the message itself is never logged.
+     */
+    fun consoleErrorCode(
+        sourceUrl: String?, message: String?
+    ): String? {
+        val text = message.orEmpty()
+        val fromProvider = providerForUrl(sourceUrl) != null ||
+            text.contains("turnstile", ignoreCase = true) ||
+            text.contains("hcaptcha", ignoreCase = true) ||
+            text.contains("recaptcha", ignoreCase = true)
+        if (!fromProvider) return null
+        return Regex("""(?i)error[:\s]+(\d{5,6})\b""")
+            .find(text)?.groupValues?.get(1)
+    }
+
+    /**
      * JS mirror of the rules above, for the document-start shims.
      * Those scripts are registered for "*" (Shanev must work on any
      * site and addDocumentStartJavaScript has no exclusion rules),

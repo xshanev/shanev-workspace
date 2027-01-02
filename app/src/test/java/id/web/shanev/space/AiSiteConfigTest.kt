@@ -76,7 +76,7 @@ class AiSiteConfigTest {
 
     @Test
     fun autoApproveScriptCoversLabelsShadowIframeAndSkipLog() {
-        val script = AutoApproveBridge.START_SCRIPT
+        val script = AutoApproveBridge.startScript("muse.ai")
         // EN + ID exact labels that used to miss.
         listOf(
             "'approve once'", "'allow always'", "'setujui'",
@@ -92,7 +92,8 @@ class AiSiteConfigTest {
         listOf(
             "text-not-exact", "not-visible",
             "no-dialog-or-reject-sibling", "danger-word",
-            "cooldown", "already-clicked", "iframe-cross-origin"
+            "cooldown", "already-clicked", "iframe-cross-origin",
+            "waiting-for-host"
         ).forEach { assertTrue(it, script.contains(it)) }
         // No permanent dataset marker visible to the page.
         assertFalse(script.contains("dataset.shanevClicked"))

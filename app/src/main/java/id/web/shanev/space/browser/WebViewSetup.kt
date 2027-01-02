@@ -55,6 +55,16 @@ object WebViewSetup {
     private val captchaLogged: MutableSet<String> =
         Collections.synchronizedSet(mutableSetOf())
 
+    /** Views already reloaded once after enabling JavaScript. */
+    private val captchaJsReloaded: MutableSet<WebView> =
+        Collections.newSetFromMap(
+            Collections.synchronizedMap(WeakHashMap<WebView, Boolean>())
+        )
+
+    /** [view]+kind+detail failures already logged. */
+    private val captchaFailureLogged: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf())
+
     /**
      * Generic Chrome-like UA. Previously derived from the stock
      * WebView UA, which exposed the real device model and build
@@ -62,6 +72,46 @@ object WebViewSetup {
      */
     fun chromeLikeUserAgent(context: Context): String =
         UserAgentPreset.CHROME_ANDROID.userAgent!!
+
+    /**
+     * Default UA built from the REAL WebView engine: device log
+     * 2027-01-02 shows WebView 159 on Android 16, while the old
+     * static preset claimed Chrome 131 / Android 14 / Pixel 8.
+     * That mismatch between the UA, client hints and the actual
+     * JS engine is exactly what bot checks (Turnstile 600010)
+     * score. Chrome's reduced-UA form keeps the model private
+     * ("Android <ver>; K") while the Chrome version matches the
+     * engine that will run the challenge. Explicit presets
+     * (Safari/Firefox/custom) are the user's choice and untouched;
+     * desktop keeps its form with the real Chrome version.
+     */
+    fun consistentUserAgent(view: WebView, resolved: String): String {
+        val stock = view.settings.userAgentString.orEmpty()
+        val chrome = Regex("Chrome/([0-9]+(?:\.[0-9]+){0,3})")
+            .find(stock)?.groupValues?.get(1)
+            ?: Regex("Chrome/([0-9]+(?:\.[0-9]+){0,3})")
+                .find(resolved)?.groupValues?.get(1)
+            ?: return resolved
+        val major = chrome.substringBefore('.')
+        val version = if (chrome.contains('.')) chrome
+            else "$major.0.0.0"
+        return when (resolved) {
+            UserAgentPreset.CHROME_ANDROID.userAgent -> {
+                val android = Regex("Android ([0-9]+)")
+                    .find(stock)?.groupValues?.get(1)
+                    ?: android.os.Build.VERSION.RELEASE
+                        .substringBefore('.')
+                "Mozilla/5.0 (Linux; Android $android; K) " +
+                    "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                    "Chrome/$version Mobile Safari/537.36"
+            }
+            UserAgentPreset.CHROME_DESKTOP.userAgent ->
+                "Mozilla/5.0 (X11; Linux x86_64) " +
+                    "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                    "Chrome/$version Safari/537.36"
+            else -> resolved
+        }
+    }
 
     fun resolveUserAgent(
         settings: AppSettings,
@@ -112,7 +162,9 @@ object WebViewSetup {
      * never call it from navigation callbacks.
      */
     fun applyUserAgent(view: WebView, ua: String) {
-        pinnedUserAgents[view] = ua
+        val consistent = consistentUserAgent(view, ua)
+        pinnedUserAgents[view] = consistent
+        @Suppress("NAME_SHADOWING") val ua = consistent
         if (view.settings.userAgentString != ua) {
             view.settings.userAgentString = ua
         }
@@ -154,6 +206,23 @@ object WebViewSetup {
         // iframe is created.
         view.post {
             runCatching {
+                // Turnstile/hCaptcha/reCAPTCHA are JavaScript
+                // widgets: with the global JavaScript setting off
+                // they can never load, which looks exactly like a
+                // provider block. Enable JS + DOM storage for this
+                // view's session only (the stored setting is not
+                // changed) and reload once so the widget script
+                // runs from a clean document. The UA is untouched.
+                if (!view.settings.javaScriptEnabled) {
+                    view.settings.javaScriptEnabled = true
+                    view.settings.domStorageEnabled = true
+                    id.web.shanev.space.util.AppLog.log(
+                        "captcha",
+                        "provider=$provider host=$host " +
+                            "javascript=enabled-for-session"
+                    )
+                    if (captchaJsReloaded.add(view)) view.reload()
+                }
                 val managers = buildList {
                     if (profileId != null) {
                         add(ProfileManager.cookieManagerFor(profileId))
@@ -174,7 +243,140 @@ object WebViewSetup {
                 "provider=$provider host=$host " +
                     "third-party-cookies=on shim=skipped-in-frame"
             )
+            logCaptchaDiagnostics(view, provider, profileId)
         }
+    }
+
+    /**
+     * Record one classified captcha failure (see
+     * [CaptchaHosts.FailureKind]): widget load vs challenge vs
+     * server rejection vs cookie storage. Provider, host, kind
+     * and a numeric detail only -- never URL, query, sitekey,
+     * token or console text. Also flushes cookies: a challenge
+     * that did set state must persist it in this profile even
+     * when the page itself then fails.
+     */
+    fun onCaptchaFailure(
+        view: WebView,
+        url: String?,
+        kind: CaptchaHosts.FailureKind?,
+        detail: String,
+        profileId: String?
+    ) {
+        if (kind == null) return
+        val provider = CaptchaHosts.providerForUrl(url) ?: "unknown"
+        val host = CaptchaHosts.hostOf(url) ?: "unknown"
+        val key = System.identityHashCode(view).toString() +
+            "|" + kind.logName + "|" + host + "|" + detail
+        if (captchaFailureLogged.add(key)) {
+            id.web.shanev.space.util.AppLog.log(
+                "captcha",
+                "failure kind=${kind.logName} provider=$provider " +
+                    "host=$host detail=$detail"
+            )
+        }
+        view.post { flushCookies(profileId) }
+    }
+
+    /** Console provider error code (e.g. Turnstile 600010). */
+    fun onCaptchaConsole(
+        view: WebView,
+        sourceUrl: String?,
+        message: String?,
+        profileId: String?
+    ) {
+        val code = CaptchaHosts.consoleErrorCode(
+            sourceUrl, message
+        ) ?: return
+        onCaptchaFailure(
+            view,
+            sourceUrl ?: "https://challenges.cloudflare.com/",
+            CaptchaHosts.FailureKind.CHALLENGE,
+            "provider-error-$code",
+            profileId
+        )
+    }
+
+    /**
+     * One delayed diagnostic per view+provider+host, because the
+     * widget can load (log shows turnstile) yet never render or
+     * pass: iframe rect (0-size = invisible widget), parent
+     * viewport, navigator.webdriver, cookieEnabled, WebGL
+     * presence, UA pinned or not, and whether the in-app proxy
+     * is on (public-node exit IPs are a classic Turnstile
+     * 600010 trigger). Numbers/booleans/hosts only -- no URL,
+     * sitekey or token ever reaches the log.
+     */
+    private fun logCaptchaDiagnostics(
+        view: WebView, provider: String, profileId: String?
+    ) {
+        view.postDelayed({
+            runCatching {
+                val proxy = id.web.shanev.space.browser.proxy
+                    .ProxyCoreController.state.value
+                val uaPinned = pinnedUserAgents.containsKey(view)
+                val js = """
+                    (function() {
+                      var out = [];
+                      var frames = document.querySelectorAll('iframe');
+                      for (var i = 0; i < frames.length; i++) {
+                        var src = frames[i].src || '';
+                        if (/challenges\.cloudflare|hcaptcha|recaptcha|captcha-delivery|arkoselabs|funcaptcha|geetest|friendlycaptcha/.test(src)) {
+                          var r = frames[i].getBoundingClientRect();
+                          var cs = getComputedStyle(frames[i]);
+                          out.push('iframe=' + Math.round(r.width) + 'x' +
+                            Math.round(r.height) + ' display=' + cs.display +
+                            ' visibility=' + cs.visibility +
+                            ' opacity=' + cs.opacity);
+                        }
+                      }
+                      var gl = false;
+                      try {
+                        gl = !!document.createElement('canvas')
+                          .getContext('webgl');
+                      } catch (e) {}
+                      return (out.length ? out.join(' ') : 'iframe=none') +
+                        ' viewport=' + window.innerWidth + 'x' +
+                        window.innerHeight +
+                        ' webdriver=' + !!navigator.webdriver +
+                        ' cookieEnabled=' + navigator.cookieEnabled +
+                        ' webgl=' + gl +
+                        ' hardwareConcurrency=' +
+                        (navigator.hardwareConcurrency || 0);
+                    })()
+                """.trimIndent()
+                view.evaluateJavascript(js) { result ->
+                    val diag = result?.trim('"').orEmpty()
+                    id.web.shanev.space.util.AppLog.log(
+                        "captcha",
+                        "diag provider=$provider proxy=$proxy " +
+                            "uaPinned=$uaPinned view=" +
+                            "${view.width}x${view.height} " + diag
+                    )
+                    // Classify what the diag proves: cookies
+                    // unavailable is a storage failure; a missing
+                    // or zero-size widget iframe is a load/render
+                    // failure. Anything else stays unclassified
+                    // rather than guessed.
+                    val kind = when {
+                        diag.contains("cookieEnabled=false") ->
+                            CaptchaHosts.FailureKind.COOKIE_STORAGE
+                        diag.contains("iframe=none") ||
+                            Regex("iframe=0x|iframe=\\d+x0\\b")
+                                .containsMatchIn(diag) ->
+                            CaptchaHosts.FailureKind.WIDGET_LOAD
+                        else -> null
+                    }
+                    if (kind != null) {
+                        onCaptchaFailure(
+                            view, view.url, kind,
+                            "diag", profileId
+                        )
+                    }
+                    flushCookies(profileId)
+                }
+            }
+        }, 3_000)
     }
 
     fun applyClientHints(view: WebView, ua: String) {
@@ -194,10 +396,7 @@ object WebViewSetup {
                         else -> "Linux"
                     }
                 )
-            if (ua.contains("Pixel 8")) {
-                builder.setModel("Pixel 8")
-                    .setPlatformVersion("14.0.0")
-            }
+
             if (chromeMajor != null) {
                 builder.setBrandVersionList(
                     listOf(
@@ -205,13 +404,21 @@ object WebViewSetup {
                             .BrandVersion.Builder()
                             .setBrand("Google Chrome")
                             .setMajorVersion(chromeMajor)
-                            .setFullVersion("$chromeMajor.0.0.0")
+                            .setFullVersion(
+                                Regex("Chrome/([0-9.]+)").find(ua)
+                                    ?.groupValues?.get(1)
+                                    ?: "$chromeMajor.0.0.0"
+                            )
                             .build(),
                         androidx.webkit.UserAgentMetadata
                             .BrandVersion.Builder()
                             .setBrand("Chromium")
                             .setMajorVersion(chromeMajor)
-                            .setFullVersion("$chromeMajor.0.0.0")
+                            .setFullVersion(
+                                Regex("Chrome/([0-9.]+)").find(ua)
+                                    ?.groupValues?.get(1)
+                                    ?: "$chromeMajor.0.0.0"
+                            )
                             .build()
                     )
                 )
@@ -253,7 +460,11 @@ object WebViewSetup {
         view.scrollBarStyle = android.view.View.SCROLLBARS_INSIDE_OVERLAY
         view.overScrollMode = android.view.View.OVER_SCROLL_IF_CONTENT_SCROLLS
         view.settings.apply {
-            javaScriptEnabled = settings.javaScriptEnabled
+            // Captcha widgets require JavaScript; once one has
+            // been seen in this view it stays on for the session
+            // (see onCaptchaSeen), whatever the global setting.
+            javaScriptEnabled = settings.javaScriptEnabled ||
+                view in captchaCookieViews
             domStorageEnabled = true
             databaseEnabled = true
             // HTTP cache exactly like a browser: LOAD_DEFAULT honours
@@ -307,8 +518,8 @@ object WebViewSetup {
         // first configure wins, later ones keep the pinned value so
         // re-entering a pooled view or adopting a popup into the
         // preview sheet never changes identity mid-session.
-        val pinnedUa = pinnedUserAgents[view] ?: resolveUserAgent(
-            settings, desktopMode, websiteId
+        val pinnedUa = pinnedUserAgents[view] ?: consistentUserAgent(
+            view, resolveUserAgent(settings, desktopMode, websiteId)
         ).also { pinnedUserAgents[view] = it }
         if (view.settings.userAgentString != pinnedUa) {
             view.settings.userAgentString = pinnedUa

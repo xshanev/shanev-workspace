@@ -208,13 +208,8 @@ private fun copyDetails(context: Context, error: PageErrorInfo) {
 
 private fun openExternal(context: Context, url: String) {
     runCatching {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }.onFailure {
-        Toast.makeText(
-            context, "No app can open this link", Toast.LENGTH_SHORT
-        ).show()
+        Toast.makeText(context, "No browser can open this page.", Toast.LENGTH_SHORT).show()
     }
 }
