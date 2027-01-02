@@ -104,3 +104,15 @@ that origin session; download/compat features pause there).
 Diagnostics add webgl2, GPU renderer, and captcha resource
 count/errors. Eruda remains opt-in only and must stay off when
 testing Turnstile.
+
+## Regression 2027-01-02 (UA presets)
+
+After UA preset testing, Turnstile returned 600010 again: the
+explicit picker pin carried no identity, so returning to the
+default preset in Settings never applied to pooled views -- they
+stayed on the Safari iPhone UA under a Chromium engine. Fixes:
+explicit pins now record their choice identity and follow a later
+choice change in configure() (inherited popup pins excepted), and
+a captcha origin sighted under a non-Chrome or stale-Chrome UA
+restarts once under the engine-consistent Chrome UA together with
+the clean-mode reload (`[captcha] ua-normalized`).

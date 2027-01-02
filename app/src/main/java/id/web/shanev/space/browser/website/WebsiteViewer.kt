@@ -1875,6 +1875,15 @@ fun WebsiteViewerScreen(
                                 view,
                                 WebViewSetup.resolveUserAgent(
                                     settings, desktopMode, website.id
+                                ),
+                                UserAgents.identityFor(
+                                    settings.userAgentPreset,
+                                    settings.userAgentCustom,
+                                    desktopMode,
+                                    UserAgents.decodeSite(
+                                        settings.siteUserAgents,
+                                        website.id
+                                    )
                                 )
                             )
                             view.reload()
@@ -2627,6 +2636,10 @@ fun WebsiteViewerScreen(
                     WebViewSetup.resolveUserAgent(
                         settings.copy(siteUserAgents = encoded),
                         false, website.id
+                    ),
+                    UserAgents.identityFor(
+                        settings.userAgentPreset,
+                        settings.userAgentCustom, false, value
                     )
                 )
                 view.reload()

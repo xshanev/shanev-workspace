@@ -46,7 +46,8 @@ object WebViewSetup {
      * follow a global Settings change on next configure(). */
     private data class PinnedUa(
         val ua: String, val explicit: Boolean,
-        val identity: String? = null
+        val identity: String? = null,
+        val inherited: Boolean = false
     )
     private val pinnedUserAgents: MutableMap<WebView, PinnedUa> =
         Collections.synchronizedMap(WeakHashMap())
@@ -187,9 +188,15 @@ object WebViewSetup {
      * this so the whole session restarts under one identity --
      * never call it from navigation callbacks.
      */
-    fun applyUserAgent(view: WebView, ua: String) {
+    fun applyUserAgent(
+        view: WebView, ua: String, identity: String? = null,
+        inherited: Boolean = false
+    ) {
         val consistent = consistentUserAgent(view, ua)
-        pinnedUserAgents[view] = PinnedUa(consistent, explicit = true)
+        pinnedUserAgents[view] = PinnedUa(
+            consistent, explicit = true, identity = identity,
+            inherited = inherited
+        )
         @Suppress("NAME_SHADOWING") val ua = consistent
         if (view.settings.userAgentString != ua) {
             view.settings.userAgentString = ua
@@ -204,10 +211,9 @@ object WebViewSetup {
      * model) or to the global preset, both mid-session changes.
      */
     fun inheritUserAgent(from: WebView, to: WebView) {
-        val ua = pinnedUserAgents[from]?.ua
-            ?: from.settings.userAgentString
-            ?: return
-        applyUserAgent(to, ua)
+        val pin = pinnedUserAgents[from]
+        val ua = pin?.ua ?: from.settings.userAgentString ?: return
+        applyUserAgent(to, ua, pin?.identity, inherited = true)
     }
 
     /**
@@ -242,13 +248,47 @@ object WebViewSetup {
                 // suppressed via a sessionStorage flag the JS
                 // guard checks. Bridges remain present but no
                 // page API is wrapped. Once per view+host.
+                // Regression 2027-01-02: after testing UA presets
+                // the pooled view stayed pinned to Safari (explicit
+                // pin, no identity), so Turnstile ran under an
+                // iPhone UA on a Chromium engine and 600010
+                // returned despite clean mode. A non-Chrome (or
+                // stale-Chrome) UA cannot match this engine; on a
+                // captcha origin restart the session once under
+                // the engine-consistent Chrome UA, together with
+                // the clean-mode reload below.
+                val currentUa = view.settings.userAgentString.orEmpty()
+                val uaMismatch = !currentUa.contains("Chrome/") ||
+                    currentUa.contains("CriOS/") ||
+                    consistentUserAgent(view, currentUa) != currentUa
+                var uaNormalized = false
+                if (uaMismatch) {
+                    val target = consistentUserAgent(
+                        view,
+                        if (currentUa.contains("Mobile")) {
+                            UserAgentPreset.CHROME_ANDROID.userAgent!!
+                        } else {
+                            UserAgentPreset.CHROME_DESKTOP.userAgent!!
+                        }
+                    )
+                    if (target != currentUa) {
+                        uaNormalized = true
+                        applyUserAgent(view, target)
+                        id.web.shanev.space.util.AppLog.log(
+                            "captcha", "ua-normalized host=" +
+                                (CaptchaHosts.hostOf(view.url) ?: host)
+                        )
+                    }
+                }
                 val parentHost = CaptchaHosts.hostOf(view.url)
+                var cleanReloadPending = false
                 if (parentHost != null &&
                     CaptchaHosts.providerForUrl(view.url) == null
                 ) {
                     val cleanKey = System.identityHashCode(view)
                         .toString() + "|" + parentHost
                     if (captchaCleanReloaded.add(cleanKey)) {
+                        cleanReloadPending = true
                         view.evaluateJavascript(
                             "(function(){try{" +
                                 "if(sessionStorage.getItem(" +
@@ -259,7 +299,9 @@ object WebViewSetup {
                                 "return 'set'}catch(e){" +
                                 "return 'error'}})()"
                         ) { result ->
-                            if (result?.contains("set") == true) {
+                            if (result?.contains("set") == true ||
+                                uaNormalized
+                            ) {
                                 id.web.shanev.space.util.AppLog
                                     .log(
                                         "captcha",
@@ -270,6 +312,13 @@ object WebViewSetup {
                             }
                         }
                     }
+                }
+                if (uaNormalized && !cleanReloadPending) {
+                    // Clean mode was already set in an earlier
+                    // session, so the block above will not reload;
+                    // the UA change alone still needs a fresh
+                    // document under the new identity.
+                    view.reload()
                 }
                 // Turnstile/hCaptcha/reCAPTCHA are JavaScript
                 // widgets: with the global JavaScript setting off
@@ -735,9 +784,16 @@ object WebViewSetup {
             // identity of a live (possibly captcha) session.
             existingPin.identity == identity -> existingPin.ua
             // Choice itself changed (global/per-site/desktop,
-            // explicit user action): non-explicit pins follow it,
-            // else pooled/Browser views stayed on Firefox forever.
-            !existingPin.explicit -> resolvedUa.also {
+            // explicit user action): follow it unless this pin
+            // was inherited from an opener (popup must keep the
+            // opener identity) or carries no identity (Browser
+            // per-host picker, whose choice configure() cannot
+            // see). Explicit pins used to keep the old preset
+            // forever, so returning to default in Settings left
+            // pooled views on Safari and captcha broke again.
+            !existingPin.inherited &&
+                (existingPin.identity != null ||
+                    !existingPin.explicit) -> resolvedUa.also {
                 pinnedUserAgents[view] =
                     PinnedUa(it, explicit = false, identity = identity)
             }
