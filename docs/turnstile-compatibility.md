@@ -116,3 +116,20 @@ choice change in configure() (inherited popup pins excepted), and
 a captcha origin sighted under a non-Chrome or stale-Chrome UA
 restarts once under the engine-consistent Chrome UA together with
 the clean-mode reload (`[captcha] ua-normalized`).
+
+## Regresi 2027-01-02 17:06 (ua-normalized terlambat)
+
+Log: `ua-normalized` + `clean-reload` jalan, tetap http-401/600010,
+diag `iframe=none widget=0 scripts=1 turnstileApi=object`.
+Penyebab: normalisasi baru terjadi setelah api.js termuat di bawah
+UA Safari, jadi identitas flip di tengah sesi dan cookie attempt
+pertama tetap di jar. Perbaikan: host induk captcha diingat
+persisten (SharedPreferences), navigasi berikutnya ke host itu
+di-pre-normalisasi sebelum request pertama
+(`ua-pre-normalized`), clean flag pindah ke localStorage agar
+kunjungan dingin berikutnya bersih sejak document-start tanpa
+reload, client hints ditulis lengkap (platformVersion/model/
+architecture/bitness) agar sisa hint iOS tidak tertinggal, diag
+menambah `clean=`/`uaFamily=` dan klasifikasi widget-load kini
+mensyaratkan `scripts=0` (iframe=none + api object bukan bukti
+widget gagal load).

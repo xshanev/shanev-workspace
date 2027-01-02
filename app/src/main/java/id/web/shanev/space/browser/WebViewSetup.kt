@@ -217,6 +217,75 @@ object WebViewSetup {
     }
 
     /**
+     * Parent hosts where a captcha was seen, persisted across
+     * process death. Normalising the UA only after api.js has
+     * loaded (the old flow) flips identity mid-session -- main
+     * document and first challenge attempt under the Safari
+     * preset, reload under Chrome, cookies from attempt one
+     * still in the jar -- and Turnstile kept answering 600010
+     * (device log 2027-01-02 17:06: ua-normalized+clean-reload,
+     * then http-401/600010). Remembering the host lets the next
+     * navigation start under the consistent Chrome UA before
+     * the first request is sent.
+     */
+    private fun captchaHostsPrefs(view: WebView) =
+        view.context.getSharedPreferences(
+            "shanev_captcha_hosts", Context.MODE_PRIVATE
+        )
+
+    private fun rememberCaptchaHost(view: WebView, host: String) {
+        runCatching {
+            val prefs = captchaHostsPrefs(view)
+            val hosts = prefs.getStringSet("hosts", emptySet())
+                .orEmpty().toMutableSet()
+            if (hosts.add(host)) {
+                while (hosts.size > 200) hosts.remove(hosts.first())
+                prefs.edit().putStringSet("hosts", hosts).apply()
+            }
+        }
+    }
+
+    fun isKnownCaptchaHost(view: WebView, host: String?): Boolean =
+        host != null && runCatching {
+            captchaHostsPrefs(view)
+                .getStringSet("hosts", emptySet())
+                .orEmpty().contains(host)
+        }.getOrDefault(false)
+
+    private fun uaMismatch(view: WebView, ua: String): Boolean =
+        !ua.contains("Chrome/") || ua.contains("CriOS/") ||
+            consistentUserAgent(view, ua) != ua
+
+    private fun normalizedUa(view: WebView, currentUa: String): String =
+        consistentUserAgent(
+            view,
+            if (currentUa.contains("Mobile")) {
+                UserAgentPreset.CHROME_ANDROID.userAgent!!
+            } else {
+                UserAgentPreset.CHROME_DESKTOP.userAgent!!
+            }
+        )
+
+    /**
+     * Main-frame navigation is about to start (shouldOverride):
+     * if this host is known to embed a captcha and the current
+     * UA cannot match the engine, normalise BEFORE the first
+     * request, so the whole session presents one identity.
+     */
+    fun prepareForNavigation(view: WebView, url: String?) {
+        val host = CaptchaHosts.hostOf(url) ?: return
+        if (!isKnownCaptchaHost(view, host)) return
+        val currentUa = view.settings.userAgentString.orEmpty()
+        if (!uaMismatch(view, currentUa)) return
+        val target = normalizedUa(view, currentUa)
+        if (target == currentUa) return
+        applyUserAgent(view, target)
+        id.web.shanev.space.util.AppLog.log(
+            "captcha", "ua-pre-normalized host=$host"
+        )
+    }
+
+    /**
      * A captcha/challenge endpoint was sighted in this view (main
      * frame, iframe or script -- see [CaptchaHosts]). Turn
      * third-party cookies on for the view so the cross-site
@@ -258,19 +327,9 @@ object WebViewSetup {
                 // the engine-consistent Chrome UA, together with
                 // the clean-mode reload below.
                 val currentUa = view.settings.userAgentString.orEmpty()
-                val uaMismatch = !currentUa.contains("Chrome/") ||
-                    currentUa.contains("CriOS/") ||
-                    consistentUserAgent(view, currentUa) != currentUa
                 var uaNormalized = false
-                if (uaMismatch) {
-                    val target = consistentUserAgent(
-                        view,
-                        if (currentUa.contains("Mobile")) {
-                            UserAgentPreset.CHROME_ANDROID.userAgent!!
-                        } else {
-                            UserAgentPreset.CHROME_DESKTOP.userAgent!!
-                        }
-                    )
+                if (uaMismatch(view, currentUa)) {
+                    val target = normalizedUa(view, currentUa)
                     if (target != currentUa) {
                         uaNormalized = true
                         applyUserAgent(view, target)
@@ -281,6 +340,9 @@ object WebViewSetup {
                     }
                 }
                 val parentHost = CaptchaHosts.hostOf(view.url)
+                if (parentHost != null) {
+                    rememberCaptchaHost(view, parentHost)
+                }
                 var cleanReloadPending = false
                 if (parentHost != null &&
                     CaptchaHosts.providerForUrl(view.url) == null
@@ -291,11 +353,14 @@ object WebViewSetup {
                         cleanReloadPending = true
                         view.evaluateJavascript(
                             "(function(){try{" +
-                                "if(sessionStorage.getItem(" +
+                                "if(localStorage.getItem(" +
                                 "'__shanevCaptchaClean')==='1')" +
                                 "return 'already';" +
-                                "sessionStorage.setItem(" +
+                                "localStorage.setItem(" +
                                 "'__shanevCaptchaClean','1');" +
+                                "try{sessionStorage.setItem(" +
+                                "'__shanevCaptchaClean','1')}" +
+                                "catch(e2){}" +
                                 "return 'set'}catch(e){" +
                                 "return 'error'}})()"
                         ) { result ->
@@ -557,7 +622,9 @@ object WebViewSetup {
                         ' captchaResources=' + res +
                         ' captchaResourceErrors=' + resBad +
                         ' hardwareConcurrency=' +
-                        (navigator.hardwareConcurrency || 0);
+                        (navigator.hardwareConcurrency || 0) +
+                        ' clean=' + (function(){try{return localStorage.getItem('__shanevCaptchaClean')==='1'?1:0}catch(e){return -1}})() +
+                        ' uaFamily=' + (/CriOS/.test(navigator.userAgent)?'crios':/Chrome\//.test(navigator.userAgent)?'chrome':/Firefox\//.test(navigator.userAgent)?'firefox':/Safari\//.test(navigator.userAgent)?'safari':'other');
                     })()
                     """.trimIndent()
                     view.evaluateJavascript(js) { result ->
@@ -595,6 +662,7 @@ object WebViewSetup {
                                     .WIDGET_LOAD
                             diag.contains("iframe=none") &&
                                 diag.contains("widget=0") &&
+                                diag.contains("scripts=0") &&
                                 diag.contains(
                                     "blockedFrames=0"
                                 ) -> CaptchaHosts.FailureKind
@@ -624,6 +692,26 @@ object WebViewSetup {
                 .find(ua)?.groupValues?.get(1)
             val builder = androidx.webkit.UserAgentMetadata.Builder()
                 .setMobile(ua.contains("Mobile"))
+                // Replace every field: leaving platformVersion/
+                // model/architecture at builder defaults after a
+                // Safari->Chrome switch risks stale iOS hints
+                // beside a Chrome UA. Reduced-UA form: model
+                // stays empty, platform version is the real one.
+                .setPlatformVersion(
+                    android.os.Build.VERSION.RELEASE
+                )
+                .setModel("")
+                .setArchitecture(
+                    if (android.os.Build.SUPPORTED_ABIS
+                            .firstOrNull()?.contains("64") == true
+                    ) "arm" else ""
+                )
+                .setBitness(
+                    if (android.os.Build.SUPPORTED_ABIS
+                            .firstOrNull()?.contains("64") == true
+                    ) 64 else 32
+                )
+                .setWow64(false)
                 .setPlatform(
                     when {
                         ua.contains("Android") -> "Android"
