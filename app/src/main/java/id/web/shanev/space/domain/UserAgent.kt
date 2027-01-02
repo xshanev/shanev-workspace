@@ -83,7 +83,9 @@ object UserAgents {
         // Per-website picker choice beats the desktop toggle, as
         // documented; desktop only overrides the global preset.
         if (desktopMode && siteOverride == null) {
-            return UserAgentCatalog.userAgent(UserAgentPreset.CHROME_DESKTOP)
+            // Desktop Chrome likewise static (see below): only
+            // explicit non-Chrome/Edge presets use the catalog.
+            return UserAgentPreset.CHROME_DESKTOP.userAgent!!
         }
         val preset = siteOverride?.preset
             ?: UserAgentPreset.fromName(globalPreset)
@@ -92,7 +94,9 @@ object UserAgents {
             custom.trim().ifBlank {
                 UserAgentPreset.CHROME_ANDROID.userAgent!!
             }
-        } else if (preset == UserAgentPreset.CHROME_ANDROID) {
+        } else if (preset == UserAgentPreset.CHROME_ANDROID ||
+            preset == UserAgentPreset.CHROME_DESKTOP
+        ) {
             // Default identity is NOT catalog-driven. The build
             // that passed Turnstile/reCAPTCHA on device
             // (2027-01-02) sent the engine-consistent reduced UA

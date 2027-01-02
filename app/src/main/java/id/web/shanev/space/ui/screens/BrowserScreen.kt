@@ -635,7 +635,6 @@ fun BrowserScreen(
         val target = pendingInitialUrl ?: return@LaunchedEffect
         val view = webView ?: return@LaunchedEffect
         pendingInitialUrl = null
-        WebViewSetup.prepareForNavigation(view, target)
         view.loadUrl(target)
     }
 
@@ -734,11 +733,6 @@ fun BrowserScreen(
                                     request.isForMainFrame,
                                     request.hasGesture(),
                                     request.isRedirect
-                                )
-                            }
-                            if (request.isForMainFrame) {
-                                WebViewSetup.prepareForNavigation(
-                                    view, request.url.toString()
                                 )
                             }
                             WebViewSetup.onCaptchaSeen(
@@ -1468,7 +1462,6 @@ fun BrowserScreen(
                     currentUrl = view.url
                     if (view.url == null) {
                         initialUrl?.let {
-                            WebViewSetup.prepareForNavigation(view, it)
                             view.loadUrl(it)
                         }
                     }

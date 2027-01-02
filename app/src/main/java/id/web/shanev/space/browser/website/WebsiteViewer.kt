@@ -565,9 +565,6 @@ fun WebsiteViewerScreen(
                 // Captcha/challenge navigation stays in place with
                 // third-party cookies on; the UA is pinned and never
                 // swapped per host (Turnstile 600010 root cause).
-                if (request.isForMainFrame) {
-                    WebViewSetup.prepareForNavigation(view, url)
-                }
                 WebViewSetup.onCaptchaSeen(
                     view, url, account.profileId
                 )
@@ -1375,7 +1372,6 @@ fun WebsiteViewerScreen(
                             ?: account.lastVisitedUrl
                             ?: website.url
                         if (view.url == null || initialUrl != null) {
-                            WebViewSetup.prepareForNavigation(view, target)
                             view.loadUrl(target)
                         } else {
                             // Re-entering a pooled page: its socket may

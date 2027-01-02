@@ -422,13 +422,6 @@ fun LinkPreviewSheet(
                                 view: WebView,
                                 request: WebResourceRequest
                             ): Boolean {
-                                if (request.isForMainFrame) {
-                                    WebViewSetup
-                                        .prepareForNavigation(
-                                            view,
-                                            request.url.toString()
-                                        )
-                                }
                                 WebViewSetup.onCaptchaSeen(
                                     view, request.url.toString(),
                                     profileId

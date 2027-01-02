@@ -153,3 +153,20 @@ preset non-default pilihan eksplisit, fetch hanya saat picker
 dibuka), target normalisasi dibangun persis bentuk saat lolos,
 isPresetUa mencakup fallback enum, client hints dikembalikan ke
 set saat lolos.
+
+
+## Regression rollback 2027-01-02 evening
+
+Pre-normalized host registry, mid-session UA normalization and
+localStorage clean flag (added after the passing clean-mode build)
+were removed: device log still showed http-401/600010 with
+`ua-pre-normalized`, `clean=1`, `uaFamily=chrome`. Behaviour is back
+to the passing build: engine-consistent default Chrome UA (catalog
+never drives Chrome Android/Desktop), sessionStorage clean-mode
+reload once per view+host, third-party cookies on, no UA swap on
+captcha sighting. Kept: pin identity (returning to default in
+Settings applies to pooled views) and catalog for explicit
+non-Chrome presets, fetched only when the picker opens. Note the
+profile cookie jar still holds cookies from the Safari/normalized
+attempts; if this build still fails, test in a fresh account
+profile before changing code again -- cf cookies are UA-bound.

@@ -67,6 +67,10 @@ class UserAgentTest {
         val ua = UserAgents.resolve("CHROME_ANDROID", "", false, null)
         assertEquals(UserAgentPreset.CHROME_ANDROID.userAgent, ua)
         assertEquals(true, UserAgentCatalog.isPresetUa(ua))
+        assertEquals(
+            UserAgentPreset.CHROME_DESKTOP.userAgent,
+            UserAgents.resolve("CHROME_ANDROID", "", true, null)
+        )
     }
     @Test fun identityIgnoresCatalogVersion() {
         val a = UserAgents.identityFor("SAFARI_IPHONE", "", false, null)
